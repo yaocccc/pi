@@ -20,8 +20,7 @@ type catalogModel struct {
 }
 
 type footerCatalog struct {
-	models []option
-	width  int
+	models []session.ModelInfo
 	levels map[[2]string]map[string]json.RawMessage
 }
 
@@ -76,17 +75,17 @@ func readFooterCatalog(agentDir string, custom map[string]previewProvider) *foot
 		c.levels[key] = m.ThinkingLevelMap
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
-	c.models, c.width = footerModelOptions(models)
+	c.models = models
 	return c
 }
 
-func (c *footerCatalog) options(kind string, state *session.State) ([]option, int) {
+func (c *footerCatalog) options(kind string, state *session.State, patterns []any) ([]option, int) {
 	if kind == "model" {
 		if c != nil && len(c.models) > 0 {
-			return c.models, c.width
+			return footerModelOptions(configuredModels(c.models, patterns))
 		}
 		if state.Model.Provider != "" && state.Model.ID != "" {
-			return footerModelOptions([]session.ModelInfo{state.Model})
+			return footerModelOptions(configuredModels([]session.ModelInfo{state.Model}, patterns))
 		}
 		return nil, 0
 	}

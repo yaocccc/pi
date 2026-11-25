@@ -21,6 +21,19 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 			m := testModel(t, "")
 			m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 			owner := m.current()
+			scoped := tc.kind == "model" && tc.label == "two"
+			if scoped {
+				m.cfg.Settings["enabledModels"] = []any{"fake/tw*:high", "two"}
+			}
+			checkScope := func() {
+				t.Helper()
+				if scoped {
+					rows := owner.footerHover.options
+					if len(rows) != 2 || rows[0].Label != "fake" || rows[1].Value != "fake/two" {
+						t.Fatalf("unexpected scoped model rows: %+v", rows)
+					}
+				}
+			}
 			writePreviewConfig(t, filepath.Join(m.cfg.AgentDir, "settings.json"), `{"defaultProvider":"fake","defaultModel":"one","defaultThinkingLevel":"high"}`)
 			writePreviewConfig(t, filepath.Join(m.cfg.AgentDir, "models-store.json"), `{"fake":{"models":[{"id":"one","thinkingLevelMap":{"low":"low","max":"max","minimal":null}},{"id":"retired"}]}}`)
 			writePreviewConfig(t, filepath.Join(m.cfg.AgentDir, "models.json"), `{"providers":{"fake":{"models":[{"id":"two"}]}}}`)
@@ -32,6 +45,7 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 				label = f.thinking
 			}
 			m.Update(tea.MouseMotionMsg{X: label.x, Y: label.y})
+			checkScope()
 			view := ansi.Strip(m.View().Content)
 			if !strings.Contains(view, "Local") || !strings.Contains(view, tc.label) || strings.Contains(view, "Loading…") || strings.Contains(view, "minimal") {
 				t.Fatalf("wrong offline %s menu: %s", tc.kind, view)
@@ -64,6 +78,7 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 				t.Fatalf("applied preview without validation: %s", lookup.reply.op)
 			}
 			set := m.footerReply(lookup)
+			checkScope()
 			if !tc.available {
 				if len(owner.dialogs) != 1 || owner.dialogs[0].kind != tc.kind || owner.cycle.inflight != 0 {
 					t.Fatal("stale option was applied instead of offering live list")

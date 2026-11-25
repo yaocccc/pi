@@ -586,6 +586,30 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 	}
 	return nil, false
 }
+func configuredModels(models []session.ModelInfo, patterns []any) []session.ModelInfo {
+	if len(patterns) > 0 {
+		var filtered []session.ModelInfo
+		seen := map[string]bool{}
+		for _, p := range patterns {
+			pattern, _ := p.(string)
+			if j := strings.LastIndex(pattern, ":"); j >= 0 {
+				pattern = pattern[:j]
+			}
+			for _, model := range models {
+				full := model.Provider + "/" + model.ID
+				a, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(full))
+				b, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(model.ID))
+				if (a || b) && !seen[full] {
+					filtered = append(filtered, model)
+					seen[full] = true
+				}
+			}
+		}
+		models = filtered
+	}
+	return models
+}
+
 func (m *Model) cycleBackward(t *tab) tea.Cmd {
 	if t.readOnly() || t.cycle.phase == cycleClosing {
 		return nil
@@ -610,27 +634,7 @@ func (m *Model) cycleBackward(t *tab) tea.Cmd {
 		if err = json.Unmarshal(raw, &data); err != nil {
 			return replyMsg{id: id, client: c, generation: generation, op: "set_model", err: err}
 		}
-		models := data.Models
-		if len(patterns) > 0 {
-			var filtered []session.ModelInfo
-			seen := map[string]bool{}
-			for _, p := range patterns {
-				pattern, _ := p.(string)
-				if j := strings.LastIndex(pattern, ":"); j >= 0 {
-					pattern = pattern[:j]
-				}
-				for _, model := range models {
-					full := model.Provider + "/" + model.ID
-					a, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(full))
-					b, _ := filepath.Match(strings.ToLower(pattern), strings.ToLower(model.ID))
-					if (a || b) && !seen[full] {
-						filtered = append(filtered, model)
-						seen[full] = true
-					}
-				}
-			}
-			models = filtered
-		}
+		models := configuredModels(data.Models, patterns)
 		if len(models) == 0 {
 			return replyMsg{id: id, client: c, generation: generation, op: "set_model", err: fmt.Errorf("no models in the configured cycle")}
 		}

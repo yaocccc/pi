@@ -101,7 +101,8 @@ func (m *Model) hoverFooter() tea.Cmd {
 	*h = footerHoverState{kind: kind, active: kind}
 	if t.client == nil {
 		h.local = true
-		h.options, h.width = t.footerCatalog.options(kind, &t.state)
+		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+		h.options, h.width = t.footerCatalog.options(kind, &t.state, patterns)
 		return nil
 	}
 	cmd := footerCall(t, kind, footerListOp(kind), nil, false, option{})
@@ -229,7 +230,8 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 		if data.Models == nil {
 			return fail(errors.New("backend did not return a model list"))
 		}
-		h.options, h.width = footerModelOptions(data.Models)
+		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+		h.options, h.width = footerModelOptions(configuredModels(data.Models, patterns))
 	} else {
 		var data struct{ Levels []string }
 		if err := json.Unmarshal(v.reply.data, &data); err != nil {
@@ -267,6 +269,7 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 }
 
 func footerModelOptions(models []session.ModelInfo) ([]option, int) {
+	models = append([]session.ModelInfo(nil), models...)
 	sort.SliceStable(models, func(i, j int) bool { return models[i].Provider < models[j].Provider })
 	var options []option
 	var width int
