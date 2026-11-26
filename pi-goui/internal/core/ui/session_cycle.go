@@ -328,6 +328,10 @@ func (t *tab) releaseReady() bool {
 }
 
 func (m *Model) releaseReady(t *tab) bool {
+	// Keep an explicitly loaded list authoritative while the user browses it.
+	if t == m.current() && t.footerHover.active == "model" && !t.footerHover.local && m.footerHoverKind(t) == "model" {
+		return false
+	}
 	if !t.releaseReady() {
 		return false
 	}
@@ -502,6 +506,27 @@ func (m *Model) requestCall(t *tab, op string, data map[string]any) tea.Cmd {
 	}
 	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing || t.mutation != nil {
 		return nil
+	}
+	if t.client == nil && (op == "get_available_models" || op == "get_available_thinking_levels") {
+		m.openLocalSettingPicker(t, op)
+		return nil
+	}
+	if t.draftOnly() {
+		switch op {
+		case "set_model":
+			if data["provider"] == t.state.Model.Provider && data["modelId"] == t.state.Model.ID {
+				return nil
+			}
+		case "set_thinking_level":
+			if data["level"] == t.state.Thinking {
+				return nil
+			}
+		case "cycle_model", "cycle_thinking_level":
+		default:
+			t.notify("Send a message or change the model or thinking level first.")
+			return nil
+		}
+		t.materialized = true
 	}
 	if t.client != nil && !t.dead && !t.resume.pending {
 		return call(t, op, data)

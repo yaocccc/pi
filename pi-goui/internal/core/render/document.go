@@ -111,12 +111,11 @@ func (idx *rowIndex) append(r DocumentRows, start int) {
 	}
 }
 
-// WithBlankAnd appends a display-only prompt echo without copying native rows.
-func (r DocumentRows) WithBlankAnd(t DocumentRows) DocumentRows {
+// AppendRows appends a display-only prompt echo without copying native rows.
+func (r DocumentRows) AppendRows(t DocumentRows) DocumentRows {
 	idx := new(rowIndex)
 	idx.append(r, 0)
-	idx.append(RowsWithSpans([]string{""}, []ContentSpan{{}}), r.LineCount())
-	idx.append(t, r.LineCount()+1)
+	idx.append(t, r.LineCount())
 	return DocumentRows{idx}
 }
 

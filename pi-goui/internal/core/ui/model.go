@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -26,10 +27,12 @@ type Options struct {
 	PiArgs                []string
 }
 type tab struct {
+	footerPinned                                                                   bool
+	footerDismissed                                                                string
 	extensions                                                                     extensionSession
 	footerHover                                                                    footerHoverState
 	footerCatalog                                                                  *footerCatalog
-	newSession                                                                     bool
+	newSession, materialized                                                       bool
 	mutation                                                                       *sessionAction
 	awaitingStart, interruptRequested                                              bool
 	id                                                                             int
@@ -65,6 +68,7 @@ type tab struct {
 
 	// revision protects asynchronous snapshots; draftRevision protects failed submissions.
 	revision, draftRevision uint64
+	lastSubmitted           int64 // Local sidebar activity, in Unix milliseconds.
 	title                   string
 	selection               transcriptSelection
 	scrollbarUntil          time.Time
@@ -81,6 +85,8 @@ type tab struct {
 }
 type command struct{ Name, Description string }
 type dialog struct {
+	liveModels                       []session.ModelInfo
+	availableScope, modelsLoading    bool
 	themeBefore                      *config.Theme
 	cwd                              *cwdCompletion
 	extension                        dialogExtension
@@ -90,47 +96,51 @@ type dialog struct {
 	kind, title, message, requestID  string
 	options                          []option
 	selected                         int
+	project                          *projectForm
 	editor                           input.Editor
 	deadline                         time.Time
 	namedOnly, showPath, reverseSort bool
 }
 type Model struct {
-	panelResize                    panelResizeState
-	pointerShape                   string
-	inspector                      toolInspector
-	preferenceSaves                preferenceSaveState
-	sidebarHistory                 sidebarHistoryState
-	resumePreload                  resumePreloadState
-	branchEpoch                    uint64
-	updates                        updateState
-	sessionActions                 map[string]*sessionAction
-	files                          fileCompletionState
-	fileReader                     fileReader
-	opts                           Options
-	cfg                            config.Config
-	tabs                           []*tab
-	active, nextID, width, height  int
-	pool                           *clientPool
-	git                            gitReader
-	quota                          *codex.Client
-	quotaSnapshot                  codex.Snapshot
-	quotaKey                       string
-	quotaGeneration                uint64
-	quotaPending                   bool
-	quotaChecked                   time.Time
-	gitInfo                        *render.GitStatus
-	gitCwd                         string
-	gitPending                     bool
-	gitChecked                     time.Time
-	sidebarOffset, completionIndex int
-	completionHidden               bool
-	search, searching              string
-	clipboardTarget                *tab
-	imagePreviews                  imagePreviewer
-	lastEscape, lastClear          time.Time
-	frame                          int
-	extensions                     *extensionRuntime
-	extensionControls              extensionControls
+	panelResize                   panelResizeState
+	pointerShape                  string
+	inspector                     toolInspector
+	preferenceSaves               preferenceSaveState
+	projects                      []config.Project
+	selectedProject               int
+	promptProjectOnInit           bool
+	sidebarHistory                sidebarHistoryState
+	resumePreload                 resumePreloadState
+	branchEpoch                   uint64
+	updates                       updateState
+	sessionActions                map[string]*sessionAction
+	files                         fileCompletionState
+	fileReader                    fileReader
+	opts                          Options
+	cfg                           config.Config
+	tabs                          []*tab
+	active, nextID, width, height int
+	pool                          *clientPool
+	git                           gitReader
+	quota                         *codex.Client
+	quotaSnapshot                 codex.Snapshot
+	quotaKey                      string
+	quotaGeneration               uint64
+	quotaPending                  bool
+	quotaChecked                  time.Time
+	gitInfo                       *render.GitStatus
+	gitCwd                        string
+	gitPending                    bool
+	gitChecked                    time.Time
+	completionIndex               int
+	completionHidden              bool
+	search, searching             string
+	clipboardTarget               *tab
+	imagePreviews                 imagePreviewer
+	lastEscape, lastClear         time.Time
+	frame                         int
+	extensions                    *extensionRuntime
+	extensionControls             extensionControls
 }
 
 // The pool also owns clients created by a tea.Cmd that finishes during shutdown.
@@ -201,6 +211,13 @@ func New(opts Options, cfg config.Config) *Model {
 	m.quota = codex.New(cfg.AgentDir)
 	m.updates.reader = newUpdateReader()
 	m.addTab(opts.SessionFile)
+	var err error
+	m.projects, err = config.LoadProjects()
+	m.selectedProject = config.PreferredProject(m.projects, opts.Cwd)
+	m.promptProjectOnInit = err == nil && (len(m.projects) == 0 || filepath.Clean(m.projects[m.selectedProject].Cwd) != filepath.Clean(opts.Cwd))
+	if err != nil {
+		m.current().status = "Loading projects: " + err.Error()
+	}
 	return m
 }
 func (m *Model) Close() error {
@@ -227,13 +244,23 @@ func (m *Model) byID(id int) *tab {
 	}
 	return nil
 }
+
+// A cold composer retains editor state but has no session identity yet.
+func (t *tab) draftOnly() bool {
+	return t.newSession && !t.materialized && t.state.File == "" && t.state.ID == "" && t.client == nil && t.cycle.phase == cycleIdle
+}
+
 func (m *Model) addTab(file string) *tab {
+	return m.addTabIn(file, m.opts.Cwd)
+}
+
+func (m *Model) addTabIn(file, cwd string) *tab {
 	m.nextID++
 	e := input.New()
 	t := &tab{id: m.nextID, editor: e, dirty: true, follow: true, historyIndex: -1, folds: map[string]bool{}, statuses: map[string]string{}, widgets: map[string][]string{}}
 	m.initExtensions(t)
 	t.newSession = file == ""
-	t.state.Cwd = m.opts.Cwd
+	t.state.Cwd = cwd
 	t.state.File = file
 	t.status = "Idle"
 	if file != "" {
@@ -293,6 +320,13 @@ func (m *Model) open(file string) tea.Cmd {
 			}
 		}
 	}
+	if file == "" {
+		for i, draft := range m.tabs {
+			if draft.draftOnly() {
+				return m.activate(i)
+			}
+		}
+	}
 	t := m.addTab(file)
 	return tea.Batch(m.start(t), m.focus(t))
 }
@@ -325,6 +359,7 @@ type eventMsg struct {
 	closed bool
 }
 type replyMsg struct {
+	modelPicker   *dialog
 	client        *rpc.Client
 	generation    uint64
 	file          string
@@ -348,8 +383,8 @@ func tick() tea.Cmd {
 	return tea.Tick(80*time.Millisecond, func(t time.Time) tea.Msg { return tickMsg(t) })
 }
 func (m *Model) start(t *tab) tea.Cmd {
-	if m.opts.NoSession {
-		return m.beginCycle(t, nil)
+	if t.state.File == "" {
+		return m.previewSession(t)
 	}
 	return tea.Batch(m.pollSession(t, time.Now(), true), m.previewSession(t))
 }
@@ -358,6 +393,10 @@ func nextEvent(t *tab) tea.Cmd {
 }
 func (m *Model) Init() tea.Cmd {
 	t := m.current()
+	if m.promptProjectOnInit {
+		m.promptProjectOnInit = false
+		m.openProject(t) // Init focuses the new dialog below.
+	}
 	return tea.Batch(m.start(t), m.focus(t), tick(), m.requestGit(time.Now()), m.requestSidebarHistory(time.Now()), m.releaseNotesCommand(), m.updates.reader.command(m.updateConfig()))
 }
 func call(t *tab, op string, data map[string]any) tea.Cmd {
@@ -503,6 +542,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.reply(t, v))
 	case preferenceSavedMsg:
 		cmds = append(cmds, m.finishPreferenceSave(v))
+	case sessionSelectorListMsg:
+		if t := m.byID(v.id); t != nil && m.tabDirectory(t) == v.cwd {
+			for _, d := range t.dialogs {
+				if d == v.dialog {
+					if v.err != nil {
+						t.status = v.err.Error()
+					} else {
+						m.refreshSessionOptions(t, d, v.list)
+					}
+				}
+			}
+		}
 	case sidebarHistoryMsg:
 		m.applyHistoryList(v)
 	case noticeMsg:
@@ -591,6 +642,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.mouseRelease(v.Mouse()))
 	case tea.MouseWheelMsg:
 		v.X -= originX
+		if t := m.current(); projectPickerOpen(t) {
+			d := t.dialogs[0]
+			if v.Button == tea.MouseWheelDown {
+				d.selected = min(len(m.projects), d.selected+1)
+			}
+			if v.Button == tea.MouseWheelUp {
+				d.selected = max(0, d.selected-1)
+			}
+			break
+		}
 		m.sidebarHistory.tooltip = nil
 		m.sidebarHistory.pointerKnown, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = true, v.X, v.Y
 		if m.extensionPopupVisible() {
@@ -639,10 +700,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if m.scrollExtensions(t, layout, v.Y, delta) {
 					// The adapter consumed the wheel event.
 				} else if v.Y >= layout.HistoryStart && v.Y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows {
-					m.sidebarHistory.offset = min(max(0, layout.HistoryOffset+delta), max(0, len(m.sidebarHistory.sessions)-layout.HistoryCount))
-				} else if v.Y >= layout.SessionsStart && v.Y < m.height-1 {
-					visible := max(1, layout.Capacity)
-					m.sidebarOffset = min(max(0, m.sidebarOffset+delta), max(0, len(m.tabs)-visible))
+					m.sidebarHistory.offset = min(max(0, layout.HistoryOffset+delta), max(0, len(m.sidebarEntries())-layout.HistoryCount))
 				}
 			} else if len(t.dialogs) > 0 {
 				d := t.dialogs[0]
@@ -849,6 +907,12 @@ func (m *Model) focus(t *tab) tea.Cmd {
 	return t.editor.Area.Focus()
 }
 func (m *Model) reply(t *tab, v replyMsg) tea.Cmd {
+	if d := v.modelPicker; d != nil {
+		d.modelsLoading = false
+		if !slices.Contains(t.dialogs, d) {
+			return nil
+		}
+	}
 	if v.op == "prompt" {
 		t.sending = false
 		if v.err != nil {
@@ -884,12 +948,17 @@ func (m *Model) reply(t *tab, v replyMsg) tea.Cmd {
 	switch v.op {
 	case "get_available_models":
 		var data struct{ Models []session.ModelInfo }
-		_ = json.Unmarshal(v.data, &data)
-		d := m.newDialog("model", "Choose model", "Type to filter")
-		for _, model := range data.Models {
-			d.options = append(d.options, option{Label: model.ID, Detail: model.Provider, Value: model.Provider + "/" + model.ID, Data: model})
+		if err := json.Unmarshal(v.data, &data); err != nil || data.Models == nil {
+			t.notify("Pi did not return an available model list")
+			return nil
 		}
-		t.dialogs = append(t.dialogs, d)
+		d := v.modelPicker
+		if d == nil {
+			d = m.newDialog("model", "Choose model", "")
+			t.dialogs = append(t.dialogs, d)
+		}
+		d.liveModels = data.Models
+		m.showPickerModels(d, v.modelPicker != nil)
 	case "get_available_thinking_levels":
 		var data struct{ Levels []string }
 		if err := json.Unmarshal(v.data, &data); err != nil {

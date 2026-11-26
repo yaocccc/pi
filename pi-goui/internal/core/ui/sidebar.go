@@ -1,7 +1,9 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
+	"sort"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -9,25 +11,44 @@ import (
 	"pi-goui/internal/core/session"
 )
 
+func (m *Model) recentDirectory() string {
+	if m.selectedProject >= 0 && m.selectedProject < len(m.projects) {
+		return m.projects[m.selectedProject].Cwd
+	}
+	return m.tabDirectory(m.current())
+}
+
 func (m *Model) sidebarContext() render.SidebarContext {
 	directory := m.tabDirectory(m.current())
-	context := render.SidebarContext{Directory: directory, OpenSessions: len(m.tabs), Quota: &render.SidebarQuota{Now: time.Now()}, TodoFrame: m.frame}
+	context := render.SidebarContext{Directory: directory, ProjectCount: len(m.projects), Quota: &render.SidebarQuota{Now: time.Now()}, TodoFrame: m.frame}
+	if m.selectedProject < len(m.projects) {
+		context.ProjectName = m.projects[m.selectedProject].Name
+		context.ProjectCwd = m.projects[m.selectedProject].Cwd
+	}
 	m.extendSidebar(&context)
-	if m.sidebarHistory.cwd == directory {
-		context.HistoryOffset = m.sidebarHistory.offset
-		list := m.sidebarSummaries()
-		for _, row := range session.ThreadRows(list) {
-			saved := list[row.Index]
-			context.HistoryDepth = append(context.HistoryDepth, row.Depth)
-			name := saved.Name
-			if name == "" {
-				name = saved.FirstMessage
+	context.HistoryOffset = m.sidebarHistory.offset
+	context.HistoryTabs = make(map[int]int)
+	for i, item := range m.sidebarEntries() {
+		name := item.summary.Name
+		if item.tab >= 0 {
+			context.HistoryTabs[i] = item.tab
+			// A newly opened tab may still be loading its transcript. Keep the
+			// history row's label until the tab has a display name of its own.
+			if liveName := session.DisplayName(m.tabs[item.tab].state); liveName != "" {
+				name = liveName
 			}
-			if name == "" {
-				name = saved.ID
-			}
-			context.History = append(context.History, name)
 		}
+		if name == "" {
+			name = item.summary.FirstMessage
+		}
+		if name == "" {
+			name = item.summary.ID
+		}
+		if name == "" && item.tab >= 0 {
+			name = fmt.Sprintf("%d", item.tab+1)
+		}
+		context.History = append(context.History, name)
+		context.HistoryDepth = append(context.HistoryDepth, item.depth)
 	}
 	if m.gitCwd == directory {
 		context.Git = m.gitInfo
@@ -70,7 +91,9 @@ func (m *Model) sidebarSummaries() []session.Summary {
 			continue
 		}
 		if t := live[identity{filepath.Clean(saved.Path), saved.ID}]; t != nil {
-			list[i].Name = t.state.Name
+			if t.state.Name != "" {
+				list[i].Name = t.state.Name
+			}
 			if t.origin.ID == t.state.ID {
 				list[i].ParentSession, list[i].Fork = t.origin.ParentSession, t.origin.Fork
 			}
@@ -78,13 +101,139 @@ func (m *Model) sidebarSummaries() []session.Summary {
 	}
 	return list
 }
+
+type sidebarEntry struct {
+	summary    session.Summary
+	depth, tab int
+}
+
+// A locally accepted prompt is activity even before its JSONL write or first
+// disk scan. Keep the floor on the tab rather than mutating the scan cache.
+func (m *Model) noteSidebarSubmission(t *tab) {
+	stamp := time.Now().UnixMilli()
+	for _, other := range m.tabs {
+		stamp = max(stamp, other.lastSubmitted+1)
+	}
+	t.lastSubmitted = stamp
+	m.sidebarHistory.tooltip = nil
+	if t == m.current() {
+		m.revealSidebar()
+	}
+}
+
+func (m *Model) sidebarEntries() []sidebarEntry {
+	cwd := m.recentDirectory()
+	var saved []session.Summary
+	if m.sidebarHistory.cwd == cwd {
+		saved = m.sidebarSummaries()
+	}
+	open := make(map[string]int)
+	pending := make(map[string]int)
+	for i, t := range m.tabs {
+		if t.state.File != "" {
+			open[filepath.Clean(t.state.File)] = i
+		} else if t.lastSubmitted != 0 && t.state.ID != "" && m.tabDirectory(t) == cwd {
+			if _, ambiguous := pending[t.state.ID]; ambiguous {
+				pending[t.state.ID] = -1
+			} else {
+				pending[t.state.ID] = i
+			}
+		}
+	}
+	// Use the ID only during the brief interval where the new file is in the
+	// scan but RPC hasn't reported its path. Copied files may share an ID.
+	if len(pending) > 0 {
+		paths := make(map[string]string)
+		for _, s := range saved {
+			if _, ok := pending[s.ID]; !ok {
+				continue
+			}
+			if path, ok := paths[s.ID]; ok && path != s.Path {
+				delete(pending, s.ID)
+			}
+			paths[s.ID] = s.Path
+		}
+	}
+	seen := make(map[int]bool)
+	tabs := make(map[int]int)
+	list := saved[:0] // sidebarSummaries returns a private copy.
+	for _, s := range saved {
+		i, ok := open[filepath.Clean(s.Path)]
+		if !ok {
+			i, ok = pending[s.ID]
+		}
+		if ok && i >= 0 {
+			if seen[i] {
+				continue
+			}
+			tabs[len(list)] = i
+			s.Modified = max(s.Modified, m.tabs[i].lastSubmitted)
+			seen[i] = true
+		}
+		list = append(list, s)
+	}
+	var tail []sidebarEntry
+	for i, t := range m.tabs {
+		if seen[i] || t.draftOnly() {
+			continue
+		}
+		s := session.Summary{Path: t.state.File, ID: t.state.ID, Name: t.state.Name, Modified: t.lastSubmitted}
+		if t.lastSubmitted == 0 || m.tabDirectory(t) != cwd {
+			tail = append(tail, sidebarEntry{s, 0, i})
+			continue
+		}
+		if t.origin.ID != "" && t.origin.ID == t.state.ID {
+			s.ParentSession, s.Fork = t.origin.ParentSession, t.origin.Fork
+		}
+		tabs[len(list)] = i
+		list = append(list, s)
+	}
+	entries := make([]sidebarEntry, 0, len(list)+len(tail))
+	for _, row := range session.ThreadRows(list) {
+		idx, ok := tabs[row.Index]
+		if !ok {
+			idx = -1
+		}
+		entries = append(entries, sidebarEntry{list[row.Index], row.Depth, idx})
+	}
+	// Open tabs outside the project remain reachable after its history.
+	sort.SliceStable(tail, func(i, j int) bool { return tail[i].summary.Modified > tail[j].summary.Modified })
+	return append(entries, tail...)
+}
+
+// Resolve the current row by its tab on every step: a preview or a send
+// can change list order between keys. An unlisted draft starts at either end.
+func (m *Model) stepSidebarSession(delta int) tea.Cmd {
+	entries := m.sidebarEntries()
+	if len(entries) == 0 {
+		return nil
+	}
+	next := 0
+	if delta < 0 {
+		next = len(entries) - 1
+	}
+	for i, entry := range entries {
+		if entry.tab == m.active {
+			next = (i + delta + len(entries)) % len(entries)
+			break
+		}
+	}
+	return m.selectSidebarEntry(entries[next])
+}
+
+func (m *Model) selectSidebarEntry(entry sidebarEntry) tea.Cmd {
+	if entry.tab >= 0 {
+		return m.activate(entry.tab)
+	}
+	return m.openRecentIn(entry.summary.Path, m.recentDirectory())
+}
+
 func (m *Model) sidebarHistoryAt(index int) session.Summary {
-	list := m.sidebarSummaries()
-	rows := session.ThreadRows(list)
-	if index < 0 || index >= len(rows) {
+	list := m.sidebarEntries()
+	if index < 0 || index >= len(list) {
 		return session.Summary{}
 	}
-	return list[rows[index].Index]
+	return list[index].summary
 }
 
 // Hover uses the same inner card rectangle and scroll offset as rendering.
@@ -94,9 +243,9 @@ func (m *Model) sidebarSessionHoverIndex(layout render.SidebarLayout) int {
 	if t == nil || len(t.dialogs) > 0 || !h.pointerKnown || m.sidebarWidth() == 0 || !m.sideContainsX(h.pointerX, 2) || m.extensionPopupVisible() {
 		return -1
 	}
-	row := h.pointerY - layout.SessionsStart
-	if row >= 0 && row < layout.Capacity*render.SidebarSessionRows {
-		return row/render.SidebarSessionRows + m.sidebarOffset
+	row := h.pointerY - layout.HistoryStart
+	if row >= 0 && row < layout.HistoryCount {
+		return m.sidebarEntries()[layout.HistoryOffset+row].tab
 	}
 	return -1
 }
@@ -105,18 +254,14 @@ func (m *Model) sidebarLayout() render.SidebarLayout {
 	return render.SidebarGeometry(m.height, m.sidebarContext())
 }
 func (m *Model) revealSidebar() {
-	m.sidebarHistory.offset = m.sidebarLayout().HistoryOffset
-	if len(m.tabs) == 0 {
-		m.sidebarOffset = 0
-		return
-	}
-	visible := max(1, m.sidebarLayout().Capacity)
-	m.sidebarOffset = min(m.sidebarOffset, max(0, len(m.tabs)-visible))
-	if m.active < m.sidebarOffset {
-		m.sidebarOffset = m.active
-	}
-	if m.active >= m.sidebarOffset+visible {
-		m.sidebarOffset = m.active - visible + 1
+	ctx := m.sidebarContext()
+	l := render.SidebarGeometry(m.height, ctx)
+	m.sidebarHistory.offset = l.HistoryOffset
+	for row, tab := range ctx.HistoryTabs {
+		if tab == m.active && l.HistoryCount > 0 {
+			m.sidebarHistory.offset = min(row, max(l.HistoryOffset, row-l.HistoryCount+1))
+			break
+		}
 	}
 }
 
@@ -153,7 +298,7 @@ type sidebarHistoryMsg struct {
 
 // Restore a directory immediately; disk refreshes never clear its visible list.
 func (m *Model) restoreSidebarHistory() {
-	cwd := m.tabDirectory(m.current())
+	cwd := m.recentDirectory()
 	h := &m.sidebarHistory
 	if h.cwd == cwd {
 		return
@@ -171,12 +316,13 @@ func (m *Model) restoreSidebarHistory() {
 	cached := h.cache[cwd]
 	h.cwd, h.sessions, h.summaries, h.offset, h.checked = cwd, cached.sessions, cached.summaries, cached.offset, cached.checked
 	h.pending = false
+	h.tooltip = nil
 	h.generation++ // Ignore a scan for the directory we just left.
 }
 
 func (m *Model) requestSidebarHistory(now time.Time) tea.Cmd {
 	m.restoreSidebarHistory()
-	cwd := m.tabDirectory(m.current())
+	cwd := m.recentDirectory()
 	h := &m.sidebarHistory
 	if m.opts.NoSession || h.pending || (cwd == h.cwd && now.Sub(h.checked) < 5*time.Second) {
 		return nil
@@ -230,7 +376,7 @@ func (m *Model) applyHistoryList(v sidebarHistoryMsg) {
 			m.sessionDialog(t, v.sessions, v.hideCurrent)
 		}
 	}
-	m.revealSidebar()
+	m.sidebarHistory.offset = m.sidebarLayout().HistoryOffset
 }
 
 func (m *Model) requestGit(now time.Time) tea.Cmd {

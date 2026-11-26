@@ -24,26 +24,23 @@ func TestContextProgressWholeLines(t *testing.T) {
 	} {
 		state := session.State{Stats: session.Stats{ContextPercent: &tc.percent}}
 		row := ansi.Strip(progressRow(state, testTheme(), 32))
-		if !strings.HasPrefix(row, "ctx "+tc.bar+" ") {
+		if !strings.Contains(row, " "+tc.bar+" ") {
 			t.Fatalf("percent %g: unexpected bar %q", tc.percent, row)
 		}
 	}
 }
 
-func TestContextPercentageAlignsWithCostLabel(t *testing.T) {
+func TestContextUsageIsRightAligned(t *testing.T) {
 	for _, width := range []int{24, 31, 32, 40, 60} {
 		percent := 12.3
-		state := session.State{Stats: session.Stats{ContextPercent: &percent}}
+		state := session.State{Stats: session.Stats{ContextPercent: &percent, HasCost: true, Cost: 0.12}}
 		ctx := ansi.Strip(progressRow(state, testTheme(), width))
 		bar := strings.Fields(ctx)[1]
 		if ansi.StringWidth(bar) > 8 {
 			t.Fatalf("width %d: bar exceeds 8 cells: %q", width, bar)
 		}
-		stats := ansi.Strip(statsColumns("cache", "20.0%", "cost", "$0.12", width, testTheme()))
-		percentColumn := ansi.StringWidth(strings.SplitN(ctx, "12.3%", 2)[0])
-		costColumn := strings.Index(stats, "cost")
-		if !strings.Contains(ctx, "12.3%") || percentColumn != costColumn {
-			t.Fatalf("width %d: percentage column %d != cost column %d: %q / %q", width, percentColumn, costColumn, ctx, stats)
+		if !strings.HasSuffix(ctx, "12.3% —/—") || ansi.StringWidth(ctx) != width {
+			t.Fatalf("width %d: unexpected summary %q", width, ctx)
 		}
 	}
 }

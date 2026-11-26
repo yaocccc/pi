@@ -101,7 +101,7 @@ func TestSidebarTodoScrollAndSessionIsolation(t *testing.T) {
 	}
 	wheel := tea.MouseWheelMsg{Button: tea.MouseWheelUp, X: m.mainWidth() + 3, Y: before.TodoStart}
 	m.Update(wheel)
-	if m.sidebarLayout().TodoOffset != 2 || m.sidebarHistory.offset != 0 || m.sidebarOffset != 0 {
+	if m.sidebarLayout().TodoOffset != 2 || m.sidebarHistory.offset != 0 {
 		t.Fatal("todo scroll moved other lists")
 	}
 	for i := 0; i < 5; i++ {

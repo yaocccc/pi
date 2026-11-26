@@ -96,7 +96,7 @@ func wrap(s string, width int) []string {
 	return lines(ansi.Hardwrap(s, max(1, width), true))
 }
 
-func newMarkdownRenderer(width int, theme config.Theme) (*glamour.TermRenderer, error) {
+func newMarkdownRenderer(width int, theme config.Theme, preserveLines bool) (*glamour.TermRenderer, error) {
 	style := styles.DarkStyleConfig
 	zero := uint(0)
 	style.Document.Margin = &zero
@@ -115,17 +115,22 @@ func newMarkdownRenderer(width int, theme config.Theme) (*glamour.TermRenderer, 
 	style.Heading.Color, style.Link.Color, style.LinkText.Color = &theme.Accent, &theme.Muted, &theme.Accent
 	style.H1.BackgroundColor, style.H1.Color = nil, &theme.Accent
 	style.Code.BackgroundColor, style.Code.Color = nil, &theme.Accent
-	return glamour.NewTermRenderer(glamour.WithStyles(style), glamour.WithWordWrap(max(1, width)), glamour.WithTableWrap(true))
+	opts := []glamour.TermRendererOption{glamour.WithStyles(style), glamour.WithWordWrap(max(1, width)), glamour.WithTableWrap(true)}
+	if preserveLines {
+		opts = append(opts, glamour.WithPreservedNewLines())
+	}
+	return glamour.NewTermRenderer(opts...)
 }
 
 type markdownRenderer struct {
-	width int
-	theme config.Theme
-	term  *glamour.TermRenderer
+	width         int
+	theme         config.Theme
+	term          *glamour.TermRenderer
+	preserveLines bool
 }
 
-func markdown(text string, width int, theme config.Theme) []string {
-	r := markdownRenderer{width: width, theme: theme}
+func markdown(text string, width int, theme config.Theme, preserveLines bool) []string {
+	r := markdownRenderer{width: width, theme: theme, preserveLines: preserveLines}
 	return r.render(text)
 }
 
@@ -135,7 +140,7 @@ func (r *markdownRenderer) render(text string) []string {
 		return nil
 	}
 	if r.term == nil {
-		r.term, _ = newMarkdownRenderer(r.width, r.theme)
+		r.term, _ = newMarkdownRenderer(r.width, r.theme, r.preserveLines)
 		if r.term == nil {
 			return visualWrap(text, r.width)
 		}
@@ -294,7 +299,7 @@ func Transcript(items []session.Item, theme config.Theme, opts Options) Document
 	return transcript(items, theme, opts, markdown)
 }
 
-func transcript(items []session.Item, theme config.Theme, opts Options, renderMarkdown func(string, int, config.Theme) []string) Document {
+func transcript(items []session.Item, theme config.Theme, opts Options, renderMarkdown func(string, int, config.Theme, bool) []string) Document {
 	if opts.Width <= 0 {
 		return Document{}
 	}
@@ -434,7 +439,7 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 						if len(rows) > 0 && it.Text != "" {
 							rows = append(rows, "")
 						}
-						md, links := messageRows(it.Text, renderMarkdown(it.Text, inner, theme))
+						md, links := messageRows(it.Text, renderMarkdown(it.Text, inner, theme, false))
 						offset := len(body) + len(rows)
 						if afterToolGroup {
 							offset++
@@ -464,7 +469,7 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 				if width >= 8 {
 					row, cell = row+1, 2
 					var bubbleWidth int
-					title := assistantTitle
+					title := "󰧑 " + assistantTitle
 					for n := i - 1; n >= start; n-- {
 						if stats := opts.AssistantStats[items[n].ID]; stats != "" {
 							title += " · " + oneLine(stats)
@@ -492,13 +497,13 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 		i++
 		if item.Role == "user" {
 			bubbleWidth := userBubbleWidth(width)
-			body, bodyTargets := messageRows(item.Text, renderMarkdown(item.Text, max(1, bubbleWidth-4), theme))
+			body, bodyTargets := messageRows(item.Text, renderMarkdown(item.Text, max(1, bubbleWidth-4), theme, true))
 			if len(body) == 0 {
 				continue
 			}
 			row, cell := len(out), 0
 			if width >= 8 {
-				title := "你"
+				title := " 你"
 				body, bubbleWidth = compactBubble(body, title, bubbleWidth)
 				body, sectionContent = frameContent(body, title, bubbleWidth, "user", true, width, theme)
 				row, cell = row+1, width-bubbleWidth+2
@@ -512,7 +517,7 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 			body := systemRows(item, max(1, width-4), theme)
 			if width >= 8 {
 				var bubbleWidth int
-				title := "系统"
+				title := " system"
 				body, bubbleWidth = compactBubble(body, title, width)
 				body, sectionContent = frameContent(body, title, bubbleWidth, "system", false, width, theme)
 			} else {

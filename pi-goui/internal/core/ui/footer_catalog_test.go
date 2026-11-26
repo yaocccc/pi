@@ -22,6 +22,9 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 			m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 			owner := m.current()
 			scoped := tc.kind == "model" && tc.label == "two"
+			if tc.label == "retired" {
+				m.cfg.Settings["enabledModels"] = []any{"fake/retired"}
+			}
 			if scoped {
 				m.cfg.Settings["enabledModels"] = []any{"fake/tw*:high", "two"}
 			}

@@ -136,7 +136,7 @@ func TestTerminalControlsCannotEscape(t *testing.T) {
 func TestSidebarSectionsDimensionsAndRows(t *testing.T) {
 	percent := 42.5
 	state := session.State{Name: "Main", Thinking: "high", Busy: true, Model: session.ModelInfo{Provider: "native", ID: "model-a"}, Stats: session.Stats{Input: 12000, Output: 1800, CacheRead: 3000, Cost: 0.1234, HasCost: true, ContextPercent: &percent}}
-	sessions := []SessionRow{{ID: "a", Name: "Main", Status: "running", Active: true}, {ID: "b", Name: "Background", Status: "waiting"}}
+	sessions := []SessionRow{{ID: "a", Name: "Main", Status: "running"}, {ID: "b", Name: "Background", Status: "waiting"}}
 	s := Sidebar(state, sessions, testTheme(), 38, 20)
 	plain := ansi.Strip(s)
 	rows := strings.Split(plain, "\n")
@@ -148,12 +148,12 @@ func TestSidebarSectionsDimensionsAndRows(t *testing.T) {
 			t.Fatalf("width %d", ansi.StringWidth(r))
 		}
 	}
-	for _, term := range []string{"󰉖", "STATS", "Main", "$0.12", "42.5%", "in 12K", "out 1.8K", "cache 20.0%", "cost $0.12"} {
+	for _, term := range []string{"󰉖", "CTX", "Main", "42.5%"} {
 		if !strings.Contains(plain, term) {
 			t.Errorf("missing %s", term)
 		}
 	}
-	if !strings.Contains(rows[SidebarNewRow], "+ New") || !strings.Contains(rows[SidebarSessionStart+1], "Main") || !strings.Contains(rows[SidebarSessionStart+SidebarSessionRows+1], "Background") {
+	if !strings.Contains(rows[SidebarNewRow+len(sessions)], "+ New") || !strings.Contains(rows[SidebarHistoryStart], "Main") || !strings.Contains(rows[SidebarHistoryStart+SidebarSessionRows], "Background") {
 		t.Fatalf("incorrect click row positions: %q", rows)
 	}
 	for _, size := range [][2]int{{8, 4}, {16, 15}, {24, 30}, {1, 1}} {
@@ -162,10 +162,6 @@ func TestSidebarSectionsDimensionsAndRows(t *testing.T) {
 		if len(strings.Split(out, "\n")) != size[1] {
 			t.Fatal("wrong clipped height")
 		}
-	}
-	state.Stats.HasCost = false
-	if !strings.Contains(ansi.Strip(Sidebar(state, nil, testTheme(), 38, 20)), "cost —") {
-		t.Fatal("unknown cost must be shown as unknown")
 	}
 	if Sidebar(state, nil, testTheme(), 0, 5) != "" || Transcript(nil, testTheme(), Options{Width: 0}).FullText() != "" {
 		t.Fatal("zero size not empty")
@@ -187,7 +183,7 @@ func TestLocalizedTitlesAndModelName(t *testing.T) {
 	items := []session.Item{{ID: "u", Role: "user", Text: "hi"}, {ID: "a", Role: "assistant", Text: "hello"}, {ID: "s", Role: "system", Text: "note"}}
 	doc := Transcript(items, testTheme(), Options{Width: 80, AssistantTitle: "Model 中文\x1b[2J"})
 	plain := ansi.Strip(doc.FullText())
-	for _, title := range []string{"╭─ 你 ", "╭─ Model 中文 ", "╭─ 系统 "} {
+	for _, title := range []string{"╭─  你 ", "╭─ 󰧑 Model 中文 ", "╭─  system "} {
 		if !strings.Contains(plain, title) {
 			t.Fatal(plain)
 		}

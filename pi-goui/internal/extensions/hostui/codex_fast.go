@@ -193,10 +193,14 @@ func (v CodexView) Geometry() (Rect, Rect, bool) {
 	target := Rect{X: v.MainWidth + 2 + offset, Y: y, Width: ansi.StringWidth(value)}
 	width := min(24, v.SidebarWidth-4)
 	height := len(v.State.Levels) + 4
-	if target.Width == 0 || width < 19 || y < height {
+	top := y - height
+	if top < 0 {
+		top = y + 1
+	}
+	if target.Width == 0 || width < 19 || top+height > v.Height {
 		return Rect{}, Rect{}, false
 	}
-	return target, Rect{X: target.X + target.Width - width, Y: y - height, Width: width, Height: height}, true
+	return target, Rect{X: target.X + target.Width - width, Y: top, Width: width, Height: height}, true
 }
 func (v CodexView) Visible() bool {
 	target, box, ok := v.Geometry()

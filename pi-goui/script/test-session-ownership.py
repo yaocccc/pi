@@ -90,12 +90,7 @@ class Terminal:
             self.name + ': writer exited and editable UI restored')
 
     def quit(self):
-        # A read-only draft stays intact until this explicit close confirmation.
         self.send(b'\x04')
-        self.suite.wait(lambda: self.p.poll() is not None or 'Close session' in self.text,
-                        f'{self.name}: exit or draft confirmation')
-        if self.p.poll() is None:
-            self.send(b'\x1b[B\r')
         self.suite.wait(lambda: self.p.poll() is not None, f'{self.name}: graceful exit')
         assert self.p.returncode == 0, f'{self.name}: exit={self.p.returncode}'
 
@@ -113,6 +108,9 @@ class Suite:
                                                'type': 'message', 'id': 'seed', 'parentId': None,
                                                'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'SAVED-SESSION'}],
                                                            'timestamp': 1700000000000, 'stopReason': 'stop'}}) + '\n')
+        projects = root / 'home/.pi/projects.json'
+        projects.parent.mkdir(parents=True, exist_ok=True)
+        projects.write_text(json.dumps([{'name': 'Fixture', 'cwd': str(root / 'cwd')}]))
         wrapper = root / 'helpers/fake-pi'
         wrapper.write_text('#!/bin/sh\nexec ' + shlex.quote(sys.executable) + ' ' +
                            shlex.quote(str(ROOT / 'tests/session_rpc.py')) + ' "$@"\n')
@@ -371,7 +369,7 @@ class Suite:
         self.wait(lambda: identity(second) is None, 'second idle writer exits')
         assert a.working is None, 'previous owner restored stale completed working statistics after handoff'
         assert not re.search(r'\bidle\b', a.editor), 'idle appeared in the previous owner working message'
-        assert re.search(r'\bidle\b', a.text), 'previous owner sidebar lost its idle status'
+        assert not re.search(r'\bidle\b', a.text), 'previous owner sidebar showed an idle label'
         assert re.search(r'✓ \d+ turns', b.text), 'executing owner lost its own completion row'
         self.checkpoint('foreign writer handoff permanently clears the previous owner completion row without hiding the new owner result')
         assert 'draft-after-handoff' in a.editor

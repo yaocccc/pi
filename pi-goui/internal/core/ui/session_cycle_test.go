@@ -284,7 +284,7 @@ func TestReadOnlyDraftCanCloseWithConfirmation(t *testing.T) {
 	owner := m.current()
 	owner.cycle.presence = rpc.SessionStatus{Busy: true, OwnerPID: 42}
 	owner.setValue("do not discard silently")
-	m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	m.requestCloseSession(owner, false)
 	if len(owner.dialogs) != 1 || owner.dialogs[0].kind != "close" || owner.editor.Value() != "do not discard silently" {
 		t.Fatal("readonly draft trapped exit or was silently discarded")
 	}
@@ -292,10 +292,20 @@ func TestReadOnlyDraftCanCloseWithConfirmation(t *testing.T) {
 	if len(owner.dialogs) != 0 || owner.editor.Value() != "do not discard silently" {
 		t.Fatal("cancel lost readonly draft")
 	}
-	m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	m.requestCloseSession(owner, false)
 	owner.dialogs[0].selected = 1
 	if cmd := m.confirmDialog(owner, owner.dialogs[0]); cmd == nil {
 		t.Fatal("confirmed readonly close could not exit")
+	}
+}
+
+func TestExitIgnoresRemoteWriter(t *testing.T) {
+	m := testModel(t, "")
+	owner := m.current()
+	owner.cycle.presence = rpc.SessionStatus{Busy: true, OwnerPID: 42}
+	owner.setValue("read-only draft")
+	if !owner.readOnly() || !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) {
+		t.Fatal("remote writer blocked local exit")
 	}
 }
 

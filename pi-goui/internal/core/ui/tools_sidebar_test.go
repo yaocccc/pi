@@ -44,32 +44,33 @@ func TestNativeToolHistoryReachesSemanticViews(t *testing.T) {
 func TestSidebarCardClickWheelAndResize(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 132, Height: 36})
-	for i := 0; i < 14; i++ {
-		m.addTab("")
+	m.current().materialized = true
+	for i := 0; i < 30; i++ {
+		m.addTab("").materialized = true
 	}
 	m.activate(0)
-	m.sidebarOffset = 0
-	for _, row := range []int{m.sidebarLayout().SessionsStart + 2, m.sidebarLayout().SessionsStart + 3} {
-		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: row})
-		if m.active != 1 {
-			t.Fatalf("both card rows must activate session 2, row=%d active=%d", row, m.active)
+	m.sidebarHistory.offset = 0
+	for i := 1; i <= 2; i++ {
+		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart + i})
+		if m.active != i {
+			t.Fatalf("session row %d activated %d", i, m.active)
 		}
 	}
 	m.current().dirty = false
 	m.current().offset = 7
 	oldActive := m.active
-	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.mainWidth() + 3, Y: m.sidebarLayout().SessionsStart})
-	if m.sidebarOffset != 3 || m.active != oldActive || m.current().offset != 7 {
-		t.Fatalf("sidebar wheel leaked into transcript/focus: offset=%d active=%d chat=%d", m.sidebarOffset, m.active, m.current().offset)
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart})
+	if m.sidebarHistory.offset != 3 || m.active != oldActive || m.current().offset != 7 {
+		t.Fatalf("sidebar wheel leaked into transcript/focus: offset=%d active=%d chat=%d", m.sidebarHistory.offset, m.active, m.current().offset)
 	}
-	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().SessionsStart + 1})
-	if m.active != 3 {
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart + 1})
+	if m.active != 4 {
 		t.Fatal("scrolled card click did not map offset")
 	}
 	m.activate(len(m.tabs) - 1)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
 	visible := max(1, m.sidebarLayout().Capacity)
-	if m.active < m.sidebarOffset || m.active >= m.sidebarOffset+visible {
+	if m.active < m.sidebarHistory.offset || m.active >= m.sidebarHistory.offset+visible {
 		t.Fatal("resize hid selected session")
 	}
 	before := m.active

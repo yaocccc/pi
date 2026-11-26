@@ -30,7 +30,7 @@ type sessionActionMsg struct {
 
 func (m *Model) sessionSelectorHelp() string {
 	help := "New: /new"
-	for _, item := range []struct{ action, label string }{{"app.session.rename", "rename"}, {"app.session.delete", "delete"}} {
+	for _, item := range []struct{ action, label string }{{"app.session.rename", "rename"}, {"app.session.delete", "删除"}} {
 		if len(m.cfg.Keys.Keys(item.action)) > 0 {
 			help += " · " + m.compactKey(item.action, "") + " " + item.label
 		}

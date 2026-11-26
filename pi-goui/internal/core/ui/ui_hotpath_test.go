@@ -100,20 +100,21 @@ func TestSidebarContextWorkDoesNotGrowWithHiddenTabs(t *testing.T) {
 	}
 	counter := &sidebarCountingSession{Session: tab.extensions[0]}
 	tab.extensions[0] = counter
+	tab.materialized = true
 	for len(m.tabs) < 10 {
-		m.addTab("")
+		m.addTab("").materialized = true
 	}
-	m.active, m.sidebarOffset = 0, 0
+	m.active, m.sidebarHistory.offset = 0, 0
 	m.sidebarHistory.pointerKnown = true
 	m.sidebarHistory.pointerX = m.mainWidth() + 3
-	m.sidebarHistory.pointerY = m.sidebarLayout().SessionsStart
+	m.sidebarHistory.pointerY = m.sidebarLayout().HistoryStart
 	counter.calls = 0
 	m.View()
 	first := counter.calls
 	for len(m.tabs) < 50 {
-		m.addTab("")
+		m.addTab("").materialized = true
 	}
-	m.active, m.sidebarOffset = 0, 0
+	m.active, m.sidebarHistory.offset = 0, 0
 	counter.calls = 0
 	m.View()
 	if counter.calls != first {
@@ -123,7 +124,7 @@ func TestSidebarContextWorkDoesNotGrowWithHiddenTabs(t *testing.T) {
 	if got := m.sidebarSessionHoverIndex(layout); got != 0 {
 		t.Fatalf("visible row hover changed: %d", got)
 	}
-	m.sidebarHistory.pointerY = layout.SessionsStart + layout.Capacity*render.SidebarSessionRows
+	m.sidebarHistory.pointerY = layout.HistoryStart + layout.Capacity*render.SidebarSessionRows
 	if got := m.sidebarSessionHoverIndex(layout); got != -1 {
 		t.Fatalf("hover outside the visible session cards: %d", got)
 	}

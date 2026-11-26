@@ -18,7 +18,7 @@ func Queued(messages []string, hint string, width, maxRows int, theme config.The
 	}
 	contentWidth := max(1, bubbleWidth-4)
 	budget := max(1, maxRows-3) // frame and editing hint
-	body := markdown(strings.Join(messages, "\n\n"), contentWidth, theme)
+	body := markdown(strings.Join(messages, "\n\n"), contentWidth, theme, true)
 	if len(body) > budget {
 		body = append(body[:budget-1], paint(fit("…", contentWidth), theme.Muted))
 	}

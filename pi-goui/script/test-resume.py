@@ -107,8 +107,8 @@ class Suite(shared.Suite):
 
     def blank_ready(self, name):
         terminal = Terminal(self, name)
-        self.wait(lambda: '↵ send' in terminal.text and re.search(r'\bidle\b', terminal.text),
-                  name + ': blank local tab ready with idle status')
+        self.wait(lambda: '↵ send' in terminal.text and '+ New session' in terminal.text,
+                  name + ': local composer ready')
         self.wait(lambda: 'resume-fixture' in terminal.editor and 'low' in terminal.editor,
                   name + ': local default model and thinking visible before startup')
         assert not self.wire('start'), 'opening a blank tab started Pi'
@@ -128,7 +128,6 @@ class Suite(shared.Suite):
         self.watch = terminal
         self.wait(lambda: HISTORY in terminal.text, 'saved history visible before Pi ready')
         assert 'resume-fixture' in terminal.editor and 'high' in terminal.editor, 'saved model/thinking missing before startup'
-        assert re.search(r'\bin\s+1\s+out\s+1\b', terminal.text), 'saved usage missing before startup'
         assert '2/200K' in terminal.text, 'saved context tokens and configured window missing before startup'
         assert not self.wire('start'), 'history preview started Pi'
         assert not (self.root / 'release-state').exists()
@@ -362,7 +361,8 @@ class Suite(shared.Suite):
         assert self.session.read_bytes() == self.saved_bytes, 'local echo was written into native history'
         terminal.send('LATER-FAILURE-DRAFT')
         self.release()
-        self.wait(lambda: '连接失败' in terminal.text, 'real backend failure is clearly reported')
+        self.wait(lambda: '连接失败' in terminal.text or 'exit status 17' in terminal.text,
+                  'real backend failure is clearly reported')
         assert HISTORY in terminal.text, 'failure erased readable saved history'
         assert 'LATER-FAILURE-DRAFT' in terminal.editor, 'failure overwrote later draft'
         assert 'UNSENT-ON-FAILURE' in terminal.editor, 'failure lost the original input'

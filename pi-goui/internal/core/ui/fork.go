@@ -239,6 +239,10 @@ func (m *Model) forkCreated(v forkCreatedMsg) tea.Cmd {
 	}
 	// Publish the durable file immediately, without waiting for RPC startup or
 	// the five-second history poll. Invalidate any pre-creation scan in flight.
+	if m.tabDirectory(fork) != m.recentDirectory() {
+		delete(m.sidebarHistory.cache, m.tabDirectory(fork))
+		return openCmd
+	}
 	h := &m.sidebarHistory
 	h.generation++
 	h.pending = false

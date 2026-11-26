@@ -111,7 +111,7 @@ func TestTranscriptCacheReusesHistoryAndDiscardsStreamingVersions(t *testing.T) 
 	}
 	doc := cache.Transcript(items, testTheme(), opts)
 	history := &cache.sections[1].doc.Blocks[0]
-	key := markdownKey{items[3].Text, 76}
+	key := markdownKey{items[3].Text, markdownLayout{76, false}}
 	stable := &cache.sections[3].markdown[key][0]
 	// Returned navigation blocks must not expose mutable cache storage.
 	doc.Blocks[0].Start = 999

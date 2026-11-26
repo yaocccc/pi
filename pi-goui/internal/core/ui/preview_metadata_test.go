@@ -78,7 +78,7 @@ func TestResumePreviewRestoresMetadataAndStartsQuotaWithoutPi(t *testing.T) {
 				t.Fatal("preview quota credits were not applied")
 			}
 			view := ansi.Strip(m.View().Content)
-			for _, label := range []string{"codex-preview", "high", "200/10K", "75.0%", "Credits"} {
+			for _, label := range []string{"codex-preview", "high", "2.0% 200/10K", "Weekly", "75%"} {
 				if !strings.Contains(view, label) {
 					t.Fatalf("metadata %q absent before backend startup: %s", label, view)
 				}

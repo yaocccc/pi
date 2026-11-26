@@ -98,7 +98,7 @@ func TestResumeThreadsOpenChildPreservesDiskParent(t *testing.T) {
 
 func TestRecentsThreadPaintScrollTooltipAndClick(t *testing.T) {
 	m := testModel(t, "")
-	m.width, m.height = 120, 24
+	m.width, m.height = 120, 20
 	parent := m.current()
 	parent.state.ID = "parent"
 	parent.state.File = actionFile(t, "parent")
@@ -109,7 +109,7 @@ func TestRecentsThreadPaintScrollTooltipAndClick(t *testing.T) {
 	child.state.Name = "Child"
 	m.activate(0)
 	list := []session.Summary{{ID: "child", Path: child.state.File, Name: "old child", ParentSession: parent.state.File, Modified: 9000}, {ID: "parent", Path: parent.state.File, Name: "old parent", Modified: 1000}}
-	for i := 0; i < 7; i++ {
+	for i := 0; i < 14; i++ {
 		list = append(list, session.Summary{ID: fmt.Sprint(i), Name: fmt.Sprint(i), Path: fmt.Sprintf("/other%d.jsonl", i), Modified: 8000 - int64(i)})
 	}
 	m.sidebarHistory = sidebarHistoryState{cwd: m.tabDirectory(parent), sessions: list}

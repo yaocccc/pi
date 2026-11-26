@@ -137,7 +137,7 @@ func TestSummaryOneContentRowPreservesSource(t *testing.T) {
 		if len(strings.Split(d.FullText(), "\n")) != wantRows || len(d.Blocks) != 1 || d.Blocks[0].End-d.Blocks[0].Start != wantRows {
 			t.Fatalf("summary not one framed content row: %q %+v", d.FullText(), d.Blocks)
 		}
-		if width >= 12 && !strings.HasPrefix(ansi.Strip(d.FullText()), "╭─ 系统 ") {
+		if width >= 16 && !strings.HasPrefix(ansi.Strip(d.FullText()), "╭─  system ") {
 			t.Fatal("missing left-aligned System title")
 		}
 		checkWidth(t, d.FullText(), width)

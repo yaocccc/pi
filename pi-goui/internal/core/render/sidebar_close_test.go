@@ -1,35 +1,26 @@
 package render
 
 import (
-	"github.com/charmbracelet/x/ansi"
 	"strings"
 	"testing"
+
+	"github.com/charmbracelet/x/ansi"
 )
 
-func TestSidebarSessionCloseHover(t *testing.T) {
-	for _, width := range []int{0, 4, 7, 8, 10, 28} {
-		for _, hover := range []bool{false, true} {
-			rows := sidebarSessionCards([]SessionRow{{ID: "1", Name: "long session title", Status: "working +3", Active: true, Hovered: hover}}, width, 2)
-			start, length := SidebarSessionCloseButton(width)
-			if width == 0 && len(rows) == 0 {
-				continue
-			}
-			if len(rows) != 2 {
-				t.Fatal("wrong row count")
-			}
-			first := ansi.Strip(rows[0])
-			shown := hover && length > 0
-			if strings.Contains(first, "关闭") != shown || strings.Contains(rows[1], "关闭") {
-				t.Fatalf("hover=%v width=%d rows=%q", hover, width, rows)
-			}
-			for _, row := range rows {
-				if ansi.StringWidth(row) != width {
-					t.Fatalf("width %d: %q", width, row)
-				}
-			}
-			if shown && ansi.StringWidth(strings.Split(first, "关闭")[0]) != start {
-				t.Fatalf("hitbox mismatch: %q", first)
-			}
+func TestSidebarSessionHoverKeepsNameAndStatus(t *testing.T) {
+	for _, width := range []int{4, 7, 8, 10, 28} {
+		session := SessionRow{ID: "1", Name: "long session title", Status: "working +3"}
+		plain := sidebarSessionCards([]SessionRow{session}, width, 1, 0)[0]
+		session.Hovered = true
+		hovered := sidebarSessionCards([]SessionRow{session}, width, 1, 0)[0]
+		if ansi.StringWidth(hovered) != width || ansi.Strip(hovered) != ansi.Strip(plain) {
+			t.Fatalf("width %d: hover altered row content: %q / %q", width, plain, hovered)
+		}
+		if strings.Contains(hovered, "\x1b[48;") || !strings.Contains(hovered, "\x1b[1m") {
+			t.Fatalf("width %d: hover should emphasize text without a row background", width)
+		}
+		if width == 28 && (!strings.HasPrefix(ansi.Strip(hovered), "long session title") || !strings.Contains(ansi.Strip(hovered), "+3")) {
+			t.Fatal("hover lost working indicator or unread count")
 		}
 	}
 }

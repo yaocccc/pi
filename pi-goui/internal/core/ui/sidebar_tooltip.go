@@ -64,6 +64,9 @@ func (m *Model) sidebarHistoryTooltip(t *tab) (sidebarTooltip, bool) {
 	name := strings.Join(strings.Fields(render.Clean(ctx.History[index])), " ")
 	stamp := "—"
 	summary := m.sidebarHistoryAt(index)
+	if _, open := ctx.HistoryTabs[index]; open && summary.Path == "" {
+		return sidebarTooltip{}, false
+	}
 	if modified := summary.Modified; modified > 0 {
 		stamp = time.UnixMilli(modified).Local().Format("2006-01-02 15:04:05")
 	}

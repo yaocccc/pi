@@ -20,7 +20,7 @@ func TestAssistantStatsInTitleAndCache(t *testing.T) {
 		t.Fatal("new metrics did not invalidate cache")
 	}
 	for _, row := range strings.Split(ansi.Strip(doc.FullText()), "\n") {
-		if strings.Contains(row, stats) && !strings.Contains(row, "╭─ Model · "+stats) {
+		if strings.Contains(row, stats) && !strings.Contains(row, "╭─ 󰧑 Model · "+stats) {
 			t.Fatal("metrics are not in the title")
 		}
 	}

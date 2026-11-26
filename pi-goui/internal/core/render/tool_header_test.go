@@ -109,8 +109,8 @@ func TestToolGroupSpacingAroundProse(t *testing.T) {
 	}
 }
 
-func TestSidebarSharedFrameAndTwoLineCards(t *testing.T) {
-	sessions := []SessionRow{{ID: "1", Name: "First", Status: "idle", Active: true}, {ID: "2", Name: "Second", Status: "input +1"}}
+func TestSidebarSharedFrameAndSessionRows(t *testing.T) {
+	sessions := []SessionRow{{ID: "1", Name: "First", Status: "idle"}, {ID: "2", Name: "Second", Status: "input +1"}}
 	for _, width := range []int{28, 32, 38} {
 		rows := strings.Split(ansi.Strip(Sidebar(session.State{}, sessions, testTheme(), width, 24)), "\n")
 		for _, i := range []int{0, 6, 10, 23} {
@@ -125,8 +125,8 @@ func TestSidebarSharedFrameAndTwoLineCards(t *testing.T) {
 				t.Fatalf("frame row %d: %q", i, rows[i])
 			}
 		}
-		if !strings.Contains(rows[SidebarSessionStart], "1 idle") || !strings.Contains(rows[SidebarSessionStart+1], "First") || !strings.Contains(rows[SidebarSessionStart+2], "2 等待回答 +1") || !strings.Contains(rows[SidebarSessionStart+3], "Second") {
-			t.Fatalf("two-line cards lost: %q", rows)
+		if strings.Contains(rows[SidebarHistoryStart], "… ") || !strings.Contains(rows[SidebarHistoryStart], "First") || !strings.Contains(rows[SidebarHistoryStart+1], "+1 ? │") || !strings.Contains(rows[SidebarHistoryStart+1], "Second") {
+			t.Fatalf("session rows lost: %q", rows)
 		}
 		for _, row := range rows {
 			if ansi.StringWidth(row) != width {

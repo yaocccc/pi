@@ -8,7 +8,7 @@ import (
 )
 
 // SidebarSessionRows is the number of terminal rows occupied by a session card.
-const SidebarSessionRows = 2
+const SidebarSessionRows = 1
 
 // SidebarSessionCapacity reports how many complete cards fit in the sidebar.
 func SidebarSessionCapacity(height int, contexts ...SidebarContext) int {
@@ -37,6 +37,50 @@ func workbenchStyle(text, color string, bold bool) string {
 	return start + "\x1b[38;2;" + color + "m" + text + "\x1b[39m" + end
 }
 
+func cardHighlight(line string, width int, selected bool) string {
+	if !selected {
+		return line
+	}
+	return "\x1b[48;2;57;64;66m" + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
+}
+
+const ProjectDeleteLabel = "删除"
+
+func ProjectDeleteWidth(width int, hovered bool) int {
+	if labelWidth := ansi.StringWidth(ProjectDeleteLabel); hovered && width >= labelWidth+5 {
+		return labelWidth
+	}
+	return 0
+}
+
+// ProjectCard renders the picker entry with the same highlights as session cards.
+func ProjectCard(name, path string, width int, active, focused, hovered, deleteHovered bool) []string {
+	nameWidth := max(0, width-2)
+	deleteWidth := ProjectDeleteWidth(width, hovered)
+	if deleteWidth > 0 {
+		nameWidth -= deleteWidth + 1
+	}
+	name = fit(oneLine(name), nameWidth)
+	path = fit(oneLine(path), max(0, width-2))
+	emphasize := hovered || (focused && !active)
+	nameColor := workbenchText
+	if emphasize {
+		nameColor = workbenchAccent
+	}
+	heading := "  " + workbenchStyle(name, nameColor, active || emphasize)
+	if deleteWidth > 0 {
+		color := workbenchMuted
+		if deleteHovered {
+			color = workbenchText
+		}
+		heading += strings.Repeat(" ", width-deleteWidth-ansi.StringWidth(heading)) + workbenchStyle(ProjectDeleteLabel, color, false)
+	}
+	return []string{
+		cardHighlight(heading, width, active),
+		cardHighlight("  "+workbenchStyle(path, workbenchMuted, false), width, active),
+	}
+}
+
 // ScrollbarMark shares the muted palette between RECENTS and the transcript.
 func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMuted, false) }
 
@@ -49,104 +93,73 @@ func SidebarNewButton(width int) (start, length int) {
 	return 0, max(0, width)
 }
 
-// SidebarSessionCloseButton shares the cell geometry with mouse hit testing.
-// Hide the button if there is not room for both an ordinal and the full label.
-func SidebarSessionCloseButton(width int) (start, length int) {
-	if width < 8 {
-		return 0, 0
-	}
-	return width - 4, 4 // 关闭 occupies four terminal cells.
-}
-
-// sidebarHistoryRow reserves a navigation gutter before truncating the name.
+// History titles share the open sessions' left edge.
 func sidebarHistoryRow(name string, width int, active bool, depths ...int) string {
-	marker := fit("  ", width)
-	color, markerColor := workbenchText, workbenchMuted
+	color := workbenchText
 	if active {
-		color, markerColor = workbenchAccent, workbenchAccent
+		color = workbenchAccent
 	}
 	prefix := ""
 	if len(depths) > 0 {
 		prefix = session.ThreadPrefix(depths[0])
 	}
-	name = fit(prefix+oneLine(name), max(0, width-ansi.StringWidth(marker)))
-	return workbenchStyle(marker, markerColor, false) + workbenchStyle(name, color, active)
+	return workbenchStyle(fit(prefix+oneLine(name), width), color, active)
 }
 
-func workbenchStatus(status string) (string, string) {
-	status = oneLine(status)
-	state, suffix, _ := strings.Cut(status, " ")
-	label, color := state, workbenchMuted
+func workbenchStatus(state string) (icon, color string) {
 	switch state {
-	case "idle":
-		color = "116;192;133"
-	case "working", "running":
-		color = workbenchAccent
-	case "blocked", "input":
-		label, color = "等待回答", "221;190;112"
+	case "blocked", "input", "ask":
+		return "?", "221;190;112"
 	case "done":
-		color = "113;181;166"
-	case "error":
-		color = "218;126;126"
-	case "starting", "closing", "stopped":
-		color = workbenchMuted
+		return "✓", "113;181;166"
+	case "error", "fail":
+		return "×", "218;126;126"
+	default:
+		return "", ""
 	}
-	if suffix != "" {
-		label += " " + suffix
-	}
-	return label, color
 }
 
-// sidebarSessionCards returns only complete two-row cards. The caller must map
-// both rows to the same session index; height is the space below the heading.
-func sidebarSessionCards(sessions []SessionRow, width, height int) []string {
-	if width <= 0 || height < SidebarSessionRows {
+func sidebarSessionCards(sessions []SessionRow, width, height, frame int) []string {
+	if width <= 0 || height <= 0 {
 		return nil
 	}
-	count := min(len(sessions), height/SidebarSessionRows)
-	rows := make([]string, 0, count*SidebarSessionRows)
+	count := min(len(sessions), height)
+	rows := make([]string, 0, count)
 	for _, s := range sessions[:count] {
-		marker := " "
-		if s.Active {
-			marker = "›"
+		nameColor := workbenchText
+		if s.Hovered {
+			nameColor = workbenchAccent
 		}
-		marker = fit(marker, width)
-		remaining := max(0, width-ansi.StringWidth(marker))
-		id := oneLine(s.ID)
-		status, statusColor := workbenchStatus(s.Status)
-		if remaining > 0 {
-			marker += " "
-			remaining--
-		}
-		// Preserve the ordinal and spend the remaining width on status/unread.
-		id = fit(id, remaining)
-		remaining -= ansi.StringWidth(id)
-		row := workbenchStyle(marker, workbenchAccent, false) + workbenchStyle(id, workbenchText, s.Active)
-		if status != "" && remaining > 0 {
-			row += " "
-			remaining--
-			row += workbenchStyle(fit(status, remaining), statusColor, false)
-		}
-		if start, length := SidebarSessionCloseButton(width); s.Hovered && length > 0 {
-			row = ansi.Truncate(row, start-1, "")
-			row += strings.Repeat(" ", max(0, start-ansi.StringWidth(row)))
-			row += workbenchStyle("关闭", "190;190;190", false)
+		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
+		working := state == "working" || state == "running"
+		icon, color := workbenchStatus(state)
+		suffix := icon
+		if unread != "" && (working || icon != "") && width >= ansi.StringWidth(unread+" "+icon)+2 {
+			suffix = strings.TrimSpace(unread + " " + icon)
 		}
 		name := oneLine(s.Name)
-		indent := strings.Repeat(" ", min(2, width))
-		name = fit(name, max(0, width-ansi.StringWidth(indent)))
-		nameRow := indent + workbenchStyle(name, workbenchText, s.Active)
-		if s.Active || s.Hovered {
-			background := "57;64;66"
-			if s.Active {
-				background = "82;85;88"
-			}
-			highlight := func(line string) string {
-				return "\x1b[48;2;" + background + "m" + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
-			}
-			row, nameRow = highlight(row), highlight(nameRow)
+		if name == "" {
+			name = oneLine(s.ID)
 		}
-		rows = append(rows, row, nameRow)
+		end := width - ansi.StringWidth(suffix)
+		nameWidth := end
+		if suffix != "" {
+			nameWidth--
+		}
+		name = fit(name, max(0, nameWidth))
+		n := ansi.StringWidth(name)
+		padding := strings.Repeat(" ", end-n)
+		title := workbenchStyle(name, nameColor, s.Hovered)
+		right := workbenchStyle(suffix, color, false)
+		if working {
+			const base, peak = 192, 248
+			title = sweepText(name, frame, width, 0, base, peak)
+			if s.Hovered {
+				title = "\x1b[1m" + title + "\x1b[22m"
+			}
+			right = sweepText(suffix, frame, width, end, base, peak)
+		}
+		rows = append(rows, cardHighlight(title+padding+right, width, s.Selected))
 	}
 	return rows
 }

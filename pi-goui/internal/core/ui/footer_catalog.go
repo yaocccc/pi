@@ -79,9 +79,49 @@ func readFooterCatalog(agentDir string, custom map[string]previewProvider) *foot
 	return c
 }
 
+// The picker is read-only until the user chooses a different setting.
+func (m *Model) openLocalSettingPicker(t *tab, op string) {
+	kind, title := "model", "Choose model"
+	if op == "get_available_thinking_levels" {
+		kind, title = "thinking", "Thinking level"
+	}
+	patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+	options, _ := t.footerCatalog.options(kind, &t.state, patterns)
+	d := m.newDialog(kind, title, "Type to filter")
+	for _, o := range options {
+		if _, heading := o.Data.(footerProviderHeading); !heading {
+			d.options = append(d.options, o)
+		}
+	}
+	t.dialogs = append(t.dialogs, d)
+	if len(d.options) == 0 {
+		d.message = "No local options. Cycle the setting or send a message to connect."
+	}
+	if kind == "model" {
+		d.message = "Local preview · Type to filter · Tab: load available models"
+	}
+}
+
+func (m *Model) showPickerModels(d *dialog, available bool) {
+	d.availableScope, d.selected = available, 0
+	models := d.liveModels
+	d.message = "Available models · Type to filter · Tab: default list"
+	if !available {
+		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+		models = configuredModels(models, patterns)
+		d.message = "Type to filter · Tab: available models"
+	}
+	d.options = nil
+	for _, model := range models {
+		d.options = append(d.options, option{Label: model.ID, Detail: model.Provider, Value: model.Provider + "/" + model.ID, Data: model})
+	}
+}
+
 func (c *footerCatalog) options(kind string, state *session.State, patterns []any) ([]option, int) {
 	if kind == "model" {
-		if c != nil && len(c.models) > 0 {
+		// A local registry is not an availability list. Without an explicit
+		// scope, preview only the session model until Pi can answer.
+		if len(patterns) > 0 && c != nil && len(c.models) > 0 {
 			return footerModelOptions(configuredModels(c.models, patterns))
 		}
 		if state.Model.Provider != "" && state.Model.ID != "" {
@@ -90,7 +130,7 @@ func (c *footerCatalog) options(kind string, state *session.State, patterns []an
 		return nil, 0
 	}
 	// Missing mappings can inherit Pi defaults. Don't guess them: preview only
-	// explicitly named levels and the current setting; label click opens the full live list.
+	// explicitly named levels and the current setting; the live list becomes available after startup.
 	var levels []string
 	if c != nil {
 		for level, v := range c.levels[[2]string{state.Model.Provider, state.Model.ID}] {

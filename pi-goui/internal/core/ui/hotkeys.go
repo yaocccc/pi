@@ -18,12 +18,12 @@ func (m *Model) hotkeysText() string {
 	}
 	notes := map[string]string{
 		"app.clear":             "clear draft; twice on empty input exits",
-		"app.exit":              "close session only when input is empty; last session exits",
+		"app.exit":              "exit the frontend when no session is working",
 		"app.interrupt":         "stop active work; otherwise dismiss completion; twice opens tree/fork",
 		"app.session.delete":    "delete selected session with confirmation",
 		"app.session.new":       "new session",
-		"app.session.previous":  "previous open session",
-		"app.session.next":      "next open session",
+		"app.session.previous":  "previous sidebar session",
+		"app.session.next":      "next sidebar session",
 		"tui.input.copy":        "copy selected transcript text (only with a selection)",
 		"tui.input.submit":      "send; accepts a visible completion first",
 		"tui.input.tab":         "complete command or file",

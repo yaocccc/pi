@@ -92,41 +92,146 @@ func TestFooterHoverClickSelection(t *testing.T) {
 	}
 }
 
-func TestIdleFooterHoverIsLocalAndExplicitClickStartsOperation(t *testing.T) {
+func TestIdleFooterBrowsingIsLocal(t *testing.T) {
 	for _, kind := range []string{"model", "thinking"} {
 		t.Run(kind, func(t *testing.T) {
 			m := testModel(t, "")
 			m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 			owner := m.current()
 			footer := m.inputFooter(owner)
-			rect, op := footer.model, "get_available_models"
+			rect := footer.model
 			if kind == "thinking" {
-				rect, op = footer.thinking, "get_available_thinking_levels"
+				rect = footer.thinking
 			}
 			m.Update(tea.MouseMotionMsg{X: rect.x, Y: rect.y})
 			box, _, _ := m.footerPopup(owner, kind)
 			m.Update(tea.MouseMotionMsg{X: box.x + 1, Y: box.y + 1})
 			view := ansi.Strip(m.View().Content)
-			if !strings.Contains(view, "Click label to open") || strings.Contains(view, "Loading…") || len(owner.footerHover.options) != 0 {
+			hint := "Click label to open"
+			if kind == "model" {
+				hint = "Tab: live"
+			}
+			if !strings.Contains(view, hint) || strings.Contains(view, "Loading…") || len(owner.footerHover.options) != 0 {
 				t.Fatal("new, disconnected tab should offer to open a menu, not invent or load options")
 			}
 			if owner.cycle.phase != cycleIdle || owner.cycle.intent != nil || owner.client != nil || owner.cycle.inflight != 0 {
 				t.Fatal("footer hover started Pi")
 			}
-			_, cmd := m.Update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
-			if cmd == nil || owner.cycle.phase != cycleStarting || owner.cycle.intent == nil || owner.client != nil {
-				t.Fatal("explicit idle selection did not capture its operation")
+			m.Update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
+			if !owner.draftOnly() || owner.cycle.intent != nil {
+				t.Fatal("opening the local picker started a session")
 			}
-			owner.client, _ = fakeClient(t)
-			reply := commandResult(owner.cycle.intent.run()).(replyMsg)
-			if reply.op != op || reply.err != nil {
-				t.Fatalf("click requested %s instead of %s: %v", reply.op, op, reply.err)
-			}
-			m.Update(reply)
-			if len(owner.dialogs) != 1 || owner.dialogs[0].kind != kind || len(owner.dialogs[0].options) != 2 {
-				t.Fatal("explicit click should open the requested menu with options from Pi")
+			if kind == "model" {
+				if !owner.footerPinned || len(owner.dialogs) != 0 {
+					t.Fatal("clicking the model label should pin its popup")
+				}
+			} else if len(owner.dialogs) != 1 || owner.dialogs[0].kind != kind {
+				t.Fatal("opening the local picker must not start or list a session")
 			}
 		})
+	}
+}
+
+func TestPinnedModelKeyboardSelection(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	owner := m.current()
+	owner.client, _ = fakeClient(t)
+	owner.editor.SetValue("keep draft")
+	owner.state.Model.Provider, owner.state.Model.ID = "b", "two"
+	lookup := m.openModelPopup(owner)().(footerReplyMsg)
+	lookup.reply.data = json.RawMessage(`{"models":[{"provider":"a","id":"one"},{"provider":"b","id":"two"}]}`)
+	m.Update(lookup)
+	h := &owner.footerHover
+	if h.options[h.cursor].Value != "b/two" {
+		t.Fatal("popup did not initially focus the current model")
+	}
+	for _, key := range []rune{tea.KeyUp, tea.KeyDown} {
+		m.Update(tea.KeyPressMsg{Code: key})
+	}
+	reply := m.key(tea.KeyPressMsg{Code: tea.KeyEnter})().(footerReplyMsg)
+	if reply.reply.op != "set_model" || reply.selected.Value != "b/two" || !owner.footerPinned || owner.editor.Value() != "keep draft" {
+		t.Fatalf("unexpected keyboard selection: %+v", reply)
+	}
+}
+
+func TestPinnedModelOutsideClickDismisses(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	owner := m.current()
+	label := m.inputFooter(owner).model
+	click := func(x, y int) { m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft}) }
+	click(label.x, label.y)
+	box, _, _ := m.footerPopup(owner, "model")
+	click(box.x, box.y)
+	if !owner.footerPinned {
+		t.Fatal("clicking inside closed popup")
+	}
+	click(label.x, label.y)
+	if owner.footerPinned || m.footerHoverKind(owner) != "" {
+		t.Fatal("outside click failed to dismiss popup")
+	}
+}
+
+func TestEscapeDismissesFooterHoverUntilReentry(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	owner := m.current()
+	r := m.inputFooter(owner).model
+	hover := tea.MouseMotionMsg{X: r.x, Y: r.y}
+	m.Update(hover)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m.Update(hover)
+	if m.footerHoverKind(owner) != "" {
+		t.Fatal("dismissed hover reopened under stationary pointer")
+	}
+	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	m.Update(hover)
+	if m.footerHoverKind(owner) != "model" {
+		t.Fatal("reentering the model label should reopen hover")
+	}
+}
+
+func TestBlankHoverTabLoadsAndKeepsAvailableList(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	owner := m.current()
+	r := m.inputFooter(owner).model
+	m.Update(tea.MouseMotionMsg{X: r.x, Y: r.y})
+	owner.footerHover = footerHoverState{} // Idle release; pointer hasn't moved.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if owner.cycle.intent == nil || !owner.footerHover.loading {
+		t.Fatal("Tab did not load the visible model popup")
+	}
+	owner.client, _ = fakeClient(t)
+	owner.cycle.phase, owner.cycle.primed = cycleActive, true
+	owner.resume.pending, owner.resume.authoritative = false, true
+	m.Update(commandResult(m.runCycleIntent(owner)))
+	if !owner.footerHover.available || len(owner.footerHover.options) == 0 || m.releaseReady(owner) {
+		t.Fatal("available list not retained on idle blank session")
+	}
+	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	if !m.releaseReady(owner) {
+		t.Fatal("leaving the popup should allow idle release")
+	}
+}
+
+func TestHoverTabTogglesLiveModelScope(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	owner := m.current()
+	owner.client, _ = fakeClient(t)
+	m.cfg.Settings["enabledModels"] = []any{"fake/one", "fake/missing"}
+	r := m.inputFooter(owner).model
+	m.Update(tea.MouseMotionMsg{X: r.x, Y: r.y})
+	m.footerReply(footerReplyMsg{kind: "model", reply: replyMsg{id: owner.id, client: owner.client, data: json.RawMessage(`{"models":[{"provider":"fake","id":"one"},{"provider":"fake","id":"two"}]}`)}})
+	for i, want := range []int{2, 3, 2} { // Includes provider heading.
+		if i > 0 {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+		}
+		if got := len(owner.footerHover.options); got != want {
+			t.Fatalf("toggle %d: got %d rows, want %d", i, got, want)
+		}
 	}
 }
 

@@ -20,6 +20,9 @@ func TestSidebarHistoryHoverPaint(t *testing.T) {
 		if strings.Contains(rows[layout.HistoryStart+i], "\x1b[48;") {
 			t.Fatalf("unexpected background on row %d", i)
 		}
+		if strings.Contains(rows[layout.HistoryStart+i], "… ") {
+			t.Fatalf("unopened history row %d shows an idle indicator", i)
+		}
 		highlight := strings.Contains(rows[layout.HistoryStart+i], "38;2;"+workbenchAccent)
 		if highlight != (i == 0) {
 			t.Fatalf("unexpected hover foreground on row %d", i)
@@ -34,11 +37,11 @@ func TestSidebarHistoryViewport(t *testing.T) {
 	}
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: []bool{false, false, false, false, false, true}}
 	for _, width := range []int{1, 4, 12, 32} {
-		layout := SidebarGeometry(20, ctx)
+		layout := SidebarGeometry(13, ctx)
 		if layout.HistoryOffset != 1 || layout.HistoryCount != 5 {
 			t.Fatal("offset not clamped")
 		}
-		raw := Sidebar(session.State{}, nil, theme, width, 20, ctx)
+		raw := Sidebar(session.State{}, nil, theme, width, 13, ctx)
 		rows := strings.Split(ansi.Strip(raw), "\n")
 		for _, row := range rows {
 			if ansi.StringWidth(row) != width {
@@ -46,7 +49,7 @@ func TestSidebarHistoryViewport(t *testing.T) {
 			}
 		}
 		if width == 32 {
-			if !strings.Contains(rows[layout.HistoryStart], "  second") || !strings.Contains(rows[layout.HistoryStart+4*SidebarHistoryRows], "  sixth") || strings.Contains(ansi.Strip(raw), "first") {
+			if !strings.Contains(rows[layout.HistoryStart], "│ second") || !strings.Contains(rows[layout.HistoryStart+4*SidebarHistoryRows], "│ sixth") || strings.Contains(ansi.Strip(raw), "first") {
 				t.Fatal("viewport ordinal or offset mismatch")
 			}
 			if !strings.Contains(rows[layout.HistoryStart], "│") || !strings.Contains(rows[layout.HistoryStart+4*SidebarHistoryRows], "┃") {
@@ -68,7 +71,7 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 		for _, height := range []int{1, 12, 17, 20, 24, 36, 38} {
 			ctx := SidebarContext{Quota: quota, History: []string{"recent", "second", "third", "fourth", "fifth", "sixth"}}
 			layout := SidebarGeometry(height, ctx)
-			rows := strings.Split(ansi.Strip(Sidebar(session.State{}, []SessionRow{{Name: "open card"}}, theme, 32, height, ctx)), "\n")
+			rows := strings.Split(ansi.Strip(Sidebar(session.State{}, nil, theme, 32, height, ctx)), "\n")
 			if len(rows) != height {
 				t.Fatalf("height %d: %d rows", height, len(rows))
 			}
@@ -78,13 +81,13 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 				}
 			}
 			if height == 38 && layout.HistoryCount != len(ctx.History) {
-				t.Fatal("tall sidebar did not show the complete recent list")
+				t.Fatal("tall sidebar should display all six recents")
 			}
 			if strings.Contains(strings.Join(rows, "\n"), "sixth") != (layout.HistoryCount == len(ctx.History)) {
 				t.Fatal("sixth history row disagrees with viewport")
 			}
 			if layout.NewRow < height-1 {
-				if !strings.Contains(rows[layout.HistoryRow], "RECENTS") || !strings.Contains(rows[layout.NewRow], "+ New") {
+				if strings.Contains(rows[layout.HistoryRow], "RECENTS") || !strings.Contains(rows[layout.NewRow], "+ New") {
 					t.Fatal("geometry differs from rendering")
 				}
 				for i := 0; i < layout.HistoryCount; i++ {
@@ -92,12 +95,12 @@ func TestSidebarHistoryGeometry(t *testing.T) {
 						t.Fatal("history row mismatch")
 					}
 				}
-				if layout.NewRow != layout.HistoryStart+layout.HistoryCount*SidebarHistoryRows+1 || (layout.SessionsStart-1 < height-1 && strings.Contains(rows[layout.SessionsStart-1], "──")) {
+				if layout.NewRow != layout.HistoryStart+layout.HistoryCount*SidebarHistoryRows+1 || (layout.HistoryStart-1 < height-1 && strings.Contains(rows[layout.HistoryStart-1], "──")) {
 					t.Fatal("new session must follow history with spacing and no lower separator")
 				}
 			}
-			if layout.Capacity > 0 && !strings.Contains(rows[layout.SessionsStart+1], "open card") {
-				t.Fatal("open card displaced")
+			if strings.Contains(strings.Join(rows, "\n"), "open card") {
+				t.Fatal("offscreen open session rendered in a separate block")
 			}
 		}
 	}

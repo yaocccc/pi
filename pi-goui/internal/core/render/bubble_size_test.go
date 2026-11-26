@@ -14,8 +14,8 @@ func TestShortBubbleFitsContentAndTitle(t *testing.T) {
 		role, text, title string
 		width             int
 	}{
-		{"user", "你好", "你", 8}, {"user", "hi", "你", 8}, {"user", "👩‍💻", "你", 8},
-		{"assistant", "你好", "助手", 10}, {"assistant", "**hi**", "助手", 10},
+		{"user", "你好", " 你", 10}, {"user", "hi", " 你", 10}, {"user", "👩‍💻", " 你", 10},
+		{"assistant", "你好", "󰧑 助手", 12}, {"assistant", "**hi**", "󰧑 助手", 12},
 	} {
 		for _, available := range []int{16, 60, 132} {
 			d := Transcript([]session.Item{{ID: "short", Role: tc.role, Text: tc.text}}, testTheme(), Options{Width: available})
@@ -67,7 +67,7 @@ func TestSystemBubbleSynopsisAndBlockOffsets(t *testing.T) {
 	d := Transcript(original, testTheme(), Options{Width: 80})
 	rows := strings.Split(ansi.Strip(d.FullText()), "\n")
 	system := blockByID(t, d, "s")
-	if system.End-system.Start != 3 || !strings.HasPrefix(rows[system.Start], "╭─ 系统 ") || !strings.HasPrefix(rows[system.End-1], "╰") {
+	if system.End-system.Start != 3 || !strings.HasPrefix(rows[system.Start], "╭─  system ") || !strings.HasPrefix(rows[system.End-1], "╰") {
 		t.Fatalf("wrong System frame: %+v %q", system, rows)
 	}
 	if !strings.Contains(rows[system.Start+1], "Context compacted · Keep important context.") || strings.Contains(d.FullText(), "HIDDEN_FULL_SUMMARY") {

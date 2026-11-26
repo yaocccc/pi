@@ -250,6 +250,38 @@ func TestDialogResponsesStayWithOriginatingClient(t *testing.T) {
 	}
 	assertValue(t, second, "second draft")
 }
+func TestSlashModelPickerScopes(t *testing.T) {
+	m := testModel(t, "")
+	owner := m.current()
+	owner.client, _ = fakeClient(t)
+	m.cfg.Settings["enabledModels"] = []any{"fake/two", "fake/missing"}
+	cmd, handled := m.slash(owner, "/model")
+	if !handled || cmd == nil {
+		t.Fatal("/model did not query Pi")
+	}
+	m.Update(cmd())
+	if len(owner.dialogs) != 0 {
+		t.Fatal("/model opened a dialog")
+	}
+	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	if m.footerHoverKind(owner) != "model" {
+		t.Fatal("pointer motion closed pinned popup")
+	}
+	d := &owner.footerHover
+	for i, want := range []int{2, 3, 2} {
+		if i > 0 {
+			m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+		}
+		if len(d.options) != want || (want == 2 && d.options[1].Value != "fake/two") {
+			t.Fatalf("toggle %d: unexpected options %+v", i, d.options)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.footerHoverKind(owner) != "" {
+		t.Fatal("Esc did not close pinned popup")
+	}
+}
+
 func TestNativeModelKeysReachCorrectRPC(t *testing.T) {
 	m := testModel(t, "")
 	tab := m.current()
@@ -257,16 +289,16 @@ func TestNativeModelKeysReachCorrectRPC(t *testing.T) {
 	tab.client = c
 	tab.state.Model.Provider = "fake"
 	tab.state.Model.ID = "one"
-	reply := m.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})().(replyMsg)
-	if reply.op != "get_available_models" {
+	lookup := m.key(tea.KeyPressMsg{Code: 'l', Mod: tea.ModCtrl})().(footerReplyMsg)
+	if lookup.reply.op != "get_available_models" {
 		t.Fatal("Ctrl+L not model select")
 	}
-	m.Update(reply)
-	if len(tab.dialogs) != 1 || tab.dialogs[0].kind != "model" {
-		t.Fatal("model picker not opened")
+	m.Update(lookup)
+	if len(tab.dialogs) != 0 || !tab.footerPinned || m.footerHoverKind(tab) != "model" {
+		t.Fatal("Ctrl+L did not open the pinned model popup")
 	}
-	tab.dialogs = nil
-	reply = m.key(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModShift})().(replyMsg)
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	reply := m.key(tea.KeyPressMsg{Code: 'p', Mod: tea.ModCtrl | tea.ModShift})().(replyMsg)
 	if reply.op != "set_model" || reply.err != nil {
 		t.Fatalf("reverse cycle failed: %+v", reply)
 	}

@@ -75,6 +75,10 @@ func (m *Model) extensionClickCommand(x, y int) (tea.Cmd, bool) {
 		return nil, true
 	}
 	if t.client == nil || t.dead || t.resume.pending {
+		if t.draftOnly() {
+			t.notify("Send a message or change the model or thinking level first.")
+			return nil, true
+		}
 		return m.beginCycle(t, &writeIntent{run: func() tea.Cmd { return control.Request(t.id, t.client, t.dead, choice, time.Now()) }}), true
 	}
 	var client extension.Client = t.client

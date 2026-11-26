@@ -115,9 +115,9 @@ func (m *Model) echoDocument(t *tab, base render.Document) render.Document {
 	if base.ByteLen() == 0 {
 		return echo
 	}
-	offset := base.LineCount() + 1
+	offset := base.LineCount()
 	doc := base
-	doc.DocumentRows = base.WithBlankAnd(echo.DocumentRows)
+	doc.DocumentRows = base.AppendRows(echo.DocumentRows)
 	doc.Blocks = slices.Clone(base.Blocks)
 	for _, block := range echo.Blocks {
 		block.Start += offset

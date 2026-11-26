@@ -19,7 +19,7 @@ var localCommands = []command{
 	{"model", "Select model"}, {"thinking", "Set thinking level"}, {"name", "Rename this session"},
 	{"origin", "View the source session and fork turn"},
 	{"tree", "Browse full saved tree"}, {"fork", "Branch from a user message"}, {"compact", "Compact model context; keep visible history"},
-	{"setting", "Configure theme, sidebar and startup session"}, {"theme", "Choose frontend color theme"}, {"hotkeys", "Effective native keybindings"}, {"reload", "Reload frontend keybindings, theme and settings"},
+	{"project", "Select or add a project"}, {"setting", "Configure theme, sidebar and startup session"}, {"theme", "Choose frontend color theme"}, {"hotkeys", "Effective native keybindings"}, {"reload", "Reload frontend keybindings, theme and settings"},
 	{"copy", "Copy last assistant response"}, {"export", "Export conversation as HTML"}, {"attach", "Attach an image by path"}, {"detach", "Remove pending image attachments"},
 	{"delete", "Delete this session permanently (confirm first)"},
 	{"close", "Close this session"}, {"quit", "Exit; stop all open sessions"},
@@ -40,6 +40,23 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	if len(t.dialogs) > 0 {
 		return m.dialogKey(t, k, chord)
 	}
+	if k.Code == tea.KeyEscape && (t.footerPinned || m.footerHoverKind(t) != "") {
+		m.dismissFooterPopup(t, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY)
+		return nil
+	}
+	if match("tui.input.tab") && m.footerHoverKind(t) == "model" {
+		return m.toggleFooterModels(t)
+	}
+	if t.footerPinned && m.footerHoverKind(t) == "model" {
+		switch {
+		case match("tui.select.up"):
+			return m.footerModelKey(t, -1)
+		case match("tui.select.down"):
+			return m.footerModelKey(t, 1)
+		case match("tui.select.confirm") || match("tui.input.submit"):
+			return m.footerModelKey(t, 0)
+		}
+	}
 	if m.inspectorOpen() && k.Code == tea.KeyEscape {
 		m.backInspector()
 		return nil
@@ -53,8 +70,15 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	if match("app.interrupt") && (t.ownRunActive() || t.interruptRequested || t.resume.submit != nil) {
 		return m.interrupt(t)
 	}
-	if match("app.exit") && t.readOnly() {
-		return m.requestCloseSession(t, false)
+	if match("app.exit") && m.searching == "" {
+		for _, other := range m.tabs {
+			if other.ownRunActive() || other.cycle.phase == cycleStarting || other.cycle.intent != nil ||
+				other.resume.submit != nil || other.sessionGuard.submitting || len(other.state.Steering) > 0 || len(other.state.FollowUp) > 0 {
+				t.notify("A session is still working.")
+				return nil
+			}
+		}
+		return tea.Quit
 	}
 	if match("tui.input.copy") || match("app.message.copy") {
 		if m.inspectorOpen() {
@@ -141,16 +165,14 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		m.lastClear = time.Now()
 		t.status = "Press " + m.hint("app.clear") + " again to exit all sessions"
 		return nil
-	case match("app.exit") && (t.editor.Value() == "" || t.readOnly()):
-		return m.requestCloseSession(t, false)
 	case match("app.suspend"):
 		return tea.Suspend
 	case match("app.session.new"):
 		return m.open("")
 	case match("app.session.previous"):
-		return m.activate((m.active + len(m.tabs) - 1) % len(m.tabs))
+		return m.stepSidebarSession(-1)
 	case match("app.session.next"):
-		return m.activate((m.active + 1) % len(m.tabs))
+		return m.stepSidebarSession(1)
 	case match("app.session.resume"):
 		return m.listSessions(t, false)
 	case match("app.session.tree"):
@@ -160,7 +182,7 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	case match("app.session.fork"):
 		return m.requestCall(t, "get_fork_messages", nil)
 	case match("app.model.select"):
-		return m.requestCall(t, "get_available_models", nil)
+		return m.openModelPopup(t)
 	case match("app.model.cycleForward"):
 		return m.requestCall(t, "cycle_model", nil)
 	case match("app.model.cycleBackward"):
@@ -378,7 +400,24 @@ func (m *Model) copyLast(t *tab) tea.Cmd {
 	t.notify("No assistant response to copy")
 	return nil
 }
+
+type sessionSelectorListMsg struct {
+	id     int
+	cwd    string
+	dialog *dialog
+	list   []session.Summary
+	err    error
+}
+
 func (m *Model) listSessions(t *tab, hideCurrent bool) tea.Cmd {
+	if cwd := m.tabDirectory(t); cwd != m.recentDirectory() {
+		m.sessionDialog(t, nil, hideCurrent)
+		d, root, id := t.dialogs[len(t.dialogs)-1], m.cfg.AgentDir, t.id
+		return func() tea.Msg {
+			list, err := session.List(root, cwd)
+			return sessionSelectorListMsg{id, cwd, d, list, err}
+		}
+	}
 	m.restoreSidebarHistory()
 	h := &m.sidebarHistory
 	id := t.id
@@ -434,6 +473,8 @@ func (m *Model) submitChecked(t *tab, follow, checked bool) tea.Cmd {
 		t.notify("Reading clipboard image; wait before sending")
 		return nil
 	}
+	t.materialized = true
+	m.noteSidebarSubmission(t)
 	if t.client == nil || t.dead {
 		m.deferResumeSubmission(t, follow)
 		return m.beginCycle(t, nil)
@@ -502,7 +543,7 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 	case "sessions", "resume":
 		return m.listSessions(t, false), true
 	case "model":
-		return m.requestCall(t, "get_available_models", nil), true
+		return m.openModelPopup(t), true
 	case "thinking":
 		if arg == "" {
 			return m.requestCall(t, "cycle_thinking_level", nil), true
@@ -578,6 +619,8 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 		return tea.Quit, true
 	case "setting":
 		return m.showSettings(t, 0), true
+	case "project":
+		return m.openProjectPicker(t), true
 	case "theme":
 		return m.chooseTheme(t, arg), true
 	case "settings", "scoped-models", "login", "logout", "share", "changelog":
@@ -615,6 +658,7 @@ func (m *Model) cycleBackward(t *tab) tea.Cmd {
 		return nil
 	}
 	if t.client == nil || t.dead || t.resume.pending {
+		t.materialized = true
 		return m.beginCycle(t, &writeIntent{run: func() tea.Cmd { return m.cycleBackward(t) }})
 	}
 	if t.client == nil || t.dead {

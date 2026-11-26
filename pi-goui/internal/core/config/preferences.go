@@ -2,7 +2,6 @@ package config
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -54,19 +53,14 @@ func savePreference(agentDir, key string, value any) error {
 	return savePreferences(agentDir, map[string]any{key: value})
 }
 
-func savePreferences(agentDir string, fields map[string]any) (err error) {
+func savePreferences(agentDir string, fields map[string]any) error {
 	if len(fields) == 0 {
 		return nil
 	}
-	if err = os.MkdirAll(agentDir, 0700); err != nil {
+	if err := os.MkdirAll(agentDir, 0700); err != nil {
 		return err
 	}
 	path := filepath.Join(agentDir, "goui.json")
-	release, err := lockFrontend(path + ".lock")
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, release()) }()
 	prefs := map[string]json.RawMessage{}
 	if err := readJSON(path, &prefs); err != nil {
 		return err
@@ -81,11 +75,15 @@ func savePreferences(agentDir string, fields map[string]any) (err error) {
 		}
 		prefs[key] = raw
 	}
-	data, err := json.MarshalIndent(prefs, "", "  ")
+	return writeFrontendJSON(path, prefs)
+}
+
+func writeFrontendJSON(path string, value any) error {
+	data, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(agentDir, ".goui-*.json")
+	f, err := os.CreateTemp(filepath.Dir(path), ".goui-*.json")
 	if err != nil {
 		return err
 	}

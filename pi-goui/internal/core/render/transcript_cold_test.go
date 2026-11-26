@@ -29,11 +29,22 @@ func TestColdManyTurnDocumentEquivalence(t *testing.T) {
 	}
 }
 
+func TestUserMessagePreservesNewline(t *testing.T) {
+	var cache TranscriptCache
+	doc := cache.Transcript([]session.Item{{Role: "user", Text: "first line\nsecond line"}}, testTheme(), Options{Width: 80})
+	for i := 1; i < doc.LineCount(); i++ {
+		if strings.Contains(doc.Line(i-1), "first") && strings.Contains(doc.Line(i), "second") {
+			return
+		}
+	}
+	t.Fatalf("expected consecutive message lines: %q", doc.FullText())
+}
+
 func TestColdMarkdownSkipsHugeBodiesAndDeduplicates(t *testing.T) {
 	const text = "same"
 	items := []session.Item{{Role: "assistant", Text: strings.Repeat("a", (64<<10)+1)}, {Role: "user", Text: text}, {Role: "user", Text: text}, {Role: "assistant", Text: text}, {Role: "tool", Text: "t"}}
 	work := prepareColdMarkdown(items, 80, testTheme())
-	if len(work) != 2 || work[markdownKey{text, 60}] == nil || work[markdownKey{text, 76}] == nil {
+	if len(work) != 2 || work[markdownKey{text, markdownLayout{60, true}}] == nil || work[markdownKey{text, markdownLayout{76, false}}] == nil {
 		t.Fatalf("preparation should be scoped to small, distinct (text,width) pairs")
 	}
 }

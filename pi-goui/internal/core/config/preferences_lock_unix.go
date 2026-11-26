@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The lock inode must survive atomic replacement of goui.json. Never unlink it.
+// The lock inode must survive atomic replacement of the protected file. Never unlink it.
 func lockFrontend(path string) (func() error, error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {

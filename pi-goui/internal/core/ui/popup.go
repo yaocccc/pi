@@ -52,7 +52,7 @@ func popupFilter(d *dialog) bool {
 	if input, handled := d.extension.InputMode(); handled {
 		return input
 	}
-	return d.kind != "confirm" && d.kind != "close" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
+	return d.kind != "confirm" && d.kind != "close" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "project-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
 }
 func popupHelpLines(d *dialog, width int) []string {
 	return strings.Split(ansi.Wrap(render.Clean(d.editor.Value()), max(1, width), ""), "\n")
@@ -63,6 +63,15 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 	available := max(0, m.height-5)
 	if t := m.current(); t != nil {
 		available = max(0, m.editorTop(t))
+	}
+	if d.project != nil {
+		p.x, p.width = m.projectDialogWidth(32)
+		p.framed = p.width >= 8 && m.height >= 9
+		p.inner = p.width - 4*boolInset(p.framed)
+		p.inputRows = 1
+		p.height = min(m.height, 7+2*boolInset(p.framed))
+		p.y = m.projectDialogY(p.height)
+		return p
 	}
 	if m.mainWidth() < 12 || available < 7 {
 		p.width = m.mainWidth()
@@ -169,6 +178,14 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 func (m *Model) resizeDialog(d *dialog) {
 	p := m.popupGeometry(d)
 	d.editor.Area.SetStyles(m.editorStyles())
+	if d.project != nil {
+		width := p.projectContentWidth()
+		d.editor.Area.SetWidth(width)
+		d.editor.Area.SetHeight(1)
+		d.project.inactive.Area.SetWidth(width)
+		d.project.inactive.Area.SetHeight(1)
+		return
+	}
 	if d.extension.MultilineInput() {
 		d.editor.Resize(max(1, p.inner), max(1, p.inputRows))
 	} else {
@@ -179,6 +196,9 @@ func (m *Model) resizeDialog(d *dialog) {
 func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 	if p.height == 0 {
 		return nil
+	}
+	if d.project != nil {
+		return m.projectRows(d, p)
 	}
 	options := m.filtered(d)
 	if !p.framed {
@@ -286,13 +306,7 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 		help = m.compactKey("tui.input.newLine", "ctrl+j") + " 换行 · " + help
 	}
 	body = append(body, m.paint(help, m.cfg.Theme.Muted))
-	// Every row is clipped before framing: plugin labels cannot enlarge the box.
-	rows := []string{m.paint("╭"+strings.Repeat("─", p.width-2)+"╮", m.cfg.Theme.Accent)}
-	for _, line := range strings.Split(fitBox(strings.Join(body, "\n"), p.inner, p.height-2), "\n") {
-		rows = append(rows, m.paint("│", m.cfg.Theme.Accent)+" "+line+" "+m.paint("│", m.cfg.Theme.Accent))
-	}
-	rows = append(rows, m.paint("╰"+strings.Repeat("─", p.width-2)+"╯", m.cfg.Theme.Accent))
-	rows = frames.Gradient("popup", rows, p.width, m.cfg.Theme)
+	rows := m.framePopup(body, p)
 	if d.extension.MultilineInput() {
 		if offset, total, _ := d.editor.ScrollPosition(); total > p.inputRows && p.inputRows > 0 {
 			thumb := max(1, p.inputRows*p.inputRows/total)
@@ -304,6 +318,30 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 			}
 		}
 	}
+	return rows
+}
+func (m *Model) framePopup(body []string, p popupLayout) []string {
+	rows := popupFrame(body, p, func(s string) string { return m.paint(s, m.cfg.Theme.Accent) }, false)
+	return frames.Gradient("popup", rows, p.width, m.cfg.Theme)
+}
+
+func (m *Model) projectFrame(body []string, p popupLayout) []string {
+	rows := popupFrame(body, p, func(s string) string { return m.paint(s, m.cfg.Theme.Border) }, true)
+	return frames.Gradient("sidebar", rows, p.width, m.cfg.Theme)
+}
+
+func popupFrame(body []string, p popupLayout, border func(string) string, square bool) []string {
+	tl, tr, bl, br := "╭", "╮", "╰", "╯"
+	if square {
+		tl, tr, bl, br = "┌", "┐", "└", "┘"
+	}
+	// Every row is clipped before framing: plugin labels cannot enlarge the box.
+	pad := strings.Repeat(" ", (p.width-p.inner-2)/2)
+	rows := []string{border(tl + strings.Repeat("─", p.width-2) + tr)}
+	for _, line := range strings.Split(fitBox(strings.Join(body, "\n"), p.inner, p.height-2), "\n") {
+		rows = append(rows, border("│")+pad+line+pad+border("│"))
+	}
+	rows = append(rows, border(bl+strings.Repeat("─", p.width-2)+br))
 	return rows
 }
 func (m *Model) overlayPopup(t *tab, view string) string {

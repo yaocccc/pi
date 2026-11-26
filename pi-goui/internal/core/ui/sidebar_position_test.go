@@ -39,7 +39,7 @@ func TestSidebarPositionScreenGeometry(t *testing.T) {
 			}
 			start, _ := render.SidebarNewButton(m.sidebarWidth() - 4)
 			m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: sideStart + 2 + start, Y: m.sidebarLayout().NewRow})
-			if len(m.tabs) != 2 {
+			if len(m.tabs) != 1 || !m.current().draftOnly() {
 				t.Fatal("new-session button missed after resize")
 			}
 			m.Update(tea.WindowSizeMsg{Width: 50, Height: 32})
@@ -109,7 +109,7 @@ func TestResponsiveInspectorAndSidebar(t *testing.T) {
 			start, _ := render.SidebarNewButton(32)
 			x := m.mainScreenX() + m.sideX() + 2 + start
 			m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.sidebarLayout().NewRow})
-			if len(m.tabs) != 2 {
+			if len(m.tabs) != 1 || !m.current().draftOnly() {
 				t.Fatal("visible sidebar did not handle click")
 			}
 		})

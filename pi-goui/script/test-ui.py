@@ -215,9 +215,6 @@ class Harness:
     def control(self, pid, event):
         with (self.root / f'control-{pid}.jsonl').open('a') as f: f.write(json.dumps(event)+'\n')
         self.pump()
-    def click_session(self, index):
-        x,y=self.cell('+ New session')
-        self.send(f'\x1b[<0;{x+1};{y+3+2*index}M\x1b[<0;{x+1};{y+3+2*index}m')
     def slash(self, command): self.send(command + ' '); self.send(b'\r')
 
     def close(self):
@@ -233,23 +230,46 @@ class Harness:
 
 
 def acceptance(h):
-    h.visible('+ New session'); h.visible('STATS'); h.visible('󰉖')
+    h.visible('Tab: next · Esc: close'); h.click('Close')
+    h.visible('+ New session'); h.visible('Select…'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
     assert 'Ready' not in h.screen.text
     assert not any(label in h.screen.text for label in ('FILES', 'GIT STATUS', 'THEMES', 'PLUGINS')), 'Unexpected sidebar section'
+    assert not h.pids(), 'startup must not create a session'
+    h.slash('/thinking medium'); h.wait(lambda: len(h.pids())==1, 'explicit setting must create one session')
     first = h.pids()[0]
-    h.visible('$0.12')
+    h.visible('0.1% 200/200K')
+    sidebar_x, _ = h.cell('Select…')
+    h.click('Select…'); h.visible('+ Add Project…')
+    assert abs(h.cell('+ Add Project…')[0] - sidebar_x) < 10, 'Project picker must stay in sidebar'
+    h.click('+ Add Project…'); h.visible('Name')
+    assert abs(h.cell('Name')[0] - sidebar_x) < 10, 'Project form must stay in sidebar'
+    assert '› Name' not in h.screen.text
+    h.visible('Path')
+    h.click('+ Add'); h.visible('required')
+    h.send('Demo'); h.send(b'\t'); h.visible('Demo')
+    assert '› Path' not in h.screen.text
+    h.click('Close')
+    h.wait(lambda: 'Tab: next · Esc: close' not in h.screen.text, 'Back closes the project form')
+    project_file = h.root / 'home/.pi/projects.json'
+    assert not project_file.exists(), 'Close must not save a project'
+    h.click('Select…'); h.click('+ Add Project…'); h.visible('Name')
+    h.send('Demo'); h.click('+ Add'); h.visible('Demo'); h.click('Demo'); h.visible('+ Add Project…')
+    x,y=h.cell('+ Add Project…'); h.send(f'\x1b[<35;{x+1};{y-2}M')
+    h.visible('Delete'); h.click('Delete'); h.visible('Delete project?')
+    h.send(b'\x1b[B'); h.send(b'\r'); h.visible('Select…')
+    assert json.loads(project_file.read_text()) == [] and (h.root / 'cwd').is_dir()
     x,y=h.cell('fixture-model'); h.send(f'\x1b[<35;{x+1};{y+1}M')
     h.wait(lambda: bool(h.commands('get_available_models',first)), 'model hover requests options')
-    h.visible('Click to set'); h.visible('› fixture-model'); h.click('› fixture-model')
+    h.visible('› fixture-model'); h.click('› fixture-model')
     h.wait(lambda: len(h.commands('set_model',first))==1, 'model popup selection reaches RPC')
     assert h.commands('set_model',first)[0]['command']['modelId']=='fixture-model'
     h.send('\x1b[<35;1;1M'); h.visible('Message pi')
     x,y=h.cell('medium'); h.send(f'\x1b[<35;{x+1};{y+1}M')
     h.wait(lambda: bool(h.commands('get_available_thinking_levels',first)), 'thinking hover requests options')
     h.visible('Click to set'); h.click('high')
-    h.wait(lambda: len(h.commands('set_thinking_level',first))==1, 'thinking popup selection reaches RPC')
-    assert h.commands('set_thinking_level',first)[0]['command']['level']=='high'
+    h.wait(lambda: len(h.commands('set_thinking_level',first))==2, 'thinking popup selection reaches RPC')
+    assert h.commands('set_thinking_level',first)[-1]['command']['level']=='high'
     h.send('\x1b[<35;1;1M')
     h.send(b'\x1b[1;5H'); h.visible('PRECOMPACTION_USER_MARKER'); h.visible('PRECOMPACTION_ASSISTANT_MARKER')
     h.send(b'\x1b[1;5F'); h.visible('POSTCOMPACTION_MARKER')
@@ -291,7 +311,8 @@ def acceptance(h):
     h.wait(lambda: opened.exists() and bool(opened.read_text().strip()), 'saved image click did not launch fake viewer')
     previews=[json.loads(line) for line in opened.read_text().splitlines()]
     assert len(previews)==1 and base64.b64decode(previews[0]['data'])==(h.root/'fixture.png').read_bytes()
-    h.slash('/new'); h.wait(lambda: len(h.pids())==2, '/new must start a second RPC process')
+    h.slash('/new'); h.pump(.2); assert len(h.pids())==1, '/new should only open the composer'
+    h.slash('/thinking medium'); h.wait(lambda: len(h.pids())==2, 'explicit edit must create the second session')
     second = h.pids()[1]; assert second != first
     h.visible(f'Fixture-{second}'); h.send('DRAFT_SECOND_MARKER')
     h.send(b'\x19'); h.visible('Sessions'); h.send(b'\r'); h.visible(f'Fixture-{first}')
@@ -301,10 +322,16 @@ def acceptance(h):
     h.control(second, {'type':'agent_settled'})
     assert alive(first) and alive(second), 'Switching must not terminate background sessions'
     assert 'BACKGROUND_FINISHED_MARKER' not in h.screen.text, 'Background messages leaked into active session'
-    h.click_session(1); h.visible('DRAFT_SECOND_MARKER'); h.send(b'\x1b[1;5F'); h.visible('BACKGROUND_FINISHED_MARKER')
+    _,y=h.cell(f'Fixture-{second}')
+    x=h.screen.w-3
+    h.send(f'\x1b[<35;{x+1};{y+1}M')
+    h.pump(.2)
+    assert '关闭' not in ''.join(h.screen.cells[y]), 'Hover must not expose a session close action'
+    h.send(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m')
+    h.visible('DRAFT_SECOND_MARKER'); h.send(b'\x1b[1;5F'); h.visible('BACKGROUND_FINISHED_MARKER')
     h.control(first, {'type':'extension_ui_request','id':'confirm-first','method':'confirm','title':'CONFIRM_FIRST','message':'Confirm from background'})
     assert 'CONFIRM_FIRST' not in h.screen.text, 'Background dialog stole focus'
-    h.click_session(0); h.visible('CONFIRM_FIRST'); h.send(b'\x1b[B'); h.send(b'\r')
+    h.send(b'\x1b[1;5A'); h.visible('CONFIRM_FIRST'); h.send(b'\x1b[B'); h.send(b'\r')
     h.wait(lambda: any(r['command'].get('id')=='confirm-first' for r in h.commands('extension_ui_response',first)), 'Confirm response missing')
     responses = h.commands('extension_ui_response',first)
     assert responses[-1]['command'].get('confirmed') is True
@@ -323,12 +350,16 @@ def acceptance(h):
     for width in (80,60,132):
         h.resize(width,36); h.pump(.4); h.visible('Message pi')
         assert ' π ' not in h.screen.text, 'Removed top-left session header reappeared'
-        if width<96: assert 'STATS' not in h.screen.text, 'Narrow layout should hide sidebar'
-    h.send(b'\x04'); h.visible(f'Fixture-{second}')
-    h.wait(lambda: not alive(first), 'Ctrl+D did not close active RPC')
-    assert h.p.poll() is None and alive(second), 'Ctrl+D stopped frontend or another session'
-    h.visible('DRAFT_SECOND_MARKER'); h.send(b'\x03')
-    h.slash('/quit'); h.wait(lambda: h.p.poll() is not None,'Quit failed',timeout=9)
+        if width<96: assert 'Select…' not in h.screen.text, 'Narrow layout should hide sidebar'
+    # The history tooltip can cover the status gutter after rows move.
+    h.send(b'\x1b[<35;1;1M')
+    h.control(second, {'type':'agent_start'})
+    h.visible(f'Fixture-{second}')
+    h.send(b'\x04'); h.visible('A session is still working.')
+    assert h.p.poll() is None and alive(first) and alive(second), 'Ctrl+D interrupted a working session'
+    h.control(second, {'type':'agent_settled'})
+    h.send(b'\x1b[1;5B'); h.visible('DRAFT_SECOND_MARKER')
+    h.send(b'\x04'); h.wait(lambda: h.p.poll() is not None,'Ctrl+D did not exit',timeout=9)
     assert h.p.returncode == 0, h.p.returncode
     h.wait(lambda: not any(alive(pid) for pid in h.pids()), 'RPC children survived quit',timeout=4)
     assert b'\x1b[?1049l' in h.raw, 'Alternate screen not restored'

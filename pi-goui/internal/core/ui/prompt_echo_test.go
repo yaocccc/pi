@@ -269,7 +269,7 @@ func TestPromptEchoGeometryKeepsNativeDocumentImmutable(t *testing.T) {
 		t.Fatal("echo broke selection row geometry")
 	}
 	last := owner.doc.Blocks[len(owner.doc.Blocks)-1]
-	if last.Start < len(strings.Split(base.FullText(), "\n")) || last.End > owner.doc.LineCount() || owner.doc.ImageLinks[0].Row < last.Start {
+	if last.Start != base.LineCount() || last.End > owner.doc.LineCount() || owner.doc.ImageLinks[0].Row < last.Start {
 		t.Fatal("echo block or attachment link has an incorrect row offset")
 	}
 	m.clearPromptEcho(owner, owner.promptEcho)

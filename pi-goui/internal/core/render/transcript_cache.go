@@ -28,8 +28,13 @@ type cachedSection struct {
 }
 
 type markdownKey struct {
-	text  string
-	width int
+	text string
+	markdownLayout
+}
+
+type markdownLayout struct {
+	width         int
+	preserveLines bool
 }
 
 // Copy RawMessages to strings so in-place updates cannot mutate saved keys.
@@ -170,8 +175,8 @@ func (c *TranscriptCache) Transcript(items []session.Item, theme config.Theme, o
 		keys, itemsChanged := itemKeys(items[start:end], opts, section.items)
 		if itemsChanged || (foldsChanged && sectionFoldsChanged(section.doc.Blocks, previousFolds, opts.Expanded)) {
 			used := make(map[markdownKey][]string)
-			cachedMarkdown := func(body string, width int, theme config.Theme) []string {
-				key := markdownKey{body, width}
+			cachedMarkdown := func(body string, width int, theme config.Theme, preserveLines bool) []string {
+				key := markdownKey{body, markdownLayout{width, preserveLines}}
 				rows, ok := used[key]
 				if !ok {
 					rows, ok = section.markdown[key]
@@ -180,7 +185,7 @@ func (c *TranscriptCache) Transcript(items []session.Item, theme config.Theme, o
 					if prepared := cold[key]; prepared != nil {
 						rows = prepared.rows
 					} else {
-						rows = markdown(body, width, theme)
+						rows = markdown(body, width, theme, preserveLines)
 					}
 				}
 				used[key] = rows

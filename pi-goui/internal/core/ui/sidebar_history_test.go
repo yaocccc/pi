@@ -12,6 +12,154 @@ import (
 	"time"
 )
 
+func TestUnifiedSidebarDeduplicatesLiveSessionAndKeepsDraft(t *testing.T) {
+	m := testModel(t, "")
+	live := m.current()
+	live.state.File = filepath.Join(t.TempDir(), "live.jsonl")
+	live.state.Name = "Live"
+	m.addTab("")
+	m.current().editor.SetValue("draft")
+	m.sidebarHistory = sidebarHistoryState{cwd: m.recentDirectory(), sessions: []session.Summary{{Path: live.state.File, Name: "stale"}, {Path: live.state.File, Name: "duplicate"}}}
+	ctx := m.sidebarContext()
+	if len(ctx.History) != 1 || ctx.History[0] != "Live" || ctx.HistoryTabs[0] != 0 {
+		t.Fatalf("expected only the saved session: %+v", ctx.History)
+	}
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.sideX() + 3, Y: m.sidebarLayout().HistoryStart})
+	if m.current() != live || len(m.tabs) != 2 || m.tabs[1].editor.Value() != "draft" {
+		t.Fatal("merged row did not reuse live session or preserve draft")
+	}
+	m.open("")
+	if m.current().editor.Value() != "draft" || len(m.tabs) != 2 || len(m.sidebarEntries()) != 1 {
+		t.Fatal("New session did not recover the unlisted draft")
+	}
+}
+
+func TestSidebarKeepsSavedTitleWhileOpeningSession(t *testing.T) {
+	for _, tc := range []struct{ name, first, want string }{
+		{"Saved title", "First message", "Saved title"},
+		{"", "First message", "First message"},
+		{"", "", "saved-id"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			m := testModel(t, "")
+			file := actionFile(t, "saved-id")
+			m.sidebarHistory = sidebarHistoryState{cwd: m.recentDirectory(), sessions: []session.Summary{{
+				Path: file, ID: "saved-id", Name: tc.name, FirstMessage: tc.first,
+			}}}
+			// Select the row but do not run its asynchronous preview command.
+			m.selectSidebarEntry(m.sidebarEntries()[0])
+			if m.current().state.File != file {
+				t.Fatal("saved session not opened")
+			}
+			for _, id := range []string{"", "saved-id"} {
+				m.current().state.ID = id
+				if names := m.sidebarContext().History; len(names) != 1 || names[0] != tc.want {
+					t.Fatalf("before preview (ID %q): got %q, want %q", id, names, tc.want)
+				}
+			}
+			m.current().state.Name = "Updated title"
+			if got := m.sidebarContext().History[0]; got != "Updated title" {
+				t.Fatalf("live title not applied: %q", got)
+			}
+		})
+	}
+}
+
+func TestSubmissionPromotesThreadBeforeRPCAndSurvivesStaleScan(t *testing.T) {
+	m := testModel(t, "")
+	child := m.current()
+	child.state.ID, child.state.File = "child", "/child.jsonl"
+	list := []session.Summary{
+		{ID: "newer", Path: "/other.jsonl", Modified: 30},
+		{ID: "parent", Path: "/parent.jsonl", Modified: 20},
+		{ID: "child", Path: child.state.File, ParentSession: "/parent.jsonl", Modified: 10},
+	}
+	cwd := m.recentDirectory()
+	m.sidebarHistory = sidebarHistoryState{cwd: cwd, sessions: list}
+	child.setValue("send this")
+	if got := m.sidebarEntries(); got[0].summary.ID != "newer" {
+		t.Fatal("typing alone changed recency")
+	}
+	// Do not run the returned start command: ordering must be visible before RPC.
+	if cmd := m.submit(child, false); cmd == nil || child.client != nil {
+		t.Fatal("expected deferred cold submission")
+	}
+	check := func() {
+		rows := m.sidebarEntries()
+		if len(rows) != 3 || rows[0].summary.ID != "parent" || rows[1].tab != 0 || rows[1].depth != 1 || rows[1].summary.Modified <= 30 {
+			t.Fatalf("submitted thread did not move together: %+v", rows)
+		}
+	}
+	check()
+	m.applyHistoryList(sidebarHistoryMsg{cwd: cwd, sessions: list})
+	check()
+	if list[2].Modified != 10 {
+		t.Fatal("local activity mutated disk scan")
+	}
+}
+
+func TestNewSubmissionMergesWhenDiskIdentityArrives(t *testing.T) {
+	m := testModel(t, "")
+	owner := m.current()
+	cwd := m.recentDirectory()
+	m.sidebarHistory = sidebarHistoryState{cwd: cwd, sessions: []session.Summary{{ID: "older", Path: "/older", Modified: 1}}}
+	owner.setValue("  ")
+	m.submit(owner, false)
+	if len(m.sidebarEntries()) != 1 || owner.lastSubmitted != 0 {
+		t.Fatal("empty submit promoted a draft")
+	}
+	owner.setValue("first prompt")
+	m.submit(owner, false)
+	if rows := m.sidebarEntries(); len(rows) != 2 || rows[0].tab != 0 {
+		t.Fatalf("new submission must appear above saved history immediately: %+v", rows)
+	}
+	owner.state.ID = "new"
+	list := []session.Summary{{ID: "older", Path: "/older", Modified: owner.lastSubmitted + 2}, {ID: "new", Path: "/new", Modified: owner.lastSubmitted + 1}}
+	m.applyHistoryList(sidebarHistoryMsg{cwd: cwd, sessions: list})
+	if rows := m.sidebarEntries(); len(rows) != 2 || rows[1].tab != 0 || rows[1].summary.Modified != list[1].Modified {
+		t.Fatalf("newer disk activity must win without duplicating the tab: %+v", rows)
+	}
+	owner.state.File = "/new"
+	if rows := m.sidebarEntries(); len(rows) != 2 || rows[1].tab != 0 {
+		t.Fatalf("RPC file assignment duplicated the tab: %+v", rows)
+	}
+}
+
+func TestSubmissionOutsideProjectKeepsProjectHistoryFirst(t *testing.T) {
+	m := testModel(t, "")
+	local := m.current()
+	cwd := m.tabDirectory(local)
+	m.sidebarHistory = sidebarHistoryState{cwd: cwd, sessions: []session.Summary{{ID: "saved", Path: "/saved", Modified: 1}}}
+	foreign := m.addTab("")
+	foreign.state.Cwd = t.TempDir()
+	foreign.setValue("foreign prompt")
+	m.submit(foreign, false)
+	m.activate(0)
+	rows := m.sidebarEntries()
+	if len(rows) != 2 || rows[0].summary.ID != "saved" || rows[1].tab != 1 {
+		t.Fatalf("foreign open tab displaced project history: %+v", rows)
+	}
+}
+
+func TestQueuedSubmissionPromotesImmediatelyAndOnlyOnce(t *testing.T) {
+	m := testModel(t, "")
+	tab := m.current()
+	tab.client, _ = fakeClient(t)
+	tab.state.File, tab.state.Busy = "/busy", true
+	m.sidebarHistory = sidebarHistoryState{cwd: m.recentDirectory(), sessions: []session.Summary{{Path: "/other", Modified: 10}, {Path: "/busy", Modified: 1}}}
+	tab.setValue("follow up")
+	cmd := m.submit(tab, true)
+	stamp := tab.lastSubmitted
+	if cmd == nil || stamp == 0 || !tab.sending || m.sidebarEntries()[0].tab != 0 {
+		t.Fatal("queued prompt did not immediately promote busy session")
+	}
+	tab.setValue("still a draft")
+	m.submit(tab, true)
+	if tab.lastSubmitted != stamp || tab.editor.Value() != "still a draft" {
+		t.Fatal("rejected in-flight submission changed recency or draft")
+	}
+}
+
 func TestSidebarHistoryLoadsAllRecentSessions(t *testing.T) {
 	m := testModel(t, "")
 	dir := filepath.Join(m.cfg.AgentDir, "sessions")
@@ -75,18 +223,18 @@ func TestSidebarToolbarNewHitbox(t *testing.T) {
 		}
 	}
 	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x + width - 1, Y: layout.NewRow})
-	if len(m.tabs) != before+1 {
+	if len(m.tabs) != before || !m.current().draftOnly() {
 		t.Fatal("toolbar action did not open session")
 	}
 }
 
 func TestSidebarHistoryHoverFollowsPointer(t *testing.T) {
 	m := testModel(t, "")
-	m.width, m.height = 120, 24 // Eight entries overflow this compact sidebar.
+	m.width, m.height = 120, 20 // Leave room for a full three-entry scroll.
 	m.sidebarHistory.cwd = m.tabDirectory(m.current())
-	m.current().state.File = "/saved/current.jsonl"
-	for i := 0; i < 8; i++ {
-		m.sidebarHistory.sessions = append(m.sidebarHistory.sessions, session.Summary{Name: fmt.Sprint(i), Path: "/saved/current.jsonl"})
+	m.current().state.File = "/saved/0.jsonl"
+	for i := 0; i < 15; i++ {
+		m.sidebarHistory.sessions = append(m.sidebarHistory.sessions, session.Summary{Name: fmt.Sprint(i), Path: fmt.Sprintf("/saved/%d.jsonl", i)})
 	}
 	if len(m.sidebarContext().HistoryHovered) != 0 {
 		t.Fatal("current session highlighted without pointer")
@@ -95,16 +243,16 @@ func TestSidebarHistoryHoverFollowsPointer(t *testing.T) {
 	move := func(x, y int) { m.Update(tea.MouseMotionMsg{X: x, Y: y}) }
 	x := m.mainWidth() + 3
 	move(x, layout.HistoryStart)
-	if h := m.sidebarContext().HistoryHovered; len(h) != 8 || !h[0] {
+	if h := m.sidebarContext().HistoryHovered; len(h) != 15 || !h[0] {
 		t.Fatal("name hover missing")
 	}
 	move(x, layout.HistoryStart+1)
-	if h := m.sidebarContext().HistoryHovered; len(h) != 8 || !h[1] || h[0] {
+	if h := m.sidebarContext().HistoryHovered; len(h) != 15 || !h[1] || h[0] {
 		t.Fatal("adjacent entry hover missing")
 	}
 	move(x, layout.HistoryStart)
 	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: x, Y: layout.HistoryStart})
-	if h := m.sidebarContext().HistoryHovered; len(h) != 8 || !h[3] || h[0] {
+	if h := m.sidebarContext().HistoryHovered; len(h) != 15 || !h[3] || h[0] {
 		t.Fatal("scroll retained stale hover index")
 	}
 	move(1, layout.HistoryStart)
@@ -113,8 +261,8 @@ func TestSidebarHistoryHoverFollowsPointer(t *testing.T) {
 	}
 	move(x, layout.HistoryStart)
 	m.Update(sidebarHistoryMsg{generation: m.sidebarHistory.generation, cwd: m.sidebarHistory.cwd, sessions: nil})
-	if len(m.sidebarContext().HistoryHovered) != 0 {
-		t.Fatal("refresh retained stale hover")
+	if h := m.sidebarContext().HistoryHovered; len(h) != 1 || !h[0] {
+		t.Fatal("refresh failed to remap hover to remaining open tab")
 	}
 	if m.View().MouseMode != tea.MouseModeAllMotion {
 		t.Fatal("hover motion events not enabled")
@@ -123,12 +271,12 @@ func TestSidebarHistoryHoverFollowsPointer(t *testing.T) {
 
 func TestSidebarHistoryScrollingAndRefresh(t *testing.T) {
 	m := testModel(t, "")
-	m.width, m.height = 120, 38
-	for i := 0; i < 12; i++ {
-		m.addTab("")
+	m.width, m.height = 120, 37
+	m.current().materialized = true
+	for i := 0; i < 30; i++ {
+		m.addTab("").materialized = true
 	}
 	m.activate(0)
-	m.sidebarOffset = 0
 	cwd := m.tabDirectory(m.current())
 	for i := 0; i < 12; i++ {
 		m.sidebarHistory.sessions = append(m.sidebarHistory.sessions, session.Summary{Name: fmt.Sprint(i)})
@@ -137,27 +285,27 @@ func TestSidebarHistoryScrollingAndRefresh(t *testing.T) {
 	before := m.sidebarLayout()
 	wheel := tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.mainWidth() + 3, Y: before.HistoryStart + before.HistoryCount*render.SidebarHistoryRows - 1}
 	m.Update(wheel)
-	if m.sidebarHistory.offset != 3 || m.sidebarOffset != 0 || m.sidebarLayout().NewRow != before.NewRow {
+	if m.sidebarHistory.offset != 3 || m.sidebarLayout().NewRow != before.NewRow {
 		t.Fatal("history wheel moved open tabs or New session")
 	}
-	for i := 0; i < 10; i++ {
+	for i := 0; i < 20; i++ {
 		m.Update(wheel)
 	}
-	if m.sidebarHistory.offset != 7 {
+	if m.sidebarHistory.offset != 33 {
 		t.Fatal("history did not clamp at bottom")
 	}
 	wheel.Y = before.NewRow
 	m.Update(wheel)
-	if m.sidebarOffset != 0 {
+	if m.sidebarHistory.offset != 33 {
 		t.Fatal("New session wheel scrolled open tabs")
 	}
-	wheel.Y = before.SessionsStart
+	wheel.Y = before.HistoryStart
 	m.Update(wheel)
-	if m.sidebarOffset != 3 || m.sidebarHistory.offset != 7 {
+	if m.sidebarHistory.offset != 33 {
 		t.Fatal("open-tab wheel changed history")
 	}
 	m.Update(sidebarHistoryMsg{generation: m.sidebarHistory.generation, cwd: cwd, sessions: m.sidebarHistory.sessions[:6]})
-	if m.sidebarHistory.offset != 1 {
+	if m.sidebarHistory.offset != 27 {
 		t.Fatal("refresh did not clamp history offset")
 	}
 	m.Update(sidebarHistoryMsg{generation: m.sidebarHistory.generation, cwd: "different", sessions: m.sidebarHistory.sessions})
@@ -166,17 +314,18 @@ func TestSidebarHistoryScrollingAndRefresh(t *testing.T) {
 	}
 }
 
-func TestSidebarRecentsGrowIntoSpareRowsOnResize(t *testing.T) {
+func TestSidebarRecentsStayCappedOnResize(t *testing.T) {
 	m := testModel(t, "")
 	m.addTab("")
 	m.sidebarHistory.cwd = m.tabDirectory(m.current())
 	for i := range 30 {
 		m.sidebarHistory.sessions = append(m.sidebarHistory.sessions, session.Summary{Name: fmt.Sprint(i)})
 	}
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	m.sidebarHistory.offset = 0
 	short := m.sidebarLayout()
 	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.sideX() + 3, Y: short.HistoryStart})
-	if short.HistoryCount <= 0 || short.HistoryCount > 5 || m.sidebarHistory.offset != 3 {
+	if short.HistoryCount <= 0 || short.HistoryCount > 10 || m.sidebarHistory.offset != 3 {
 		t.Fatalf("compact list should still scroll: %+v, offset %d", short, m.sidebarHistory.offset)
 	}
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 42})
@@ -203,9 +352,9 @@ func TestSidebarRecentsGrowIntoSpareRowsOnResize(t *testing.T) {
 
 func TestSidebarHistoryClickPreservesWorkAndReusesOpenTab(t *testing.T) {
 	m := testModel(t, "")
-	m.width, m.height = 120, 24
+	m.width, m.height = 120, 20
 	path := actionFile(t, "saved")
-	m.sidebarHistory = sidebarHistoryState{cwd: m.tabDirectory(m.current()), offset: 1, sessions: []session.Summary{{Name: "offscreen"}, {Path: path, Name: "Saved"}, {}, {}, {}, {}}}
+	m.sidebarHistory = sidebarHistoryState{cwd: m.tabDirectory(m.current()), offset: 1, sessions: []session.Summary{{Name: "offscreen"}, {Path: path, Name: "Saved"}, {}, {}, {}, {}, {}, {}, {}, {}, {}}}
 	current := m.current()
 	current.editor.SetValue("unsent draft")
 	click := tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart}
@@ -215,6 +364,7 @@ func TestSidebarHistoryClickPreservesWorkAndReusesOpenTab(t *testing.T) {
 	}
 	other := m.current()
 	m.activate(0)
+	m.sidebarHistory.offset = 1
 	m.mouse(click)
 	if m.current() != other || len(m.tabs) != 2 || current.editor.Value() != "unsent draft" {
 		t.Fatal("history click did not reuse existing tab")

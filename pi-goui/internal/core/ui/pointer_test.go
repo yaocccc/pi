@@ -53,10 +53,10 @@ func TestPointerShapeAndTransitions(t *testing.T) {
 	}
 	layout := m.sidebarLayout()
 	if m.sidebarWidth() > 0 {
-		if got := m.pointerShapeAt(m.mainWidth()+2, layout.DirectoryRow); got != "pointer" {
-			t.Fatalf("directory pointer: %s", got)
+		if got := m.pointerShapeAt(m.mainWidth()+2, layout.ProjectRow); got != "pointer" {
+			t.Fatalf("project pointer: %s", got)
 		}
-		m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = m.mainWidth()+2, layout.DirectoryRow
+		m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = m.mainWidth()+2, layout.ProjectRow
 		if m.updatePointer() == nil || m.pointerShape != "pointer" {
 			t.Fatal("missing transition to pointer")
 		}

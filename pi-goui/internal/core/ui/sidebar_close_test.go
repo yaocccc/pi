@@ -1,103 +1,102 @@
 package ui
 
 import (
-	tea "charm.land/bubbletea/v2"
-	"pi-goui/internal/core/render"
+	"strings"
 	"testing"
+
+	tea "charm.land/bubbletea/v2"
 )
 
-func TestSidebarCloseIdleAndRunning(t *testing.T) {
+func TestSidebarSessionRightEdgeSelectsWithoutClosing(t *testing.T) {
 	for _, running := range []bool{false, true} {
-		for _, background := range []bool{false, true} {
-			m := testModel(t, "")
-			m.width, m.height = 120, 36
-			first := m.current()
-			second := m.addTab("")
-			m.activate(0)
-			target := first
-			index := 0
-			if background {
-				target, index = second, 1
-			}
-			target.state.Busy = running
-			target.setValue("preserve draft")
-			x := m.width - 3
-			y := m.sidebarLayout().SessionsStart + index*render.SidebarSessionRows
-			m.sidebarHistory.pointerKnown = true
-			m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = x, y
-			if m.sidebarSessionHoverIndex(m.sidebarLayout()) != index {
-				t.Fatal("card not hovered")
-			}
-			m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
-			if running {
-				if len(m.tabs) != 2 || m.current() != target || len(target.dialogs) != 1 || target.dialogs[0].kind != "close" {
-					t.Fatal("running close did not activate and confirm")
-				}
-				m.dialogKey(target, tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
-				if len(m.tabs) != 2 || target.editor.Value() != "preserve draft" || !target.state.Busy {
-					t.Fatal("cancel changed running tab")
-				}
-				m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
-				target.dialogs[0].selected = 1
-				m.confirmDialog(target, target.dialogs[0])
-				if len(m.tabs) != 1 || m.byID(target.id) != nil {
-					t.Fatal("confirmation did not close running tab")
-				}
-			} else if len(m.tabs) != 1 || m.byID(target.id) != nil {
-				t.Fatal("idle close did not remove tab")
-			}
+		m := testModel(t, "")
+		m.current().materialized = true
+		m.width, m.height = 120, 36
+		target := m.addTab("")
+		target.materialized = true
+		target.state.Busy = running
+		target.setValue("preserve draft")
+		m.activate(0)
+
+		x, y := m.width-3, m.sidebarLayout().HistoryStart+1
+		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+		if len(m.tabs) != 2 || m.current() != target || len(target.dialogs) != 0 {
+			t.Fatalf("running=%v: right edge did not select the session without closing", running)
+		}
+		if target.editor.Value() != "preserve draft" || target.state.Busy != running {
+			t.Fatal("selecting the session changed its draft or working state")
 		}
 	}
 }
 
-func TestSidebarCloseBackgroundPendingDialog(t *testing.T) {
+func TestSidebarSelectedSessionBackgroundFollowsSelection(t *testing.T) {
 	m := testModel(t, "")
 	m.width, m.height = 120, 36
+	m.current().materialized = true
+	first := m.current()
+	first.state.Name = "First"
+	second := m.addTab("")
+	second.materialized = true
+	second.state.Name = "Second"
+	second.state.Busy = true
+	m.activate(0)
+	layout := m.sidebarLayout()
+	x := m.sideX() + 3
+	check := func(selected int) {
+		t.Helper()
+		lines := strings.Split(m.View().Content, "\n")
+		for i := range 2 {
+			line := lines[layout.HistoryStart+i]
+			if strings.Contains(line, "\x1b[48;2;57;64;66m") != (i == selected) || strings.Contains(line, "›") {
+				t.Fatalf("unexpected selection in row %d: %q", i, line)
+			}
+		}
+	}
+	m.Update(tea.MouseMotionMsg{X: x, Y: layout.HistoryStart + 1})
+	check(0)
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: layout.HistoryStart + 1})
+	m.Update(tea.MouseMotionMsg{X: x, Y: layout.HistoryStart})
+	check(1)
+}
+
+func TestSidebarSessionRightEdgePreservesPendingDialog(t *testing.T) {
+	m := testModel(t, "")
+	m.current().materialized = true
+	m.width, m.height = 120, 36
 	target := m.addTab("")
+	target.materialized = true
 	target.state.Busy = true
 	pending := m.newDialog("input", "Task question", "")
 	target.dialogs = append(target.dialogs, pending)
 	m.activate(0)
-	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.width - 3, Y: m.sidebarLayout().SessionsStart + render.SidebarSessionRows})
-	if m.current() != target || len(target.dialogs) != 2 || target.dialogs[0].kind != "close" {
-		t.Fatal("close confirmation hidden behind existing dialog")
-	}
-	m.dialogKey(target, tea.KeyPressMsg{Code: tea.KeyEscape}, "esc")
-	if len(target.dialogs) != 1 || target.dialogs[0] != pending {
-		t.Fatal("cancel lost pending question")
+
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.width - 3, Y: m.sidebarLayout().HistoryStart + 1})
+	if m.current() != target || len(target.dialogs) != 1 || target.dialogs[0] != pending {
+		t.Fatal("right-edge selection displaced the pending question")
 	}
 }
 
-func TestSidebarCloseGeometryAndSelection(t *testing.T) {
+func TestSidebarSessionRightEdgeSelectionWithScroll(t *testing.T) {
 	m := testModel(t, "")
+	m.current().materialized = true
 	m.width, m.height = 120, 36
-	for i := 0; i < 5; i++ {
-		m.addTab("")
+	for i := 0; i < 10; i++ {
+		m.addTab("").materialized = true
 	}
-	m.sidebarOffset = 2
-	x, y := m.width-3, m.sidebarLayout().SessionsStart
+	m.sidebarHistory.offset = 1
+	x, y := m.width-5, m.sidebarLayout().HistoryStart // Before the scrollbar.
 	m.sidebarHistory.pointerKnown = true
-	m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = x, y+1
-	if m.sidebarSessionHoverIndex(m.sidebarLayout()) != 2 {
+	m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = x, y
+	if m.sidebarSessionHoverIndex(m.sidebarLayout()) != 1 {
 		t.Fatal("hover ignored offset")
 	}
-	// Lower row at the same x selects, never closes.
-	target := m.tabs[2]
-	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y + 1})
-	if len(m.tabs) != 6 || m.current() != target {
-		t.Fatal("name row closed instead of selecting")
+	target := m.tabs[1]
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+	if len(m.tabs) != 11 || m.current() != target {
+		t.Fatal("right-edge click did not select the scrolled row")
 	}
 	m.sidebarHistory.pointerX = m.width - 2
 	if m.sidebarSessionHoverIndex(m.sidebarLayout()) != -1 {
 		t.Fatal("outer padding hovered")
-	}
-	target.dialogs = append(target.dialogs, m.newDialog("confirm", "modal", ""))
-	m.sidebarHistory.pointerX = x
-	if m.sidebarSessionHoverIndex(m.sidebarLayout()) != -1 {
-		t.Fatal("modal exposed close affordance")
-	}
-	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
-	if len(m.tabs) != 6 {
-		t.Fatal("modal allowed sidebar close")
 	}
 }

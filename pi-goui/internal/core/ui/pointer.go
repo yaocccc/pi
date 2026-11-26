@@ -28,6 +28,19 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if t == nil || x < -m.mainScreenX() || x >= m.width-m.mainScreenX() || y < 0 || y >= m.height {
 		return "text"
 	}
+	if projectPickerOpen(t) {
+		p := m.projectMenuLayout(t.dialogs[0])
+		if x >= p.x && x < p.x+p.width && y >= p.y && y < p.y+p.height {
+			return "pointer"
+		}
+		return "text"
+	}
+	if len(t.dialogs) > 0 && t.dialogs[0].project != nil {
+		if m.popupGeometry(t.dialogs[0]).projectActionAt(x, y) != "" {
+			return "pointer"
+		}
+		return "text"
+	}
 	if m.extensionPopupVisible() {
 		target, box, _ := m.extensionPopupGeometry()
 		if target.contains(x, y) {
@@ -79,7 +92,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	}
 	if m.sideContainsX(x, 0) {
 		layout := m.sidebarLayout()
-		if y == layout.DirectoryRow && m.sideContainsX(x, 2) {
+		if len(t.dialogs) == 0 && m.projectTriggerAt(x, y, layout) {
 			return "pointer"
 		}
 		if y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows && y < m.height-1 && m.sideContainsX(x, 2) {
@@ -90,10 +103,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		if y == layout.NewRow && y < m.height-1 && x >= newX && x < newX+newWidth {
 			return "pointer"
 		}
-		row := y - layout.SessionsStart
-		if row >= 0 && row < layout.Capacity*render.SidebarSessionRows && row/render.SidebarSessionRows+m.sidebarOffset < len(m.tabs) {
-			return "pointer"
-		}
+
 		return "text"
 	}
 	if len(t.dialogs) > 0 {

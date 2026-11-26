@@ -34,6 +34,10 @@ func (m *Model) resumeTarget(file string) (string, bool) {
 
 // openRecent reuses only an empty tab and otherwise preserves current work.
 func (m *Model) openRecent(file string) tea.Cmd {
+	return m.openRecentIn(file, m.tabDirectory(m.current()))
+}
+
+func (m *Model) openRecentIn(file, cwd string) tea.Cmd {
 	file, ok := m.resumeTarget(file)
 	if !ok {
 		return nil
@@ -45,16 +49,17 @@ func (m *Model) openRecent(file string) tea.Cmd {
 	}
 	t := m.current()
 	// A saved tab still loading its history is not known to be empty.
-	empty := (t.newSession || t.state.ID != "") && !t.refreshing && t.cycle.phase != cycleStarting && t.cycle.phase != cycleClosing && t.cycle.intent == nil && !t.resume.pending &&
+	empty := !t.materialized && (t.newSession || t.state.ID != "") && !t.refreshing && t.cycle.phase != cycleStarting && t.cycle.phase != cycleClosing && t.cycle.intent == nil && !t.resume.pending &&
 		len(t.state.Items) == 0 && t.state.MessageCount == 0 && len(t.history) == 0 &&
 		t.editor.Value() == "" && len(t.images) == 0 && t.imagePending == 0 && t.resume.submit == nil && m.clipboardTarget != t &&
 		len(t.state.Steering) == 0 && len(t.state.FollowUp) == 0 &&
 		!t.state.Busy && !t.state.Compacting && !t.sending && !t.awaitingStart && !t.interruptRequested &&
 		t.mutation == nil && !m.reservedSession(t.state.File) && len(t.dialogs) == 0
 	if empty {
-		return m.replaceSession(t, file)
+		return m.replaceSessionCwd(t, file, cwd)
 	}
-	return m.open(file)
+	next := m.addTabIn(file, cwd)
+	return tea.Batch(m.start(next), m.focus(next))
 }
 
 func (m *Model) resume(file string) tea.Cmd {
@@ -79,8 +84,7 @@ func (m *Model) replaceSessionCwd(old *tab, file, cwd string) tea.Cmd {
 		return nil
 	}
 	index := m.active
-	replacement := m.addTab(file)
-	replacement.state.Cwd = cwd
+	replacement := m.addTabIn(file, cwd)
 	// addTab centralizes initialization/focus; remove its temporary appended slot
 	// before returning to Bubble Tea, so the visible tab count never changes.
 	m.tabs = m.tabs[:len(m.tabs)-1]

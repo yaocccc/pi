@@ -13,12 +13,14 @@ import (
 )
 
 type footerHoverState struct {
-	kind             string
-	active           string
-	options          []option
-	loading, setting bool
-	failed, local    bool
-	offset, width    int
+	kind                  string
+	active                string
+	options               []option
+	loading, setting      bool
+	failed, local         bool
+	offset, width, cursor int
+	available             bool
+	models                []session.ModelInfo
 }
 
 // Provider headings occupy list rows but cannot be selected.
@@ -35,7 +37,13 @@ func (m *Model) footerHoverKind(t *tab) string {
 	if m.inspectorFullscreen() {
 		return ""
 	}
-	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "" || !m.sidebarHistory.pointerKnown {
+	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "" {
+		return ""
+	}
+	if t.footerPinned {
+		return "model"
+	}
+	if !m.sidebarHistory.pointerKnown {
 		return ""
 	}
 	x, y := m.sidebarHistory.pointerX, m.sidebarHistory.pointerY
@@ -46,6 +54,9 @@ func (m *Model) footerHoverKind(t *tab) string {
 		}
 	}
 	if kind := m.footerTargetKind(t, x, y); kind != "" {
+		if kind == t.footerDismissed {
+			return ""
+		}
 		return kind
 	}
 	box, _, _ := m.footerPopup(t, t.footerHover.active)
@@ -83,8 +94,27 @@ func footerCall(t *tab, kind, op string, data map[string]any, setting bool, sele
 	return func() tea.Msg { return footerReplyMsg{cmd().(replyMsg), kind, setting, selected} }
 }
 
+func (m *Model) dismissFooterPopup(t *tab, x, y int) {
+	t.footerDismissed = m.footerTargetKind(t, x, y)
+	t.footerPinned = false
+	t.footerHover.active = ""
+}
+
+func (m *Model) openModelPopup(t *tab) tea.Cmd {
+	if t.readOnly() || t.cycle.phase == cycleClosing {
+		return nil
+	}
+	t.footerPinned, t.footerDismissed = true, ""
+	cmd := m.hoverFooter()
+	m.focusCurrentFooterModel(t)
+	return cmd
+}
+
 func (m *Model) hoverFooter() tea.Cmd {
 	t := m.current()
+	if t != nil && t.footerDismissed != "" && t.footerDismissed != m.footerTargetKind(t, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY) {
+		t.footerDismissed = ""
+	}
 	kind := m.footerHoverKind(t)
 	if kind == "" {
 		if t != nil {
@@ -95,6 +125,10 @@ func (m *Model) hoverFooter() tea.Cmd {
 	h := &t.footerHover
 	reenter := h.active != kind
 	h.active = kind
+	if reenter && kind == "model" && h.available {
+		h.available = false
+		m.updateFooterModels(t)
+	}
 	if h.setting || h.loading || (h.kind == kind && (!h.local || t.client == nil) && !(h.failed && reenter)) {
 		return nil
 	}
@@ -103,6 +137,9 @@ func (m *Model) hoverFooter() tea.Cmd {
 		h.local = true
 		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
 		h.options, h.width = t.footerCatalog.options(kind, &t.state, patterns)
+		if kind == "model" {
+			m.focusCurrentFooterModel(t)
+		}
 		return nil
 	}
 	cmd := footerCall(t, kind, footerListOp(kind), nil, false, option{})
@@ -113,6 +150,61 @@ func (m *Model) hoverFooter() tea.Cmd {
 		*h = footerHoverState{active: kind}
 	}
 	return cmd
+}
+
+func (m *Model) updateFooterModels(t *tab) {
+	h := &t.footerHover
+	models := h.models
+	if !h.available {
+		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+		models = configuredModels(models, patterns)
+	}
+	h.options, h.width = footerModelOptions(models)
+	m.focusCurrentFooterModel(t)
+}
+
+func (m *Model) focusCurrentFooterModel(t *tab) {
+	h := &t.footerHover
+	h.offset, h.cursor = 0, 0
+	current := t.state.Model.Provider + "/" + t.state.Model.ID
+	for i, o := range h.options {
+		if o.Value == current {
+			_, _, count := m.footerPopup(t, "model")
+			h.cursor = i
+			h.offset = max(0, i-max(1, count)+1)
+			return
+		}
+	}
+}
+
+func (m *Model) toggleFooterModels(t *tab) tea.Cmd {
+	h := &t.footerHover
+	// Layout or idle release can put the label under a stationary pointer
+	// without a mouse-motion event to initialise the visible popup.
+	if h.active != "model" || h.kind != "model" {
+		if cmd := m.hoverFooter(); cmd != nil {
+			h.available = true
+			return cmd
+		}
+	}
+	if h.loading && !h.local && h.kind == "model" {
+		h.available = !h.available
+		return nil
+	}
+	if h.loading || h.setting || h.failed || h.kind != "model" {
+		return nil
+	}
+	if h.local {
+		cmd := m.beginCycle(t, &writeIntent{run: func() tea.Cmd {
+			return footerCall(t, "model", footerListOp("model"), nil, false, option{})
+		}})
+		h.loading = cmd != nil
+		h.available = h.loading
+		return cmd
+	}
+	h.available = !h.available
+	m.updateFooterModels(t)
+	return nil
 }
 
 func footerListOp(kind string) string {
@@ -133,13 +225,11 @@ func (m *Model) clickFooterPopup(t *tab, x, y int) (tea.Cmd, bool) {
 	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing {
 		return nil, false
 	}
-	// Hovering is a read-only local gesture. An explicit click on an idle
-	// model/thinking control may acquire the session to open its native menu.
-	if t.client == nil {
-		switch m.footerTargetKind(t, x, y) {
-		case "model":
-			return m.requestCall(t, "get_available_models", nil), true
-		case "thinking":
+	switch m.footerTargetKind(t, x, y) {
+	case "model":
+		return m.openModelPopup(t), true
+	case "thinking":
+		if t.client == nil && !t.footerPinned {
 			return m.requestCall(t, "get_available_thinking_levels", nil), true
 		}
 	}
@@ -156,10 +246,57 @@ func (m *Model) clickFooterPopup(t *tab, x, y int) (tea.Cmd, bool) {
 	if h.loading || h.setting || h.kind != kind || row < 0 || row >= count || start+row >= len(h.options) {
 		return nil, true
 	}
-	o := h.options[start+row]
-	if _, heading := o.Data.(footerProviderHeading); heading {
-		return nil, true
+	h.cursor = start + row
+	return m.applyFooterOption(t, kind, h.options[h.cursor]), true
+}
+
+// Resolve the cursor within the visible rows after a scope change or mouse scroll.
+func (h *footerHoverState) visibleModel(start, count int) int {
+	end := min(len(h.options), start+count)
+	if h.cursor >= start && h.cursor < end && h.options[h.cursor].Value != "" {
+		return h.cursor
 	}
+	for i := start; i < end; i++ {
+		if h.options[i].Value != "" {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *Model) footerModelKey(t *tab, direction int) tea.Cmd {
+	h := &t.footerHover
+	if h.kind != "model" || h.loading || h.setting || h.failed {
+		return nil
+	}
+	_, start, count := m.footerPopup(t, "model")
+	i := h.visibleModel(start, count)
+	if i < 0 {
+		return nil
+	}
+	if direction == 0 {
+		return m.applyFooterOption(t, "model", h.options[i])
+	}
+	for i += direction; i >= 0 && i < len(h.options); i += direction {
+		if h.options[i].Value == "" {
+			continue
+		}
+		h.cursor = i
+		h.offset = min(max(start, i-count+1), i)
+		break
+	}
+	return nil
+}
+
+func (m *Model) applyFooterOption(t *tab, kind string, o option) tea.Cmd {
+	h := &t.footerHover
+	if _, heading := o.Data.(footerProviderHeading); heading {
+		return nil
+	}
+	if t.draftOnly() && ((kind == "model" && o.Value == t.state.Model.Provider+"/"+t.state.Model.ID) || (kind == "thinking" && o.Value == t.state.Thinking)) {
+		return nil
+	}
+	t.materialized = true
 	var cmd tea.Cmd
 	if h.local || t.client == nil || t.resume.pending {
 		// A cached ID is not evidence of availability for this Pi or account.
@@ -168,10 +305,10 @@ func (m *Model) clickFooterPopup(t *tab, x, y int) (tea.Cmd, bool) {
 		cmd = footerSetCall(t, kind, o)
 	}
 	h.setting = cmd != nil
-	if cmd != nil {
+	if cmd != nil && !t.footerPinned {
 		h.active = ""
 	}
-	return cmd, true
+	return cmd
 }
 
 func (m *Model) scrollFooterPopup(t *tab, delta int) bool {
@@ -221,7 +358,7 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 		}
 		return m.refresh(t)
 	}
-	*h = footerHoverState{kind: v.kind, active: h.active}
+	*h = footerHoverState{kind: v.kind, active: h.active, available: h.available}
 	if v.kind == "model" {
 		var data struct{ Models []session.ModelInfo }
 		if err := json.Unmarshal(v.reply.data, &data); err != nil {
@@ -230,8 +367,8 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 		if data.Models == nil {
 			return fail(errors.New("backend did not return a model list"))
 		}
-		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
-		h.options, h.width = footerModelOptions(configuredModels(data.Models, patterns))
+		h.models = data.Models
+		m.updateFooterModels(t)
 	} else {
 		var data struct{ Levels []string }
 		if err := json.Unmarshal(v.reply.data, &data); err != nil {
@@ -260,6 +397,9 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 			return cmd
 		}
 		t.notify("Option no longer available; choose from the current Pi list")
+		if t.footerPinned {
+			return nil
+		}
 		return m.reply(t, v.reply)
 	}
 	if t == m.current() {
@@ -297,10 +437,15 @@ func (m *Model) footerPopup(t *tab, kind string) (footerPopupRect, int, int) {
 	}
 	h := &t.footerHover
 	options := h.options
-	if h.kind != kind || h.loading || h.setting {
+	// Keep the preview's hit area during the live lookup so a stationary
+	// pointer on a preview row does not dismiss the loading popup.
+	if h.kind != kind || h.setting {
 		options = nil
 	}
 	width := 24
+	if t.footerPinned {
+		width = 40
+	}
 	if len(options) != 0 {
 		width = max(width, h.width)
 	}
@@ -340,7 +485,10 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 	case t.cycle.phase == cycleStarting:
 		rows, hint = []string{"Opening session…"}, ""
 	case h.kind != kind || (h.local && len(h.options) == 0):
-		label := "Model options"
+		label := "No local model preview"
+		if h.kind != kind {
+			label = "Model options"
+		}
 		if kind == "thinking" {
 			label = "Thinking levels"
 		}
@@ -357,7 +505,8 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 		if h.local {
 			hint = "Local · click to check"
 		}
-		for _, o := range h.options[start:min(len(h.options), start+count)] {
+		cursor := h.visibleModel(start, count)
+		for row, o := range h.options[start:min(len(h.options), start+count)] {
 			current := kind == "thinking" && o.Value == t.state.Thinking
 			if model, ok := o.Data.(session.ModelInfo); ok {
 				current = model.ID == t.state.Model.ID && model.Provider == t.state.Model.Provider
@@ -369,13 +518,27 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 			if _, heading := o.Data.(footerProviderHeading); heading {
 				prefix = ""
 			} else if kind == "model" {
-				prefix = "  " + prefix
+				prefix = "    "
+				if (t.footerPinned && start+row == cursor) || (!t.footerPinned && current) {
+					prefix = "  > "
+				}
 			}
 			rows = append(rows, prefix+ansi.Truncate(render.Clean(o.Label), rect.width-4-ansi.StringWidth(prefix), "…"))
 		}
 		if len(rows) == 0 {
 			rows, hint = []string{"No available options"}, ""
 		}
+	}
+	if kind == "model" && h.kind == kind && !h.loading && !h.setting && !h.failed {
+		hint = "Tab: available"
+		if h.local {
+			hint = "Local · Tab: live"
+		} else if h.available {
+			hint = "Tab: default list"
+		}
+	}
+	if t.footerPinned {
+		hint = "↑↓ move · Enter set · Tab list · Esc"
 	}
 	for len(rows) < count {
 		rows = append(rows, "")

@@ -25,7 +25,7 @@ func TestRoleFramesRemainCompactAndKeepOffsets(t *testing.T) {
 		}
 	}
 	userTop := strings.TrimLeft(ansi.Strip(rows[tops[0]]), " ")
-	if ansi.StringWidth(userTop) != 8 || !strings.Contains(userTop, "你") {
+	if ansi.StringWidth(userTop) != 10 || !strings.Contains(userTop, " 你") {
 		t.Fatalf("short user bubble grew: %q", userTop)
 	}
 	if !strings.HasPrefix(rows[tops[2]], gradientCorner("system", "╭")) {

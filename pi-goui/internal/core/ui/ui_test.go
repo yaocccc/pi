@@ -21,6 +21,8 @@ func testModel(t *testing.T, keys string) *Model {
 	t.Helper()
 	root := t.TempDir()
 	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("HOME", root)
+	t.Setenv("USERPROFILE", root)
 	if keys != "" {
 		if err := os.WriteFile(filepath.Join(root, "keybindings.json"), []byte(keys), 0600); err != nil {
 			t.Fatal(err)

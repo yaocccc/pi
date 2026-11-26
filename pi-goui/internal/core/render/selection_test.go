@@ -13,7 +13,7 @@ import (
 func TestTranscriptContentSpansExcludeOnlyOuterFrame(t *testing.T) {
 	items := []session.Item{{ID: "u", Role: "user", Text: "user"}, {ID: "a", Role: "assistant", Text: "assistant"}}
 	body := []string{"  │ genuine box text │", "", "    界é👩‍💻"}
-	doc := transcript(items, testTheme(), Options{Width: 60}, func(string, int, config.Theme) []string { return body })
+	doc := transcript(items, testTheme(), Options{Width: 60}, func(string, int, config.Theme, bool) []string { return body })
 	rows := strings.Split(doc.FullText(), "\n")
 	if len(rows) != len(allSpans(doc)) {
 		t.Fatalf("rows=%d spans=%d", len(rows), len(allSpans(doc)))

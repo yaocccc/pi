@@ -2,7 +2,7 @@
   "defaultModel": "gpt-6.2-astra",
   "defaultProjectTrust": "ask",
   "defaultProvider": "openai-codex",
-  "defaultThinkingLevel": "medium",
+  "defaultThinkingLevel": "xhigh",
   "defaultTools": [
     "+codemode"
   ],
@@ -12,8 +12,9 @@
   "enableInstallTelemetry": true,
   "enableSkillCommands": false,
   "enabledModels": [
+    "deepseek-v4-pro",
     "gpt-6.2-astra",
-    "gpt-6.1-sol"
+    "gpt-6.2-sol"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.47.0"

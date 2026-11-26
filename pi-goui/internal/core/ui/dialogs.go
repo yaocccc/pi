@@ -41,7 +41,7 @@ func (m *Model) filtered(d *dialog) []option {
 	if d.kind == "session" {
 		query = strings.TrimSpace(query)
 	}
-	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "session-send-confirm" {
+	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "project-delete" || d.kind == "session-send-confirm" {
 		query = ""
 	}
 	var options []option
@@ -98,6 +98,9 @@ func (m *Model) refreshSessionOptions(t *tab, d *dialog, list []session.Summary)
 	d.options = nil
 	seen := map[string]bool{}
 	for _, other := range m.tabs {
+		if other.draftOnly() {
+			continue
+		}
 		seen[other.state.File] = true
 		if d.hideCurrent && other == t {
 			continue
@@ -161,6 +164,9 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		return cmd
 	}
 	match := func(a string) bool { return m.cfg.Keys.Match(a, chord) }
+	if d.kind == "project-picker" {
+		return m.projectPickerKey(t, d, chord)
+	}
 	if d.editor.Jumping() {
 		return d.editor.Update("", k)
 	}
@@ -216,6 +222,30 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	}
 	multiline := d.kind == "editor"
 	textOnly := multiline || d.kind == "input" || d.kind == "name" || d.kind == "session-rename"
+	if d.kind == "model" && match("tui.input.tab") {
+		if d.liveModels != nil {
+			m.showPickerModels(d, !d.availableScope)
+			return nil
+		}
+		if d.modelsLoading {
+			return nil
+		}
+		return m.beginCycle(t, &writeIntent{run: func() tea.Cmd {
+			cmd := call(t, "get_available_models", nil)
+			if cmd == nil {
+				return nil
+			}
+			d.modelsLoading = true
+			return func() tea.Msg {
+				v := cmd().(replyMsg)
+				v.modelPicker = d
+				return v
+			}
+		}})
+	}
+	if d.project != nil && (match("tui.input.tab") || k.Code == tea.KeyTab) {
+		return d.focusProjectField(!d.project.pathActive)
+	}
 	if d.kind == "cwd" && match("tui.input.tab") {
 		return m.completeCwd(d)
 	}
@@ -238,7 +268,7 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	if match("tui.select.confirm") || match("tui.input.submit") {
 		return m.confirmDialog(t, d)
 	}
-	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" {
+	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "project-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" {
 		return nil
 	}
 	for _, action := range m.cfg.Keys.Actions() {
@@ -262,6 +292,9 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 			cmd = tea.Batch(cmd, m.focus(t))
 		}
 	}()
+	if d.project != nil {
+		return m.finishProject(t, d)
+	}
 	if d.kind == "cwd" {
 		return m.finishCwd(t, d)
 	}
@@ -294,6 +327,11 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 	}
 	t.dialogs = t.dialogs[1:]
 	switch d.kind {
+	case "project-delete":
+		if value == "yes" {
+			return m.deleteProject(t, selected.Data.(int))
+		}
+		return nil
 	case "session-send-confirm":
 		return m.confirmSessionSend(t, d, value)
 	case "setting":
@@ -343,7 +381,7 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 	}
 }
 
-// Ctrl+D closes an idle tab directly; /close and in-flight work require consent.
+// Sidebar close can close an idle tab directly; /close and in-flight work require consent.
 func (m *Model) requestCloseSession(t *tab, confirm bool) tea.Cmd {
 	if confirm || t.cycle.phase == cycleStarting || t.resume.pending || t.cycle.intent != nil || (t.client != nil && t.cycle.phase == cycleActive && !m.opts.NoSession) || (t.readOnly() && (t.editor.Value() != "" || len(t.images) > 0)) || t.state.Busy || t.state.Compacting || t.sending || t.awaitingStart || t.resume.submit != nil {
 		d := m.newDialog("close", "Close this session?", "The saved history stays on disk. Its running task will be stopped.")

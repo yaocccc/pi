@@ -92,7 +92,7 @@ func TestResumeWarmRefreshPreservesSelection(t *testing.T) {
 	save("second")
 	m.Update(cmd())
 	opts = m.filtered(d)
-	if len(tab.dialogs) != 1 || tab.dialogs[0] != d || opts[d.selected].Value != p || len(opts) != 3 {
+	if len(tab.dialogs) != 1 || tab.dialogs[0] != d || opts[d.selected].Value != p || len(opts) != 2 {
 		t.Fatalf("refresh replaced selection/dialog: %+v", opts)
 	}
 	cmd = m.listSessions(tab, false)

@@ -102,6 +102,21 @@ func testSharedDesktopLifecycle(t *testing.T, webFirst bool) {
 	}
 	env = append(env, "HOME="+filepath.Join(root, "home"), "PI_CODING_AGENT_DIR="+filepath.Join(root, "agent"), "GOUI_TEST_DIR="+filepath.Join(root, "state"), "PI_WEBUI_TOKEN=shared-test-token", "PI_OFFLINE=1")
 
+	// Register both fixture directories so this ownership test starts in the editor.
+	projectFile := filepath.Join(root, "home", ".pi", "projects.json")
+	if err := os.MkdirAll(filepath.Dir(projectFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	projectData, err := json.Marshal([]map[string]string{
+		{"name": "Local", "cwd": filepath.Join(root, "project")},
+		{"name": "Other", "cwd": filepath.Join(root, "other")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectFile, projectData, 0600); err != nil {
+		t.Fatal(err)
+	}
 	// The in-process WebUI and desktop subprocess share the isolated home.
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	var app *web.Server
@@ -232,7 +247,11 @@ func testSharedDesktopLifecycle(t *testing.T, webFirst bool) {
 		return out
 	}
 
-	await("original TUI starts without acknowledgement", func() bool { return len(starts()) == 1 && strings.Contains(text(), "Message pi") })
+	await("original TUI starts without acknowledgement", func() bool { return strings.Contains(text(), "Message pi") })
+	if _, err := unix.Write(fd, []byte("INITIAL_DESKTOP_PROMPT\r")); err != nil {
+		t.Fatal(err)
+	}
+	await("initial submission starts RPC", func() bool { return len(starts()) == 1 })
 	first := starts()[0].PID
 	if !webFirst {
 		startWeb()
@@ -368,7 +387,12 @@ func testSharedDesktopLifecycle(t *testing.T, webFirst bool) {
 	}
 	readControl(browser, "project_changed")
 	await("explicit directory change detaches stopped TUI", func() bool { return strings.Contains(text(), "Desktop detached (project_changed)") })
+	beforeRetake := len(text())
 	if _, err := unix.Write(fd, []byte("\n")); err != nil {
+		t.Fatal(err)
+	}
+	await("retaken editor", func() bool { return strings.Contains(text()[beforeRetake:], "Message pi") })
+	if _, err := unix.Write(fd, []byte("OTHER_DESKTOP_PROMPT\r")); err != nil {
 		t.Fatal(err)
 	}
 	await("retake follows browser directory", func() bool { all := starts(); return len(all) == 2 && all[1].Cwd == filepath.Join(root, "other") })
