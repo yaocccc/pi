@@ -49,9 +49,9 @@ func TestSidebarCardClickWheelAndResize(t *testing.T) {
 		m.addTab("").materialized = true
 	}
 	m.activate(0)
-	m.sidebarHistory.offset = 0
+	m.sidebarOpenOffset = 0
 	for i := 1; i <= 2; i++ {
-		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart + i})
+		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().OpenStart + 2*i})
 		if m.active != i {
 			t.Fatalf("session row %d activated %d", i, m.active)
 		}
@@ -59,18 +59,18 @@ func TestSidebarCardClickWheelAndResize(t *testing.T) {
 	m.current().dirty = false
 	m.current().offset = 7
 	oldActive := m.active
-	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart})
-	if m.sidebarHistory.offset != 3 || m.active != oldActive || m.current().offset != 7 {
-		t.Fatalf("sidebar wheel leaked into transcript/focus: offset=%d active=%d chat=%d", m.sidebarHistory.offset, m.active, m.current().offset)
+	m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.mainWidth() + 3, Y: m.sidebarLayout().OpenStart})
+	if m.sidebarOpenOffset != 3 || m.active != oldActive || m.current().offset != 7 {
+		t.Fatalf("sidebar wheel leaked into transcript/focus: offset=%d active=%d chat=%d", m.sidebarOpenOffset, m.active, m.current().offset)
 	}
-	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().HistoryStart + 1})
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.mainWidth() + 3, Y: m.sidebarLayout().OpenStart + 3})
 	if m.active != 4 {
 		t.Fatal("scrolled card click did not map offset")
 	}
 	m.activate(len(m.tabs) - 1)
 	m.Update(tea.WindowSizeMsg{Width: 100, Height: 20})
-	visible := max(1, m.sidebarLayout().Capacity)
-	if m.active < m.sidebarHistory.offset || m.active >= m.sidebarHistory.offset+visible {
+	visible := max(1, m.sidebarLayout().OpenCount)
+	if m.active < m.sidebarOpenOffset || m.active >= m.sidebarOpenOffset+visible {
 		t.Fatal("resize hid selected session")
 	}
 	before := m.active

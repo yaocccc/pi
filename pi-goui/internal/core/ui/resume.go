@@ -49,7 +49,7 @@ func (m *Model) openRecentIn(file, cwd string) tea.Cmd {
 	}
 	t := m.current()
 	// A saved tab still loading its history is not known to be empty.
-	empty := !t.materialized && (t.newSession || t.state.ID != "") && !t.refreshing && t.cycle.phase != cycleStarting && t.cycle.phase != cycleClosing && t.cycle.intent == nil && !t.resume.pending &&
+	empty := !t.explicitNew && !t.materialized && t.draftSettings.empty() && (t.newSession || t.state.ID != "") && !t.refreshing && t.cycle.phase != cycleStarting && t.cycle.phase != cycleClosing && t.cycle.intent == nil && !t.resume.pending &&
 		len(t.state.Items) == 0 && t.state.MessageCount == 0 && len(t.history) == 0 &&
 		t.editor.Value() == "" && len(t.images) == 0 && t.imagePending == 0 && t.resume.submit == nil && m.clipboardTarget != t &&
 		len(t.state.Steering) == 0 && len(t.state.FollowUp) == 0 &&

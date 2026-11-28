@@ -98,7 +98,7 @@ func (m *Model) refreshSessionOptions(t *tab, d *dialog, list []session.Summary)
 	d.options = nil
 	seen := map[string]bool{}
 	for _, other := range m.tabs {
-		if other.draftOnly() {
+		if other.unlistedDraft() {
 			continue
 		}
 		seen[other.state.File] = true
@@ -164,6 +164,27 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		return cmd
 	}
 	match := func(a string) bool { return m.cfg.Keys.Match(a, chord) }
+	if d.welcomeEditor {
+		switch {
+		case chord == "ctrl+s":
+			return m.saveWelcome(t, d)
+		case k.Code == tea.KeyEnter && k.Mod == 0:
+			return d.editor.Update("tui.input.newLine", k)
+		}
+	}
+	if d.kind == "dashboard-settings" {
+		switch {
+		case match("tui.select.cancel"):
+			t.dialogs = t.dialogs[1:]
+			return m.showSettings(t, 3)
+		case chord == "[":
+			return m.editDashboardLayout(t, d, -1)
+		case chord == "]":
+			return m.editDashboardLayout(t, d, 1)
+		case chord == "space":
+			return m.editDashboardLayout(t, d, 0)
+		}
+	}
 	if d.kind == "project-picker" {
 		return m.projectPickerKey(t, d, chord)
 	}
@@ -223,6 +244,10 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	multiline := d.kind == "editor"
 	textOnly := multiline || d.kind == "input" || d.kind == "name" || d.kind == "session-rename"
 	if d.kind == "model" && match("tui.input.tab") {
+		if t.draftOnly() {
+			m.toggleDraftPickerModels(t, d)
+			return nil
+		}
 		if d.liveModels != nil {
 			m.showPickerModels(d, !d.availableScope)
 			return nil
@@ -265,10 +290,10 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 			return nil
 		}
 	}
-	if match("tui.select.confirm") || match("tui.input.submit") {
+	if !d.welcomeEditor && (match("tui.select.confirm") || match("tui.input.submit")) {
 		return m.confirmDialog(t, d)
 	}
-	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "project-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" {
+	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "project-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" || d.kind == "dashboard-settings" {
 		return nil
 	}
 	for _, action := range m.cfg.Keys.Actions() {
@@ -310,6 +335,9 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 	}
 	if cmd, handled := m.extensionOption(t, d, value); handled {
 		return cmd
+	}
+	if d.kind == "dashboard-settings" {
+		return m.editDashboardLayout(t, d, 0)
 	}
 	if d.kind == "session-rename" || d.kind == "session-delete" {
 		return m.beginSessionAction(t, d, value)
@@ -373,7 +401,7 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 		if value != "yes" {
 			return nil
 		}
-		return m.closeSession(t)
+		return m.finishTabClose(t, d.exitWhenLast)
 	case "confirm":
 		return respond(t, d, map[string]any{"confirmed": value == "yes"})
 	default:
@@ -383,13 +411,47 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 
 // Sidebar close can close an idle tab directly; /close and in-flight work require consent.
 func (m *Model) requestCloseSession(t *tab, confirm bool) tea.Cmd {
-	if confirm || t.cycle.phase == cycleStarting || t.resume.pending || t.cycle.intent != nil || (t.client != nil && t.cycle.phase == cycleActive && !m.opts.NoSession) || (t.readOnly() && (t.editor.Value() != "" || len(t.images) > 0)) || t.state.Busy || t.state.Compacting || t.sending || t.awaitingStart || t.resume.submit != nil {
-		d := m.newDialog("close", "Close this session?", "The saved history stays on disk. Its running task will be stopped.")
+	return m.requestTabClose(t, confirm, false)
+}
+
+func (m *Model) requestTabClose(t *tab, confirm, exitWhenLast bool) tea.Cmd {
+	last := len(m.sidebarOpenTabs()) <= 1
+	draft := t.editor.Value() != "" || len(t.images) > 0 || t.imagePending > 0
+	if exitWhenLast && last {
+		for _, other := range m.tabs {
+			draft = draft || other.editor.Value() != "" || len(other.images) > 0 || other.imagePending > 0
+		}
+	}
+	if confirm || draft || t.ownRunActive() || t.cycle.phase == cycleStarting || t.cycle.intent != nil || t.resume.pending || t.resume.submit != nil || t.sessionGuard.submitting || t.cycle.inflight > 0 || len(t.state.Steering)+len(t.state.FollowUp) > 0 || len(t.dialogs) > 0 {
+		message := "Saved history stays on disk. Running work will be stopped."
+		if draft {
+			message += " Unsent drafts will be discarded."
+		}
+		d := m.newDialog("close", "Close this session?", message)
+		d.exitWhenLast = exitWhenLast
 		d.options = []option{{Label: "Cancel", Value: "no"}, {Label: "Close session", Value: "yes"}}
-		t.dialogs = append(t.dialogs, d)
+		t.dialogs = append([]*dialog{d}, t.dialogs...)
+		for i, other := range m.tabs {
+			if other == t && t != m.current() {
+				return m.activate(i)
+			}
+		}
 		return m.focus(t)
 	}
-	return m.closeSession(t)
+	return m.finishTabClose(t, exitWhenLast)
+}
+
+func (m *Model) finishTabClose(t *tab, exitWhenLast bool) tea.Cmd {
+	if exitWhenLast && len(m.sidebarOpenTabs()) <= 1 && t.mutation == nil {
+		return tea.Quit // The pool shuts down the final client on frontend exit.
+	}
+	cmd := m.closeSession(t)
+	if exitWhenLast && m.current() != nil && m.current().unlistedDraft() {
+		if tabs := m.sidebarOpenTabs(); len(tabs) > 0 {
+			return tea.Batch(cmd, m.activate(tabs[len(tabs)-1]))
+		}
+	}
+	return cmd
 }
 
 // Remove only this tab. Pending openedMsg handlers close any client whose tab

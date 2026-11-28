@@ -75,9 +75,9 @@ func (m *Model) projectPickerRows(d *dialog, p popupLayout) []string {
 	var body []string
 	for i := p.start; i < p.start+p.count; i++ {
 		project := m.projects[i]
-		body = append(body, render.ProjectCard(project.Name, render.DisplayPath(project.Cwd), p.inner, i == m.selectedProject, i == d.selected, i == hovered, i == hovered && deleteHovered)...)
+		body = append(body, render.ProjectCard(project.Name, render.DisplayPath(project.Cwd), p.inner, i == m.selectedProject, i == d.selected, i == hovered, i == hovered && deleteHovered, theme)...)
 	}
-	action := render.SidebarHoverText("  + Add Project…")
+	action := render.SidebarHoverText("  + Add Project…", theme)
 	if d.selected == len(m.projects) {
 		action = "\x1b[1m" + action + "\x1b[22m"
 	}

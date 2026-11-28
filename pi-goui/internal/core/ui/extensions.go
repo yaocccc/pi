@@ -76,7 +76,7 @@ func (m *Model) extensionClickCommand(x, y int) (tea.Cmd, bool) {
 	}
 	if t.client == nil || t.dead || t.resume.pending {
 		if t.draftOnly() {
-			t.notify("Send a message or change the model or thinking level first.")
+			t.notify("Send a message to start this session first.")
 			return nil, true
 		}
 		return m.beginCycle(t, &writeIntent{run: func() tea.Cmd { return control.Request(t.id, t.client, t.dead, choice, time.Now()) }}), true

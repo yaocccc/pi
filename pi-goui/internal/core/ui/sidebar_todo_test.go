@@ -140,7 +140,7 @@ func TestSidebarTodoScrollAndSessionIsolation(t *testing.T) {
 	if m.sidebarLayout().TodoOffset != 5 {
 		t.Fatal("new plan did not follow latest")
 	}
-	m.height = 18
+	m.height = 16
 	if m.sidebarLayout().TodoCount != 0 {
 		t.Fatal("short terminal should retain existing controls")
 	}

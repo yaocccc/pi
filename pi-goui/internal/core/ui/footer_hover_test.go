@@ -109,7 +109,7 @@ func TestIdleFooterBrowsingIsLocal(t *testing.T) {
 			view := ansi.Strip(m.View().Content)
 			hint := "Click label to open"
 			if kind == "model" {
-				hint = "Tab: live"
+				hint = "Local · Tab: all"
 			}
 			if !strings.Contains(view, hint) || strings.Contains(view, "Loading…") || len(owner.footerHover.options) != 0 {
 				t.Fatal("new, disconnected tab should offer to open a menu, not invent or load options")
@@ -192,10 +192,11 @@ func TestEscapeDismissesFooterHoverUntilReentry(t *testing.T) {
 	}
 }
 
-func TestBlankHoverTabLoadsAndKeepsAvailableList(t *testing.T) {
+func TestMaterializedBlankHoverTabLoadsAndKeepsAvailableList(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	owner := m.current()
+	owner.materialized = true
 	r := m.inputFooter(owner).model
 	m.Update(tea.MouseMotionMsg{X: r.x, Y: r.y})
 	owner.footerHover = footerHoverState{} // Idle release; pointer hasn't moved.

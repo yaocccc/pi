@@ -3,8 +3,10 @@ package ui
 import (
 	"bytes"
 	"context"
+	"math"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,10 +19,16 @@ import (
 const gitQueryTimeout = 2 * time.Second
 const gitOutputLimit = 256 << 10
 
-type gitStatusMsg struct {
+type worktreePreviewMsg struct {
 	cwd  string
 	info *render.GitStatus
-	err  error
+}
+
+type gitStatusMsg struct {
+	withLines bool
+	cwd       string
+	info      *render.GitStatus
+	err       error
 }
 
 // A query owns the lock until its bounded child has been reaped. Close waits for
@@ -36,16 +44,30 @@ func (r *gitReader) close() {
 	r.mu.Unlock()
 }
 func (r *gitReader) command(cwd string) tea.Cmd {
+	return r.statusCommand(cwd, false, "")
+}
+
+// worktreeCommand refreshes the live Dashboard snapshot, then caches it on a
+// best-effort basis. Cache I/O never changes the returned Git status.
+func (r *gitReader) worktreeCommand(cwd, cachePath string) tea.Cmd {
+	return r.statusCommand(cwd, true, cachePath)
+}
+
+func (r *gitReader) statusCommand(cwd string, collectLines bool, cachePath string) tea.Cmd {
 	return func() tea.Msg {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		result := gitStatusMsg{cwd: cwd}
+		result := gitStatusMsg{cwd: cwd, withLines: collectLines}
 		if r.closed.Load() {
 			return result
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), gitQueryTimeout)
 		defer cancel()
-		data, truncated, err := gitQuery(ctx, cwd, "status", "--porcelain=v1", "--branch", "-z", "--untracked-files=normal")
+		untracked := "--untracked-files=normal"
+		if collectLines {
+			untracked = "--untracked-files=all" // Count files, not collapsed untracked directories.
+		}
+		data, truncated, err := gitQuery(ctx, cwd, "status", "--porcelain=v1", "--branch", "-z", untracked)
 		if err != nil {
 			result.err = err
 			return result
@@ -60,8 +82,72 @@ func (r *gitReader) command(cwd string) tea.Cmd {
 				}
 			}
 		}
+		if collectLines && result.info != nil {
+			readGitLines(ctx, cwd, result.info)
+			if cachePath != "" && ctx.Err() == nil && !r.closed.Load() {
+				_ = saveWorktreeStatus(cachePath, result.info, time.Now())
+			}
+		}
 		return result
 	}
+}
+
+// Sum HEAD→index and index→worktree text counts (not the net diff from HEAD).
+// This works on unborn branches and excludes untracked files and submodules.
+func readGitLines(ctx context.Context, cwd string, info *render.GitStatus) {
+	if info.Conflicts > 0 {
+		return // An unmerged index has no single staged baseline.
+	}
+	var added, deleted int
+	for i, count := range [2]int{info.Staged, info.Modified} {
+		if count == 0 && !info.Truncated {
+			continue
+		}
+		args := []string{"diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-color", "--no-relative", "--ignore-submodules=all", "--find-renames", "-l256"}
+		if i == 0 {
+			args = append(args, "--cached")
+		}
+		data, cut, err := gitQuery(ctx, cwd, append(args, "--")...)
+		if err != nil || cut || !addGitNumstat(data, &added, &deleted) {
+			return // Keep the status snapshot; do not expose partial line totals.
+		}
+	}
+	info.AddedLines, info.DeletedLines, info.LinesKnown = added, deleted, true
+}
+
+func addGitNumstat(data []byte, added, deleted *int) bool {
+	for len(data) > 0 {
+		record, rest, ok := bytes.Cut(data, []byte{0})
+		if !ok {
+			return false
+		}
+		a, fields, hasAdded := bytes.Cut(record, []byte{'\t'})
+		d, path, hasDeleted := bytes.Cut(fields, []byte{'\t'})
+		if !hasAdded || !hasDeleted {
+			return false
+		}
+		if len(path) == 0 {
+			// A rename/copy has an empty path field followed by two NUL paths.
+			for range 2 {
+				path, rest, ok = bytes.Cut(rest, []byte{0})
+				if !ok || len(path) == 0 {
+					return false
+				}
+			}
+		}
+		data = rest
+		if string(a) == "-" && string(d) == "-" { // binary file
+			continue
+		}
+		an, ae := strconv.Atoi(string(a))
+		dn, de := strconv.Atoi(string(d))
+		if ae != nil || de != nil || an < 0 || dn < 0 || an > math.MaxInt-*added || dn > math.MaxInt-*deleted {
+			return false
+		}
+		*added += an
+		*deleted += dn
+	}
+	return true
 }
 
 // Keep draining after the cap: a large status result cannot deadlock Git or
@@ -94,6 +180,10 @@ func gitQuery(ctx context.Context, cwd string, args ...string) ([]byte, bool, er
 		}
 	}
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	if len(args) > 0 && args[0] == "diff" {
+		// Do not fetch missing blobs when counting lines in partial clones.
+		cmd.Env = append(cmd.Env, "GIT_NO_LAZY_FETCH=1")
+	}
 	stdout := &cappedGitOutput{limit: gitOutputLimit}
 	stderr := &cappedGitOutput{limit: 4096}
 	cmd.Stdout = stdout
@@ -161,6 +251,9 @@ func parseGitStatus(data []byte, truncated bool) *render.GitStatus {
 				info.Modified++
 			}
 		}
+		// Count each status entry once even if its index and worktree both changed.
+		// Normal untracked mode reports an untracked directory as one entry.
+		info.ChangedFiles++
 		// In porcelain v1 -z, rename/copy destination precedes its source path.
 		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
 			i++

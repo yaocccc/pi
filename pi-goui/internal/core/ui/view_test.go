@@ -8,7 +8,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-func TestDraftMaterializesOnlyOnExplicitChange(t *testing.T) {
+func TestDraftMaterializesOnlyOnFirstMessage(t *testing.T) {
 	for _, op := range []string{"set_model", "set_thinking_level", "prompt"} {
 		t.Run(op, func(t *testing.T) {
 			m := testModel(t, "")
@@ -27,6 +27,13 @@ func TestDraftMaterializesOnlyOnExplicitChange(t *testing.T) {
 				m.requestCall(tab, op, map[string]any{"provider": "provider", "modelId": "new"})
 			case "set_thinking_level":
 				m.requestCall(tab, op, map[string]any{"level": "high"})
+			}
+			if op != "prompt" {
+				if !tab.draftOnly() || len(m.sidebarEntries()) != 0 || tab.draftSettings.empty() {
+					t.Fatalf("%s did not stage a cold draft", op)
+				}
+				tab.setValue("Hello")
+				m.submit(tab, false)
 			}
 			if len(m.sidebarEntries()) != 1 || m.current() != tab || !tab.materialized || tab.cycle.phase != cycleStarting {
 				t.Fatalf("%s did not materialize the original draft", op)

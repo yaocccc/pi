@@ -16,7 +16,7 @@ func TestExpandAllShortcutRemoved(t *testing.T) {
 		if tab.expanded || tab.editor.Value() != "keep draft" {
 			t.Fatal("removed expand-all shortcut changed the conversation")
 		}
-		if strings.Contains(m.welcomeText(), "Expand tools") {
+		if strings.Contains(m.current().doc.FullText(), "Expand tools") {
 			t.Fatal("welcome still advertises expand-all")
 		}
 	}

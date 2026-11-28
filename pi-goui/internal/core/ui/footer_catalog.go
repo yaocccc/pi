@@ -6,7 +6,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 
 	"pi-goui/internal/core/session"
 )
@@ -74,12 +76,24 @@ func readFooterCatalog(agentDir string, custom map[string]previewProvider) *foot
 		models = append(models, m.ModelInfo)
 		c.levels[key] = m.ThinkingLevelMap
 	}
-	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
+	sort.Slice(models, func(i, j int) bool {
+		if models[i].ID == models[j].ID {
+			return models[i].Provider < models[j].Provider
+		}
+		return models[i].ID < models[j].ID
+	})
 	c.models = models
 	return c
 }
 
-// The picker is read-only until the user chooses a different setting.
+func (c *footerCatalog) localModels() []session.ModelInfo {
+	if c == nil {
+		return nil
+	}
+	return c.models
+}
+
+// The local picker is a preview, not a backend availability check.
 func (m *Model) openLocalSettingPicker(t *tab, op string) {
 	kind, title := "model", "Choose model"
 	if op == "get_available_thinking_levels" {
@@ -90,16 +104,42 @@ func (m *Model) openLocalSettingPicker(t *tab, op string) {
 	d := m.newDialog(kind, title, "Type to filter")
 	for _, o := range options {
 		if _, heading := o.Data.(footerProviderHeading); !heading {
+			if kind == "thinking" && o.Value == t.state.Thinking {
+				d.selected = len(d.options)
+			}
 			d.options = append(d.options, o)
 		}
 	}
 	t.dialogs = append(t.dialogs, d)
 	if len(d.options) == 0 {
-		d.message = "No local options. Cycle the setting or send a message to connect."
+		d.message = "No local options · send a message to connect"
 	}
 	if kind == "model" {
 		d.message = "Local preview · Type to filter · Tab: load available models"
+		if t.draftOnly() {
+			d.message = "Local preview · Tab: all local models"
+		}
 	}
+}
+
+func (m *Model) toggleDraftPickerModels(t *tab, d *dialog) {
+	d.availableScope, d.selected = !d.availableScope, 0
+	d.options = nil
+	if d.availableScope {
+		for _, model := range t.footerCatalog.localModels() {
+			d.options = append(d.options, option{Label: model.ID, Detail: model.Provider, Value: model.Provider + "/" + model.ID, Data: model})
+		}
+		d.message = "All local models · Tab: default list"
+		return
+	}
+	patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+	options, _ := t.footerCatalog.options("model", &t.state, patterns)
+	for _, o := range options {
+		if _, heading := o.Data.(footerProviderHeading); !heading {
+			d.options = append(d.options, o)
+		}
+	}
+	d.message = "Local preview · Tab: all local models"
 }
 
 func (m *Model) showPickerModels(d *dialog, available bool) {
@@ -139,10 +179,24 @@ func (c *footerCatalog) options(kind string, state *session.State, patterns []an
 			}
 		}
 	}
-	sort.Strings(levels)
 	if state.Thinking != "" {
-		levels = append([]string{state.Thinking}, levels...)
+		levels = append(levels, state.Thinking)
 	}
+	// Share this order between the offline picker and Shift+Tab. Unknown
+	// model-specific levels follow the standard levels in a stable order.
+	standard := []string{"off", "minimal", "low", "medium", "high", "xhigh"}
+	rank := func(level string) int {
+		if i := slices.Index(standard, level); i >= 0 {
+			return i
+		}
+		return len(standard)
+	}
+	slices.SortFunc(levels, func(a, b string) int {
+		if diff := rank(a) - rank(b); diff != 0 {
+			return diff
+		}
+		return strings.Compare(a, b)
+	})
 	var options []option
 	for _, level := range levels {
 		options = append(options, option{Label: level, Value: level})

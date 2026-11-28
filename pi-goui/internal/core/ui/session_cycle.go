@@ -511,22 +511,29 @@ func (m *Model) requestCall(t *tab, op string, data map[string]any) tea.Cmd {
 		m.openLocalSettingPicker(t, op)
 		return nil
 	}
+	if t.draftSettingsPending() {
+		switch op {
+		case "set_model", "set_thinking_level", "cycle_model", "cycle_thinking_level":
+			return nil
+		}
+	}
 	if t.draftOnly() {
 		switch op {
 		case "set_model":
-			if data["provider"] == t.state.Model.Provider && data["modelId"] == t.state.Model.ID {
-				return nil
-			}
+			provider, _ := data["provider"].(string)
+			id, _ := data["modelId"].(string)
+			m.stageDraftModel(t, session.ModelInfo{Provider: provider, ID: id})
 		case "set_thinking_level":
-			if data["level"] == t.state.Thinking {
-				return nil
-			}
-		case "cycle_model", "cycle_thinking_level":
+			level, _ := data["level"].(string)
+			m.stageDraftThinking(t, level)
+		case "cycle_model":
+			m.cycleDraftModel(t, 1)
+		case "cycle_thinking_level":
+			m.cycleDraftThinking(t)
 		default:
-			t.notify("Send a message or change the model or thinking level first.")
-			return nil
+			t.notify("Send a message to start this session first.")
 		}
-		t.materialized = true
+		return nil
 	}
 	if t.client != nil && !t.dead && !t.resume.pending {
 		return call(t, op, data)

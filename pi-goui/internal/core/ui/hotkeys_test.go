@@ -16,7 +16,7 @@ func TestHotkeysScopesAndEffectiveBindings(t *testing.T) {
 		"Session selector (/resume)", "Menus / completions", "Text editing (input and editable dialogs)",
 		"alt+n  app.session.new", "ctrl+n  app.session.toggleNamedFilter",
 		"ctrl+d, ctrl+backspace  app.session.delete", "with confirmation",
-		"override editor bindings", "exit the frontend when no session is working", "accepts a visible completion first",
+		"override editor bindings", "close the active session; exit after the last", "accepts a visible completion first",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in help:\n%s", want, text)

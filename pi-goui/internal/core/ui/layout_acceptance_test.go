@@ -23,28 +23,28 @@ func TestQuotaViewGatedByCurrentIdentityAndRejectsLateReply(t *testing.T) {
 	}
 	msg := cmd().(quotaMsg)
 	m.Update(msg)
-	if q := m.sidebarContext().Quota; q == nil || q.RemainingPercent != nil {
+	if q := m.displayQuota(); q == nil || q.RemainingPercent != nil {
 		t.Fatal("missing default quota placeholder")
 	}
 	key, _ := m.quotaIdentity()
 	remaining, credits := 80.2, 82334.75
 	snapshot := codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining, Credits: &credits, ResetAt: time.Now().Add(49 * time.Hour)}
 	m.Update(quotaMsg{key: key, generation: m.quotaGeneration, snapshot: snapshot})
-	if m.sidebarContext().Quota == nil {
+	if m.displayQuota() == nil {
 		t.Fatal("matching logged-in quota missing")
 	}
 	tab.state.Model.Provider = ""
 	m.pollQuota(time.Now())
-	if q := m.sidebarContext().Quota; q == nil || q.RemainingPercent != snapshot.RemainingPercent {
+	if q := m.displayQuota(); q == nil || q.RemainingPercent != snapshot.RemainingPercent {
 		t.Fatal("session initialization cleared cached quota")
 	}
 	tab.state.Model.Provider = "other"
-	if q := m.sidebarContext().Quota; q == nil || q.RemainingPercent != nil {
+	if q := m.displayQuota(); q == nil || q.RemainingPercent != nil {
 		t.Fatal("other provider inherited Codex quota")
 	}
 	m.pollQuota(time.Now())
 	m.Update(quotaMsg{key: key, generation: m.quotaGeneration - 1, snapshot: snapshot})
-	if q := m.sidebarContext().Quota; q == nil || q.RemainingPercent != nil {
+	if q := m.displayQuota(); q == nil || q.RemainingPercent != nil {
 		t.Fatal("late response resurrected previous account display")
 	}
 }

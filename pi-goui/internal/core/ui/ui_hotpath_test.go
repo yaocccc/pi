@@ -104,17 +104,17 @@ func TestSidebarContextWorkDoesNotGrowWithHiddenTabs(t *testing.T) {
 	for len(m.tabs) < 10 {
 		m.addTab("").materialized = true
 	}
-	m.active, m.sidebarHistory.offset = 0, 0
+	m.active, m.sidebarOpenOffset = 0, 0
 	m.sidebarHistory.pointerKnown = true
 	m.sidebarHistory.pointerX = m.mainWidth() + 3
-	m.sidebarHistory.pointerY = m.sidebarLayout().HistoryStart
+	m.sidebarHistory.pointerY = m.sidebarLayout().OpenStart
 	counter.calls = 0
 	m.View()
 	first := counter.calls
 	for len(m.tabs) < 50 {
 		m.addTab("").materialized = true
 	}
-	m.active, m.sidebarHistory.offset = 0, 0
+	m.active, m.sidebarOpenOffset = 0, 0
 	counter.calls = 0
 	m.View()
 	if counter.calls != first {
@@ -124,12 +124,12 @@ func TestSidebarContextWorkDoesNotGrowWithHiddenTabs(t *testing.T) {
 	if got := m.sidebarSessionHoverIndex(layout); got != 0 {
 		t.Fatalf("visible row hover changed: %d", got)
 	}
-	m.sidebarHistory.pointerY = layout.HistoryStart + layout.Capacity*render.SidebarSessionRows
+	m.sidebarHistory.pointerY = layout.OpenStart + layout.OpenCount*render.SidebarSessionRows
 	if got := m.sidebarSessionHoverIndex(layout); got != -1 {
 		t.Fatalf("hover outside the visible session cards: %d", got)
 	}
 
-	m.gitCwd, m.gitChecked = m.tabDirectory(tab), time.Now()
+	m.gitCwd, m.gitChecked, m.gitWithLines = m.tabDirectory(tab), time.Now(), true
 	m.gitInfo = &render.GitStatus{Branch: "hotpath-branch"}
 	counter.calls = 0
 	if !strings.Contains(m.inputFooter(tab).text, "hotpath-branch") {

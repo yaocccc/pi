@@ -52,7 +52,7 @@ func popupFilter(d *dialog) bool {
 	if input, handled := d.extension.InputMode(); handled {
 		return input
 	}
-	return d.kind != "confirm" && d.kind != "close" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "project-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
+	return d.kind != "dashboard-settings" && d.kind != "confirm" && d.kind != "close" && d.kind != "resume" && d.kind != "help" && d.kind != "session-delete" && d.kind != "project-delete" && d.kind != "session-send-confirm" && d.kind != "branch-loading"
 }
 func popupHelpLines(d *dialog, width int) []string {
 	return strings.Split(ansi.Wrap(render.Clean(d.editor.Value()), max(1, width), ""), "\n")
@@ -111,7 +111,9 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 	// Border + title + footer; help omits filter and uses the content budget.
 	fixed := 4 + len(p.message) + p.inputRows
 	if p.textOnly {
-		if d.kind == "editor" {
+		if d.welcomeEditor {
+			p.inputRows = min(6, max(1, maxHeight-fixed))
+		} else if d.kind == "editor" {
 			p.inputRows = min(10, max(1, maxHeight-4-len(p.message)))
 		} else if d.extension.MultilineInput() {
 			preview := input.New()
@@ -127,7 +129,11 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 		if p.help {
 			wanted = len(popupHelpLines(d, p.inner))
 		}
-		p.count = min(8, min(budget, max(1, wanted)))
+		limit := 8
+		if d.kind == "dashboard-settings" {
+			limit = wanted // Include Restore defaults without scrolling on tall terminals.
+		}
+		p.count = min(limit, budget, max(1, wanted))
 		p.height = fixed + 1 + p.count
 		total := len(m.filtered(d))
 		if p.help {
@@ -298,6 +304,21 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 		body = append(body, m.paint(hint, m.cfg.Theme.Muted))
 	}
 	help := m.hint("tui.select.confirm") + " confirm · " + m.hint("tui.select.cancel") + " cancel"
+	if d.kind == "dashboard-settings" {
+		help = m.hint("tui.select.confirm") + "/Space toggle · [ ] move · " + m.hint("tui.select.cancel") + " back"
+		if ansi.StringWidth(help) > p.inner {
+			help = "Space toggle · [ ] move"
+		}
+		if d.selected >= 0 && d.selected < len(options) && options[d.selected].Value == "welcome" {
+			help = m.hint("tui.select.confirm") + " edit · " + m.hint("tui.select.cancel") + " back"
+		}
+	}
+	if d.welcomeEditor {
+		help = "Enter newline · Ctrl+S save · " + m.hint("tui.select.cancel") + " cancel"
+		if ansi.StringWidth(help) > p.inner {
+			help = "^S save · Esc cancel"
+		}
+	}
 	if d.kind == "cwd" {
 		help = "↑↓ choose · " + m.hint("tui.input.tab") + " complete · " + help
 	}

@@ -6,6 +6,7 @@ import (
 	"pi-goui/internal/core/render"
 	"pi-goui/internal/core/session"
 	"pi-goui/internal/extensions/internal/protocol"
+	"pi-goui/internal/extensions/worker"
 	"time"
 )
 
@@ -21,6 +22,7 @@ func (a Adapter) Capabilities() extension.Capabilities {
 		NewSession:       func() extension.Session { return &Session{Codex: CodexState{instance: a.mode}} },
 		SessionMessageID: SessionMessageID,
 		NewUsage:         func() extension.Usage { return &Usage{} },
+		ToolActivity:     worker.HistoryUsage,
 		CheckRelease:     checkRelease,
 		OpenDialog: func(h extension.DialogHost, v extension.DialogView, title, payload string) (extension.DialogHandler, string) {
 			if protocol.Dialog(title) == "" {

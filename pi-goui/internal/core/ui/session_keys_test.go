@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"fmt"
 	"testing"
 
 	"pi-goui/internal/core/session"
@@ -9,51 +8,29 @@ import (
 	tea "charm.land/bubbletea/v2"
 )
 
-func TestNavigateMergedSessionList(t *testing.T) {
+func TestNavigateActiveSessionsOnly(t *testing.T) {
 	m := testModel(t, `{"app.session.previous":["alt+k"],"app.session.next":["alt+j"]}`)
-	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 26})
 	draft := m.current()
 	draft.setValue("unsent")
-	cwd := t.TempDir() // Activating a saved row must not briefly switch to launch cwd.
-	draft.state.Cwd = cwd
-	m.restoreSidebarHistory()
-	var paths []string
+	m.sidebarHistory.cwd = m.recentDirectory()
+	m.sidebarHistory.sessions = []session.Summary{{Name: "unopened", Path: actionFile(t, "saved")}}
+	press(m, 'j', tea.ModAlt, "")
+	if m.current() != draft || len(m.tabs) != 1 {
+		t.Fatal("opened history without active tabs")
+	}
 	for i := 0; i < 12; i++ {
-		id := fmt.Sprintf("session-%d", i)
-		file := actionFile(t, id)
-		paths = append(paths, file)
-		m.sidebarHistory.sessions = append(m.sidebarHistory.sessions, session.Summary{ID: id, Path: file, Modified: int64(100 - i)})
+		m.addTab("").materialized = true
 	}
-	existing := m.addTabIn(paths[4], cwd)
-	existing.setValue("saved draft")
 	m.activate(0)
-	step := func(key rune, want int) {
-		t.Helper()
-		press(m, key, tea.ModAlt, "")
-		tab := m.current()
-		if tab.state.File != paths[want] || tab.client != nil || tab.cycle.phase == cycleStarting {
-			t.Fatalf("expected read-only navigation to row %d, got %q", want, tab.state.File)
-		}
-		layout := m.sidebarLayout()
-		if want < layout.HistoryOffset || want >= layout.HistoryOffset+layout.HistoryCount {
-			t.Fatalf("row %d outside visible range: %+v", want, layout)
-		}
+	press(m, 'k', tea.ModAlt, "")
+	if m.active != 12 || m.sidebarLayout().OpenOffset == 0 {
+		t.Fatal("previous from draft must reveal last active tab")
 	}
-	step('k', 11) // Up from an unlisted draft starts at the end.
-	step('j', 0)
-	for i := 1; i <= 11; i++ {
-		step('j', i) // Advance before any asynchronously loaded history returns.
+	press(m, 'j', tea.ModAlt, "")
+	if m.active != 1 || len(m.tabs) != 13 || draft.editor.Value() != "unsent" {
+		t.Fatal("wrap opened history or lost draft")
 	}
-	step('j', 0)
-	m.activate(0)
-	step('j', 0) // Down from an unlisted draft starts at the top.
-	if len(m.tabs) != 13 || draft.editor.Value() != "unsent" || existing.editor.Value() != "saved draft" {
-		t.Fatal("navigation duplicated a tab or lost a draft")
-	}
-	// A newer scan reorders the selected file. The next key must use its
-	// current position, not the old ordinal or the open-tab order.
-	m.sidebarHistory.sessions[5].Modified = 200
-	step('k', 5)
 }
 
 func TestSessionNavigationKeys(t *testing.T) {

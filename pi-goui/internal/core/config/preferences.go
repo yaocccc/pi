@@ -29,8 +29,11 @@ func SaveResumeLastSession(agentDir string, enabled bool) error {
 }
 
 // SaveFrontendPreferences commits only the supplied fields in one transaction.
-func SaveFrontendPreferences(agentDir string, sidebar *string, resume *bool, themeName string) error {
-	fields := make(map[string]any, 3)
+func SaveFrontendPreferences(agentDir string, sidebar *string, resume *bool, themeName string, welcome *string) error {
+	fields := make(map[string]any, 4)
+	if welcome != nil {
+		fields["dashboardWelcome"] = *welcome
+	}
 	if themeName != "" {
 		if _, err := LoadTheme(agentDir, themeName); err != nil {
 			return err

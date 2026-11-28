@@ -32,7 +32,8 @@ type tab struct {
 	extensions                                                                     extensionSession
 	footerHover                                                                    footerHoverState
 	footerCatalog                                                                  *footerCatalog
-	newSession, materialized                                                       bool
+	newSession, materialized, explicitNew                                          bool
+	draftSettings                                                                  draftSettings
 	mutation                                                                       *sessionAction
 	awaitingStart, interruptRequested                                              bool
 	id                                                                             int
@@ -91,7 +92,8 @@ type dialog struct {
 	cwd                              *cwdCompletion
 	extension                        dialogExtension
 	sessionSend                      *sessionGuardMsg
-	hideCurrent                      bool
+	hideCurrent, exitWhenLast        bool
+	welcomeEditor                    bool // local multiline editor, not an RPC editor request
 	action                           *sessionAction
 	kind, title, message, requestID  string
 	options                          []option
@@ -110,8 +112,10 @@ type Model struct {
 	selectedProject               int
 	promptProjectOnInit           bool
 	sidebarHistory                sidebarHistoryState
+	sidebarOpenOffset             int
 	resumePreload                 resumePreloadState
 	branchEpoch                   uint64
+	activity                      activityFeed
 	updates                       updateState
 	sessionActions                map[string]*sessionAction
 	files                         fileCompletionState
@@ -124,13 +128,17 @@ type Model struct {
 	git                           gitReader
 	quota                         *codex.Client
 	quotaSnapshot                 codex.Snapshot
+	quotaStartup                  codex.Identity
+	quotaStartupTab               int
 	quotaKey                      string
 	quotaGeneration               uint64
 	quotaPending                  bool
 	quotaChecked                  time.Time
 	gitInfo                       *render.GitStatus
 	gitCwd                        string
-	gitPending                    bool
+	gitPending, gitWithLines      bool
+	worktreeCwd                   string
+	worktreeCache                 *render.GitStatus
 	gitChecked                    time.Time
 	completionIndex               int
 	completionHidden              bool
@@ -210,7 +218,14 @@ func New(opts Options, cfg config.Config) *Model {
 	m.imagePreviews = &imagepreview.Store{}
 	m.quota = codex.New(cfg.AgentDir)
 	m.updates.reader = newUpdateReader()
+	m.activity.ctx, m.activity.cancel = context.WithCancel(context.Background())
+	if !opts.NoSession {
+		m.activity.root = cfg.AgentDir
+		m.activity.window = loadActivityWindow(activityDiskPath(cfg.AgentDir), time.Now())
+		m.activity.cached = m.activity.window != nil
+	}
 	m.addTab(opts.SessionFile)
+	m.loadStartupQuota()
 	var err error
 	m.projects, err = config.LoadProjects()
 	m.selectedProject = config.PreferredProject(m.projects, opts.Cwd)
@@ -218,9 +233,17 @@ func New(opts Options, cfg config.Config) *Model {
 	if err != nil {
 		m.current().status = "Loading projects: " + err.Error()
 	}
+	if m.showStartupInfo(m.current()) {
+		m.worktreeCwd = m.tabDirectory(m.current())
+		m.worktreeCache = loadWorktreeStatus(worktreeDiskPath(cfg.AgentDir, m.worktreeCwd), time.Now())
+	}
+	if (m.activity.cached || m.worktreeCache != nil || m.quotaSnapshot.RemainingPercent != nil) && m.showStartupInfo(m.current()) {
+		m.document(m.current())
+	}
 	return m
 }
 func (m *Model) Close() error {
+	m.activity.close()
 	m.updates.reader.close()
 	if m.imagePreviews != nil {
 		m.imagePreviews.Close()
@@ -249,6 +272,9 @@ func (m *Model) byID(id int) *tab {
 func (t *tab) draftOnly() bool {
 	return t.newSession && !t.materialized && t.state.File == "" && t.state.ID == "" && t.client == nil && t.cycle.phase == cycleIdle
 }
+
+// An explicit New session is listed immediately, but remains a local draft until its first write.
+func (t *tab) unlistedDraft() bool { return !t.explicitNew && t.draftOnly() }
 
 func (m *Model) addTab(file string) *tab {
 	return m.addTabIn(file, m.opts.Cwd)
@@ -323,11 +349,16 @@ func (m *Model) open(file string) tea.Cmd {
 	if file == "" {
 		for i, draft := range m.tabs {
 			if draft.draftOnly() {
+				draft.explicitNew = true
 				return m.activate(i)
 			}
 		}
 	}
 	t := m.addTab(file)
+	if file == "" {
+		t.explicitNew = true
+		m.revealSidebar()
+	}
 	return tea.Batch(m.start(t), m.focus(t))
 }
 
@@ -397,7 +428,7 @@ func (m *Model) Init() tea.Cmd {
 		m.promptProjectOnInit = false
 		m.openProject(t) // Init focuses the new dialog below.
 	}
-	return tea.Batch(m.start(t), m.focus(t), tick(), m.requestGit(time.Now()), m.requestSidebarHistory(time.Now()), m.releaseNotesCommand(), m.updates.reader.command(m.updateConfig()))
+	return tea.Batch(m.start(t), m.focus(t), tick(), m.requestGit(time.Now()), m.requestSidebarHistory(time.Now()), m.requestActivity(time.Now()), m.pollQuota(time.Now()), m.updates.reader.command(m.updateConfig()))
 }
 func call(t *tab, op string, data map[string]any) tea.Cmd {
 	if t == nil || t.client == nil || t.dead || t.readOnly() || t.cycle.phase == cycleClosing {
@@ -441,8 +472,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.receiveDocument(v)
 	case footerReplyMsg:
 		cmds = append(cmds, m.footerReply(v))
-	case releaseNotesMsg:
-		m.receiveReleaseNotes(v)
+	case activityMsg:
+		m.receiveActivity(v)
 	case updateCheckMsg:
 		m.receiveUpdateCheck(v)
 	case sessionActionMsg:
@@ -466,15 +497,24 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		key, _ := m.quotaIdentity()
 		if v.generation == m.quotaGeneration && v.key == key && v.key == m.quotaKey {
 			m.quotaSnapshot = v.snapshot
-			m.revealSidebar()
+			m.refreshDashboard()
+		}
+	case worktreePreviewMsg:
+		if v.cwd == m.worktreeCwd && v.info != nil && !(v.cwd == m.gitCwd && m.gitWithLines) {
+			m.worktreeCache = v.info
+			m.refreshDashboard()
 		}
 	case gitStatusMsg:
 		hadGit := m.sidebarContext().Git != nil
 		m.gitPending = false
-		m.gitCwd, m.gitInfo = v.cwd, v.info
+		m.gitCwd, m.gitInfo, m.gitWithLines = v.cwd, v.info, v.withLines
+		if v.withLines && v.cwd == m.worktreeCwd {
+			m.worktreeCache = v.info
+		}
 		if v.err != nil {
 			m.gitInfo = nil
 		}
+		m.refreshDashboard()
 		if hadGit != (m.sidebarContext().Git != nil) {
 			m.revealSidebar()
 		}
@@ -531,6 +571,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applySessionSnapshot(t, v)...)
 	case sessionGuardMsg:
 		cmds = append(cmds, m.sessionGuardResult(v))
+	case draftSettingsReady:
+		cmds = append(cmds, m.draftSettingsReady(v))
 	case replyMsg:
 		t := m.byID(v.id)
 		if t == nil || (v.client != nil && (t.client != v.client || t.cycle.generation != v.generation)) || (v.client == nil && (t.cycle.generation != v.generation || (v.file != "" && t.state.File != v.file))) {
@@ -628,8 +670,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.clipboardTarget = nil
 	case tea.MouseClickMsg:
 		v.X -= originX
+		hovered := -1
+		if m.sideContainsX(v.X, 2) {
+			hovered = m.sidebarSessionHoverIndex(m.sidebarLayout())
+		}
 		m.trackRecentTooltip(v.X, v.Y)
-		cmds = append(cmds, m.mouse(v.Mouse()))
+		cmds = append(cmds, m.mouseWithHover(v.Mouse(), hovered))
 	case tea.MouseMotionMsg:
 		v.X -= originX
 		m.trackRecentTooltip(v.X, v.Y)
@@ -699,8 +745,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				layout := m.sidebarLayout()
 				if m.scrollExtensions(t, layout, v.Y, delta) {
 					// The adapter consumed the wheel event.
+				} else if v.Y >= layout.OpenStart && v.Y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows {
+					m.sidebarOpenOffset = min(max(0, layout.OpenOffset+delta), len(m.sidebarOpenTabs())-layout.OpenCount)
 				} else if v.Y >= layout.HistoryStart && v.Y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows {
-					m.sidebarHistory.offset = min(max(0, layout.HistoryOffset+delta), max(0, len(m.sidebarEntries())-layout.HistoryCount))
+					m.sidebarHistory.offset = min(max(0, layout.HistoryOffset+delta), max(0, len(m.sidebarRecentEntries())-layout.HistoryCount))
 				}
 			} else if len(t.dialogs) > 0 {
 				d := t.dialogs[0]
@@ -750,7 +798,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-	cmds = append(cmds, m.markReleaseNotesDisplayed(), m.updatePointer())
+	cmds = append(cmds, m.updatePointer())
 	return m, tea.Batch(cmds...)
 }
 func (m *Model) onTick(now time.Time) []tea.Cmd {
@@ -771,7 +819,7 @@ func (m *Model) onTick(now time.Time) []tea.Cmd {
 			}
 		}
 	}
-	cmds = append(cmds, m.pollExtensions(now), tick(), m.requestGit(now), m.requestSidebarHistory(now), m.pollQuota(now))
+	cmds = append(cmds, m.pollExtensions(now), tick(), m.requestGit(now), m.requestSidebarHistory(now), m.requestActivity(now), m.pollQuota(now))
 	return cmds
 }
 
@@ -826,7 +874,7 @@ func (m *Model) document(t *tab) {
 		if t.doc.ByteLen() == 0 {
 			t.follow = false
 		}
-		doc = m.startupDocument(t)
+		doc = m.dashboardDocument(t)
 	} else {
 		doc = t.renderCache.Transcript(t.state.Items, m.cfg.Theme, m.documentOptions(t))
 	}

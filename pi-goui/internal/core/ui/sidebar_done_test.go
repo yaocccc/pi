@@ -18,7 +18,7 @@ func TestSidebarDoneUntilSessionActivated(t *testing.T) {
 	m.applySingleEvent(background, rpc.Event{Data: []byte(`{"type":"agent_settled"}`)})
 	check := func(want bool) {
 		t.Helper()
-		if got := strings.Contains(ansi.Strip(m.View().Content), "✓ │"); got != want {
+		if got := strings.Contains(ansi.Strip(m.View().Content), "done +1"); got != want {
 			t.Fatalf("sidebar completion visible = %v, want %v", got, want)
 		}
 	}

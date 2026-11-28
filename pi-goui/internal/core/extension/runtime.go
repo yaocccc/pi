@@ -36,6 +36,16 @@ func (r *Runtime) NewSessions() Sessions {
 	}
 	return out
 }
+func (r *Runtime) ToolActivity(tool, callID string, details json.RawMessage) []session.ToolActivity {
+	for _, c := range r.capabilities {
+		if c.ToolActivity != nil {
+			if tasks := c.ToolActivity(tool, callID, details); len(tasks) > 0 {
+				return tasks
+			}
+		}
+	}
+	return nil
+}
 func (r *Runtime) NewUsage() Usages {
 	var out Usages
 	for _, c := range r.capabilities {

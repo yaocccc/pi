@@ -95,7 +95,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		if len(t.dialogs) == 0 && m.projectTriggerAt(x, y, layout) {
 			return "pointer"
 		}
-		if y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows && y < m.height-1 && m.sideContainsX(x, 2) {
+		if ((y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows) || (y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows)) && y < m.height-1 && m.sideContainsX(x, 2) {
 			return "pointer"
 		}
 		newStart, newWidth := render.SidebarNewButton(max(0, m.sidebarWidth()-4))
@@ -128,10 +128,13 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if _, rect, ok := m.forkTarget(x, y); ok && rect.contains(x, y) {
 		return "pointer"
 	}
-	if m.height >= 8 && y >= transcriptTop && y < transcriptTop+m.transcriptHeight(t) {
+	if height := m.transcriptHeight(t); m.height >= 8 && y >= transcriptTop && y < transcriptTop+height {
 		row := y - transcriptTop + t.offset
 		if row >= t.doc.LineCount() {
 			return "text"
+		}
+		if _, ok := m.activityHoverAt(t, x, y, height); ok {
+			return "pointer"
 		}
 		for _, link := range t.doc.ImageLinks {
 			if row == link.Row && x >= link.Start && x < link.End {

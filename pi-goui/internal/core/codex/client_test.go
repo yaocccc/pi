@@ -38,6 +38,9 @@ func put(t *testing.T, root, name string, value any) {
 }
 func fixture(t *testing.T) *Client {
 	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	c := New(t.TempDir())
 	c.now = func() time.Time { return time.Unix(1700000000, 0) }
 	put(t, c.agentDir, "auth.json", map[string]any{"openai-codex": map[string]any{"type": "oauth", "access": "FAKE-TEST-ACCESS", "refresh": "FAKE-UNUSED-REFRESH", "expires": 1800000000000, "accountId": "FAKE-ACCOUNT"}})

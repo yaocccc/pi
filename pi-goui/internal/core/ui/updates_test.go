@@ -8,8 +8,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/x/ansi"
-	"pi-goui/internal/core/session"
 	"pi-goui/internal/core/updates"
 )
 
@@ -19,18 +17,12 @@ func TestStartupUpdateNoticeBelowWelcome(t *testing.T) {
 	tab.dead = true
 	tab.setValue("keep draft")
 	m.Update(updateCheckMsg{report: updates.Report{LatestVersion: "1.2.4", Packages: []updates.Package{{}}}})
-	view := ansi.Strip(m.View().Content)
-	welcome, notice := strings.Index(view, "A quiet place to work."), strings.Index(view, "Updates available:")
-	if welcome < 0 || notice <= welcome || !strings.Contains(view, "Pi 1.2.4") {
-		t.Fatal("notice should follow default chat content", view)
+	m.document(tab)
+	if strings.Contains(tab.doc.FullText(), "Updates available") || !strings.Contains(m.updates.notice, "Pi 1.2.4") {
+		t.Fatal("update notice should stay outside the dashboard")
 	}
 	if len(tab.dialogs) != 0 || tab.editor.Value() != "keep draft" {
 		t.Fatal("background check interrupted interaction")
-	}
-	for _, line := range m.extraLines(tab) {
-		if strings.Contains(line, "Updates available") {
-			t.Fatal("notice leaked into editor/footer area")
-		}
 	}
 }
 
@@ -100,55 +92,5 @@ func TestInitSchedulesBackgroundCheck(t *testing.T) {
 	result, ok := batch[len(batch)-1]().(updateCheckMsg)
 	if !ok || result.report.LatestVersion != "1.2.4" {
 		t.Fatal("startup check missing")
-	}
-}
-
-func TestPiReleaseNotesBelowWelcomeAreScrollableAndNotHistory(t *testing.T) {
-	m := testModel(t, "")
-	tab := m.current()
-	tab.dead = true
-	tab.setValue("keep draft")
-	notes := updates.ReleaseNotes{Version: "1.2.4", Markdown: strings.Repeat("- Pi change.\n", 50) + "\nLast release note."}
-	m.receiveReleaseNotes(releaseNotesMsg{notes})
-	m.document(tab)
-	text := ansi.Strip(tab.doc.FullText())
-	welcome, title := strings.Index(text, "A quiet place to work."), strings.Index(text, "Pi 1.2.4")
-	if welcome < 0 || title <= welcome || !strings.Contains(text, "Last release note.") || tab.offset != 0 {
-		t.Fatal("release notes missing or not shown from the top", text)
-	}
-	if len(tab.state.Items) != 0 || tab.state.MessageCount != 0 || len(tab.dialogs) != 0 || tab.editor.Value() != "keep draft" {
-		t.Fatal("release notes changed conversation or interaction state")
-	}
-	cmd := m.markReleaseNotesDisplayed()
-	if cmd == nil || m.markReleaseNotesDisplayed() != nil {
-		t.Fatal("display receipt must be scheduled once")
-	}
-	_ = cmd()
-	m.scroll(tab, 1000)
-	if !strings.Contains(ansi.Strip(m.View().Content), "Last release note.") {
-		t.Fatal("long release notes are not scrollable")
-	}
-	tab.state.Items = []session.Item{{ID: "u", Role: "user", Text: "Real chat"}}
-	tab.follow = true
-	m.document(tab)
-	if strings.Contains(ansi.Strip(tab.doc.FullText()), "What's new") || !strings.Contains(ansi.Strip(tab.doc.FullText()), "Real chat") {
-		t.Fatal("startup release notes leaked into actual transcript")
-	}
-}
-
-func TestPiNotesNotAcknowledgedInResumedConversation(t *testing.T) {
-	m := testModel(t, "")
-	tab := m.current()
-	tab.newSession = false
-	// Even before the historical entries arrive, this is not a blank new tab.
-	m.receiveReleaseNotes(releaseNotesMsg{updates.ReleaseNotes{Version: "1.2.4", Markdown: "Pi change."}})
-	m.document(tab)
-	if m.markReleaseNotesDisplayed() != nil || m.updates.notesAck || strings.Contains(tab.doc.FullText(), "Pi change") {
-		t.Fatal("unshown release notes were presented or acknowledged during resume")
-	}
-	tab.state.Items = []session.Item{{ID: "u", Role: "user", Text: "Existing history"}}
-	m.document(tab)
-	if m.markReleaseNotesDisplayed() != nil || m.updates.notesAck {
-		t.Fatal("unshown release notes were acknowledged")
 	}
 }

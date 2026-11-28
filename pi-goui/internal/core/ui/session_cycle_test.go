@@ -303,7 +303,6 @@ func TestExitIgnoresRemoteWriter(t *testing.T) {
 	m := testModel(t, "")
 	owner := m.current()
 	owner.cycle.presence = rpc.SessionStatus{Busy: true, OwnerPID: 42}
-	owner.setValue("read-only draft")
 	if !owner.readOnly() || !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) {
 		t.Fatal("remote writer blocked local exit")
 	}

@@ -241,21 +241,28 @@ class Suite:
         self.checkpoint('cold Mode, independent running TUIs, fresh writers and next startup default')
 
     def run_thinking(self):
+        agent = self.root / 'agent'
+        (agent / 'settings.json').write_text(json.dumps({
+            'defaultProvider': 'test', 'defaultModel': 'session-fixture', 'defaultThinkingLevel': 'medium'}))
+        (agent / 'models.json').write_text(json.dumps({'providers': {'test': {'models': [
+            {'id': 'session-fixture', 'thinkingLevelMap': {'medium': 'medium', 'high': 'high'}}]}}}))
         owner = Terminal(self, 'thinking-owner', saved=False)
         owner.idle()
+        self.wait(lambda: 'medium' in owner.editor, 'read local default thinking')
         owner.send(b'\x1b[Z')  # Shift+Tab before the first user message
-        self.wait(lambda: self.commands('cycle_thinking_level'), 'changed thinking')
-        owner.idle()  # force a fresh RPC for the actual prompt
-        assert len(self.wire('start')) == 1 and not self.commands('prompt')
+        self.wait(lambda: 'high' in owner.editor, 'staged local thinking')
+        assert not self.wire('start') and not list((agent / 'sessions').rglob('*.jsonl')), 'setting materialized a session'
         owner.send('first-with-high\r')
         owner.visible('STREAM-first-with-high')
-        setting, prompt = self.wire('start')
+        prompt, = self.wire('start')
         actual, = self.wire('thinking_at_prompt')
-        assert actual['pid'] == prompt['pid'] != setting['pid'] and actual['level'] == 'high', actual
+        assert actual['pid'] == prompt['pid'] and actual['level'] == 'high', actual
+        assert len(self.commands('prompt')) == 1
+        assert [c['level'] for c in self.commands('set_thinking_level')] == ['high']
         self.control(prompt['pid'], 'finish')
         owner.idle()
         owner.quit()
-        self.checkpoint('thinking selected in an empty tab survives writer exit and applies to the first prompt')
+        self.checkpoint('cold thinking change stays local and is validated and applied for exactly one first prompt')
 
     def run_fresh(self):
         owner = Terminal(self, 'fresh-owner', saved=False)
@@ -369,7 +376,7 @@ class Suite:
         self.wait(lambda: identity(second) is None, 'second idle writer exits')
         assert a.working is None, 'previous owner restored stale completed working statistics after handoff'
         assert not re.search(r'\bidle\b', a.editor), 'idle appeared in the previous owner working message'
-        assert not re.search(r'\bidle\b', a.text), 'previous owner sidebar showed an idle label'
+        assert re.search(r'\b1 idle\b', a.text), 'previous owner card should now show its idle state'
         assert re.search(r'✓ \d+ turns', b.text), 'executing owner lost its own completion row'
         self.checkpoint('foreign writer handoff permanently clears the previous owner completion row without hiding the new owner result')
         assert 'draft-after-handoff' in a.editor

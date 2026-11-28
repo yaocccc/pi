@@ -39,9 +39,11 @@ type ContentSpan struct {
 }
 
 type Document struct {
-	messageTargets []messageTarget
-	ActivityRows   []int // Heading rows animated by the UI without rebuilding the transcript.
-	ImageLinks     []ImageLink
+	IsDashboard       bool
+	dashboardActivity *dashboardActivity
+	messageTargets    []messageTarget
+	ActivityRows      []int // Heading rows animated by the UI without rebuilding the transcript.
+	ImageLinks        []ImageLink
 	DocumentRows
 	Blocks       []Block
 	MessageCount int

@@ -153,7 +153,7 @@ func TestSidebarSectionsDimensionsAndRows(t *testing.T) {
 			t.Errorf("missing %s", term)
 		}
 	}
-	if !strings.Contains(rows[SidebarNewRow+len(sessions)], "+ New") || !strings.Contains(rows[SidebarHistoryStart], "Main") || !strings.Contains(rows[SidebarHistoryStart+SidebarSessionRows], "Background") {
+	if !strings.Contains(rows[SidebarNewRow], "+ New") || !strings.Contains(rows[SidebarNewRow+3], "Main") || !strings.Contains(rows[SidebarNewRow+3+SidebarSessionRows], "Background") {
 		t.Fatalf("incorrect click row positions: %q", rows)
 	}
 	for _, size := range [][2]int{{8, 4}, {16, 15}, {24, 30}, {1, 1}} {

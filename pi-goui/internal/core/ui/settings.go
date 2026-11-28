@@ -13,15 +13,18 @@ type preferenceChange struct {
 	palette   *config.Theme
 	sidebar   *string
 	resume    *bool
+	dashboard config.DashboardLayout
+	welcome   *string
 	tabID     int
 }
 
 // Only the UI goroutine touches the queue. The command reads a frozen change
 // and the agent path, never the model. There is at most one outstanding write.
 type preferenceSaveState struct {
-	active *preferenceChange
-	queued preferenceChange
-	write  func() error // shared by the in-flight command and graceful shutdown
+	active          *preferenceChange
+	queued          preferenceChange
+	queuedDashboard *preferenceChange
+	write           func() error // shared by the in-flight command and graceful shutdown
 }
 
 type preferenceSavedMsg struct {
@@ -58,6 +61,7 @@ func (m *Model) settingsOptions() []option {
 		{Label: "Theme", Detail: m.cfg.ThemeName, Value: "theme"},
 		{Label: "Sidebar position", Detail: side, Value: "sidebar"},
 		{Label: "On startup", Detail: startup, Value: "startup"},
+		{Label: "Dashboard", Detail: "Widgets and welcome message", Value: "dashboard"},
 	}
 }
 
@@ -70,8 +74,11 @@ func (m *Model) showSettings(t *tab, selected int) tea.Cmd {
 }
 
 func (m *Model) changeSetting(t *tab, value string) tea.Cmd {
-	if value == "theme" {
+	switch value {
+	case "theme":
 		return m.chooseTheme(t, "")
+	case "dashboard":
+		return m.showDashboardSettings(t)
 	}
 	side, resume := m.desiredPreferences()
 	q := &m.preferenceSaves.queued
@@ -96,18 +103,38 @@ func (m *Model) changeSetting(t *tab, value string) tea.Cmd {
 
 func (m *Model) savePendingPreferences() tea.Cmd {
 	s := &m.preferenceSaves
-	if s.active != nil || (s.queued.sidebar == nil && s.queued.resume == nil && s.queued.themeName == "") {
+	if s.active != nil {
 		return nil
 	}
-	change, dir := s.queued, m.cfg.AgentDir
-	s.active, s.queued = &change, preferenceChange{}
+	change, ok := s.takeQueued()
+	if !ok {
+		return nil
+	}
+	dir := m.cfg.AgentDir
+	s.active = &change
 	write := sync.OnceValue(func() error { return change.save(dir) })
 	s.write = write
 	return func() tea.Msg { return preferenceSavedMsg{&change, write()} }
 }
 
+// Each completion acknowledges exactly one atomic file update.
+func (s *preferenceSaveState) takeQueued() (preferenceChange, bool) {
+	if c := s.queued; c.sidebar != nil || c.resume != nil || c.themeName != "" || c.welcome != nil {
+		s.queued = preferenceChange{}
+		return c, true
+	}
+	if c := s.queuedDashboard; c != nil {
+		s.queuedDashboard = nil
+		return *c, true
+	}
+	return preferenceChange{}, false
+}
+
 func (c preferenceChange) save(dir string) error {
-	return config.SaveFrontendPreferences(dir, c.sidebar, c.resume, c.themeName)
+	if c.dashboard != nil {
+		return config.SaveDashboardLayout(dir, c.dashboard)
+	}
+	return config.SaveFrontendPreferences(dir, c.sidebar, c.resume, c.themeName, c.welcome)
 }
 
 // After the event loop exits there may be no result message to dispatch
@@ -116,7 +143,10 @@ func (s *preferenceSaveState) close(dir string) error {
 	if s.write == nil {
 		return nil
 	}
-	err := errors.Join(s.write(), s.queued.save(dir))
+	err := s.write()
+	for change, ok := s.takeQueued(); ok; change, ok = s.takeQueued() {
+		err = errors.Join(err, change.save(dir))
+	}
 	*s = preferenceSaveState{}
 	return err
 }
@@ -127,6 +157,14 @@ func (m *Model) finishPreferenceSave(v preferenceSavedMsg) tea.Cmd {
 	}
 	m.preferenceSaves.active, m.preferenceSaves.write = nil, nil
 	if v.err == nil {
+		if v.change.welcome != nil {
+			m.cfg.DashboardWelcome = v.change.welcome
+			m.refreshDashboard()
+		}
+		if v.change.dashboard != nil {
+			m.cfg.Dashboard = v.change.dashboard
+			m.refreshDashboard()
+		}
 		if v.change.palette != nil {
 			m.finishTheme(v.change.themeName, *v.change.palette, v.change.tabID)
 		}
@@ -141,8 +179,11 @@ func (m *Model) finishPreferenceSave(v preferenceSavedMsg) tea.Cmd {
 	}
 	for _, t := range m.tabs {
 		for _, d := range t.dialogs {
-			if d.kind == "setting" {
+			switch d.kind {
+			case "setting":
 				d.options = m.settingsOptions()
+			case "dashboard-settings":
+				m.refreshDashboardSettings(d)
 			}
 		}
 	}

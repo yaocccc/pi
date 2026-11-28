@@ -150,6 +150,38 @@ type oauthRecord struct {
 	Expires   json.RawMessage `json:"expires"`
 }
 
+// credentials returns loggedIn for a record with OAuth credentials even if
+// validation fails, preserving the live quota API's error projection.
+func (c *Client) credentials(now time.Time) (oauthRecord, bool, error) {
+	auth, err := readObject(filepath.Join(c.agentDir, "auth.json"))
+	if err != nil {
+		return oauthRecord{}, false, errCredentials
+	}
+	if len(auth["openai-codex"]) == 0 {
+		return oauthRecord{}, false, nil
+	}
+	var record oauthRecord
+	if json.Unmarshal(auth["openai-codex"], &record) != nil {
+		return oauthRecord{}, false, errCredentials
+	}
+	if record.Type != "oauth" || strings.TrimSpace(record.Access) == "" {
+		return oauthRecord{}, false, nil
+	}
+	if strings.ContainsAny(record.Access, "\r\n") || strings.ContainsAny(record.AccountID, "\r\n") {
+		return record, true, errCredentials
+	}
+	if len(record.Expires) > 0 && string(record.Expires) != "null" {
+		expiry, valid := number(record.Expires)
+		if !valid {
+			return record, true, errCredentials
+		}
+		if expiry <= float64(now.UnixMilli()) {
+			return record, true, errExpired
+		}
+	}
+	return record, true, nil
+}
+
 func (c *Client) Fetch(identity Identity) (snapshot Snapshot, err error) {
 	c.mu.Lock()
 	if c.closed {
@@ -178,34 +210,16 @@ func (c *Client) Fetch(identity Identity) (snapshot Snapshot, err error) {
 	if e != nil || !eligible {
 		return snapshot, e
 	}
-	auth, e := readObject(filepath.Join(c.agentDir, "auth.json"))
-	if e != nil {
-		return snapshot, errCredentials
-	}
-	raw := auth["openai-codex"]
-	if len(raw) == 0 {
-		return snapshot, nil
-	}
-	var record oauthRecord
-	if json.Unmarshal(raw, &record) != nil {
-		return snapshot, errCredentials
-	}
-	if record.Type != "oauth" || strings.TrimSpace(record.Access) == "" {
-		return snapshot, nil
-	}
-	snapshot.LoggedIn = true
-	if strings.ContainsAny(record.Access, "\r\n") || strings.ContainsAny(record.AccountID, "\r\n") {
-		return snapshot, errCredentials
-	}
 	now := c.now()
-	if len(record.Expires) > 0 && string(record.Expires) != "null" {
-		expiry, valid := number(record.Expires)
-		if !valid {
-			return snapshot, errCredentials
-		}
-		if expiry <= float64(now.UnixMilli()) {
-			return snapshot, errExpired
-		}
+	record, loggedIn, e := c.credentials(now)
+	snapshot.LoggedIn = loggedIn
+	if !loggedIn {
+		return snapshot, e
+	}
+	path := c.quotaCachePath(record)
+	if e != nil {
+		c.updateQuotaCache(ctx, generation, path, Snapshot{})
+		return snapshot, e
 	}
 	if ctx.Err() != nil {
 		return snapshot, ctx.Err()
@@ -228,6 +242,7 @@ func (c *Client) Fetch(identity Identity) (snapshot Snapshot, err error) {
 	}
 	defer response.Body.Close()
 	if response.StatusCode == http.StatusUnauthorized || response.StatusCode == http.StatusForbidden {
+		c.updateQuotaCache(ctx, generation, path, Snapshot{})
 		return snapshot, errUnauthorized
 	}
 	if response.StatusCode != http.StatusOK {
@@ -248,5 +263,6 @@ func (c *Client) Fetch(identity Identity) (snapshot Snapshot, err error) {
 		return snapshot, e
 	}
 	decoded.LoggedIn = true
+	c.updateQuotaCache(ctx, generation, path, decoded)
 	return decoded, nil
 }

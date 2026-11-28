@@ -42,7 +42,7 @@ func TestPromptEchoBeforeStartupIsLocalAndImmediate(t *testing.T) {
 		t.Fatal("test must stop before starting the captured operation")
 	}
 	view := ansi.Strip(m.View().Content)
-	if !strings.Contains(view, "FIRST-LOCAL-ECHO") || strings.Contains(view, "发送中") || strings.Contains(view, "A quiet place") || echoUserBlocks(owner) != 1 {
+	if !strings.Contains(view, "FIRST-LOCAL-ECHO") || strings.Contains(view, "发送中") || strings.Contains(view, "A quiet place to work.") || echoUserBlocks(owner) != 1 {
 		t.Fatalf("missing normal immediate user bubble: %s", view)
 	}
 	if len(owner.state.Items) != 0 || owner.state.MessageCount != 0 || len(owner.doc.ImageLinks) != 1 || owner.editor.Value() != "" {

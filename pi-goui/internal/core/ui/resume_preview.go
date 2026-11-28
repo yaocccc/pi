@@ -105,7 +105,13 @@ func (m *Model) receiveResumePreview(v resumePreviewMsg) tea.Cmd {
 	if v.err == nil && t.client == nil && t.state.ID == "" {
 		t.state.ID = v.header.ID
 	}
+	if model := t.draftSettings.model; t.draftOnly() && model.ID != "" {
+		t.state.Model = model
+	}
 	v.config.apply(&t.state, previousModel)
+	if level := t.draftSettings.thinking; t.draftOnly() && level != "" {
+		t.state.Thinking = level
+	}
 	if v.config.catalog != nil {
 		t.footerCatalog = v.config.catalog
 	}
@@ -174,6 +180,9 @@ func (m *Model) sendResumeSubmission(t *tab, pending *resumeSubmission) tea.Cmd 
 	if t.cycle.primed && (t.cycle.priming || t.extensions.Prepare(t.client) != nil) {
 		pending.checking = false
 		return m.primeCycle(t)
+	}
+	if !t.draftSettings.empty() {
+		return prepareDraftSettings(t, pending)
 	}
 	// Clear before returning the command: duplicate snapshots cannot submit twice.
 	t.resume.submit = nil

@@ -7,6 +7,8 @@ type Config struct {
 	ThemeName         string
 	SidebarPosition   string
 	ResumeLastSession bool
+	Dashboard         DashboardLayout
+	DashboardWelcome  *string
 	Settings          map[string]any
 }
 type Bindings struct{ bindings map[string][]string }

@@ -147,10 +147,12 @@ try:
             elif typ == 'get_session_stats':
                 data = {'sessionId': 'ownership-e2e', 'sessionFile': str(SESSION), 'totalMessages': len(ENTRIES),
                         'tokens': {'input': 10, 'output': 5, 'total': 15}, 'cost': 0}
+            elif typ == 'get_available_thinking_levels':
+                data = {'levels': ['off', 'low', 'medium', 'high']}
             elif typ in ('cycle_thinking_level', 'set_thinking_level'):
                 THINKING = req['level'] if typ == 'set_thinking_level' else ('high' if THINKING == 'medium' else 'medium')
                 append_entry('thinking_level_change', thinkingLevel=THINKING)
-                data = {'level': THINKING} if typ == 'cycle_thinking_level' else {}
+                data = {'level': THINKING}
             elif typ == 'get_available_models':
                 data = {'models': [MODEL]}
             elif typ == 'get_commands':

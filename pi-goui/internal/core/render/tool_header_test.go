@@ -125,7 +125,7 @@ func TestSidebarSharedFrameAndSessionRows(t *testing.T) {
 				t.Fatalf("frame row %d: %q", i, rows[i])
 			}
 		}
-		if strings.Contains(rows[SidebarHistoryStart], "… ") || !strings.Contains(rows[SidebarHistoryStart], "First") || !strings.Contains(rows[SidebarHistoryStart+1], "+1 ? │") || !strings.Contains(rows[SidebarHistoryStart+1], "Second") {
+		if !strings.Contains(rows[SidebarNewRow+2], "1 idle") || !strings.Contains(rows[SidebarNewRow+3], "First") || !strings.Contains(rows[SidebarNewRow+4], "2 waiting +1") || !strings.Contains(rows[SidebarNewRow+5], "Second") {
 			t.Fatalf("session rows lost: %q", rows)
 		}
 		for _, row := range rows {

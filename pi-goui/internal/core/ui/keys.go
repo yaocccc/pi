@@ -19,7 +19,7 @@ var localCommands = []command{
 	{"model", "Select model"}, {"thinking", "Set thinking level"}, {"name", "Rename this session"},
 	{"origin", "View the source session and fork turn"},
 	{"tree", "Browse full saved tree"}, {"fork", "Branch from a user message"}, {"compact", "Compact model context; keep visible history"},
-	{"project", "Select or add a project"}, {"setting", "Configure theme, sidebar and startup session"}, {"theme", "Choose frontend color theme"}, {"hotkeys", "Effective native keybindings"}, {"reload", "Reload frontend keybindings, theme and settings"},
+	{"project", "Select or add a project"}, {"setting", "Configure theme, sidebar, startup and dashboard"}, {"theme", "Choose frontend color theme"}, {"hotkeys", "Effective native keybindings"}, {"reload", "Reload frontend keybindings, theme and settings"},
 	{"copy", "Copy last assistant response"}, {"export", "Export conversation as HTML"}, {"attach", "Attach an image by path"}, {"detach", "Remove pending image attachments"},
 	{"delete", "Delete this session permanently (confirm first)"},
 	{"close", "Close this session"}, {"quit", "Exit; stop all open sessions"},
@@ -71,14 +71,11 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		return m.interrupt(t)
 	}
 	if match("app.exit") && m.searching == "" {
-		for _, other := range m.tabs {
-			if other.ownRunActive() || other.cycle.phase == cycleStarting || other.cycle.intent != nil ||
-				other.resume.submit != nil || other.sessionGuard.submitting || len(other.state.Steering) > 0 || len(other.state.FollowUp) > 0 {
-				t.notify("A session is still working.")
-				return nil
-			}
+		if t.unlistedDraft() && len(m.sidebarOpenTabs()) > 0 {
+			t.notify("Select an active session to close.")
+			return nil
 		}
-		return tea.Quit
+		return m.requestTabClose(t, false, true)
 	}
 	if match("tui.input.copy") || match("app.message.copy") {
 		if m.inspectorOpen() {
@@ -191,6 +188,10 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		return m.requestCall(t, "cycle_thinking_level", nil)
 	case match("app.thinking.save"):
 		if t.readOnly() {
+			return nil
+		}
+		if t.draftOnly() {
+			t.notify("Thinking level is kept in this draft until the first message.")
 			return nil
 		}
 		return saveThinking(t, m.cfg.AgentDir)
@@ -654,7 +655,11 @@ func configuredModels(models []session.ModelInfo, patterns []any) []session.Mode
 }
 
 func (m *Model) cycleBackward(t *tab) tea.Cmd {
-	if t.readOnly() || t.cycle.phase == cycleClosing {
+	if t.readOnly() || t.cycle.phase == cycleClosing || t.draftSettingsPending() {
+		return nil
+	}
+	if t.draftOnly() {
+		m.cycleDraftModel(t, -1)
 		return nil
 	}
 	if t.client == nil || t.dead || t.resume.pending {

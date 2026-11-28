@@ -176,7 +176,7 @@ func TestCodexFastPopupSelectionWaitsForBackend(t *testing.T) {
 	loadCodexState(t, m)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
 	target, box, ok := m.extensionPopupGeometry()
-	if !ok || box.y != target.y+1 || box.x < m.mainWidth() || box.x+box.width > m.width {
+	if !ok || target.y != m.sidebarLayout().ModeRow || box.y != target.y+1 || box.y+box.height > m.height || box.x < m.mainWidth() || box.x+box.width > m.width {
 		t.Fatal("invalid popup geometry")
 	}
 	for _, x := range []int{m.mainWidth() + 2, target.x - 1, target.x + target.width} {

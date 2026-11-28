@@ -230,7 +230,8 @@ class Suite(shared.Suite):
         self.preview_idle(terminal)
         terminal.send('HISTORY-LOCAL-DRAFT')
         assert not self.wire('start'), 'typing in a preview started Pi'
-        terminal.send(b'\x1b[1;5A')  # Default app.session.previous (Ctrl+Up).
+        terminal.send(b'\x1b[1;5A')  # Only the preview is an active session.
+        terminal.send(b'\x0e')  # Ctrl+N recovers the unlisted draft.
         self.wait(lambda: 'ORIGINAL-BLANK-DRAFT' in terminal.editor, 'original blank tab draft preserved')
         terminal.send(b'\x1b[1;5B')
         self.wait(lambda: 'HISTORY-LOCAL-DRAFT' in terminal.editor, 'resumed tab draft preserved')

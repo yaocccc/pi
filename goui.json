@@ -1,4 +1,35 @@
 {
+  "dashboard": [
+    {
+      "id": "activity"
+    },
+    {
+      "id": "token-usage"
+    },
+    {
+      "id": "today"
+    },
+    {
+      "id": "model-usage",
+      "hidden": true
+    },
+    {
+      "id": "worktree"
+    },
+    {
+      "id": "project-activity",
+      "hidden": true
+    },
+    {
+      "id": "weekly-activity",
+      "hidden": true
+    },
+    {
+      "id": "keyboard-shortcuts",
+      "hidden": true
+    }
+  ],
+  "dashboardWelcome": "Hi C, :)\n",
   "resumeLastSession": false,
   "sidebarPosition": "left",
   "theme": "gradient-classic"

@@ -3,7 +3,6 @@ package ui
 import (
 	"fmt"
 	"path/filepath"
-	"sort"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -20,15 +19,17 @@ func (m *Model) recentDirectory() string {
 
 func (m *Model) sidebarContext() render.SidebarContext {
 	directory := m.tabDirectory(m.current())
-	context := render.SidebarContext{Directory: directory, ProjectCount: len(m.projects), Quota: &render.SidebarQuota{Now: time.Now()}, TodoFrame: m.frame}
+	context := render.SidebarContext{Directory: directory, ProjectCount: len(m.projects), Quota: m.displayQuota(), TodoFrame: m.frame}
 	if m.selectedProject < len(m.projects) {
 		context.ProjectName = m.projects[m.selectedProject].Name
 		context.ProjectCwd = m.projects[m.selectedProject].Cwd
 	}
 	m.extendSidebar(&context)
+	context.OpenCount = len(m.sidebarOpenTabs())
+	context.OpenOffset = m.sidebarOpenOffset
 	context.HistoryOffset = m.sidebarHistory.offset
 	context.HistoryTabs = make(map[int]int)
-	for i, item := range m.sidebarEntries() {
+	for i, item := range m.sidebarRecentEntries() {
 		name := item.summary.Name
 		if item.tab >= 0 {
 			context.HistoryTabs[i] = item.tab
@@ -53,14 +54,6 @@ func (m *Model) sidebarContext() render.SidebarContext {
 	if m.gitCwd == directory {
 		context.Git = m.gitInfo
 	}
-	key, _ := m.quotaIdentity()
-	if t := m.current(); t != nil && t.state.Model.Provider == "" && !t.resume.preview && !t.resume.authoritative {
-		key = m.quotaKey // Keep cached quota while a new session initializes.
-	}
-	if key != "" && key == m.quotaKey && m.quotaSnapshot.LoggedIn {
-		s := m.quotaSnapshot
-		context.Quota = &render.SidebarQuota{RemainingPercent: s.RemainingPercent, ResetAt: s.ResetAt, Credits: s.Credits, UnlimitedCredits: s.UnlimitedCredits, Now: time.Now()}
-	}
 	h := m.sidebarHistory
 	if h.pointerKnown && m.sidebarWidth() > 0 && m.sideContainsX(h.pointerX, 2) && h.pointerY < m.height-1 {
 		layout := render.SidebarGeometry(m.height, context)
@@ -71,6 +64,18 @@ func (m *Model) sidebarContext() render.SidebarContext {
 		}
 	}
 	return context
+}
+
+func (m *Model) displayQuota() *render.SidebarQuota {
+	key, _ := m.quotaIdentity()
+	if t := m.current(); t != nil && t.state.Model.Provider == "" && !t.resume.preview && !t.resume.authoritative {
+		key = m.quotaKey // Keep cached quota while a new session initializes.
+	}
+	if key != "" && key == m.quotaKey && m.quotaSnapshot.LoggedIn {
+		s := m.quotaSnapshot
+		return &render.SidebarQuota{RemainingPercent: s.RemainingPercent, ResetAt: s.ResetAt, Credits: s.Credits, UnlimitedCredits: s.UnlimitedCredits, Now: time.Now()}
+	}
+	return &render.SidebarQuota{Now: time.Now()}
 }
 
 // Render, click and tooltip all resolve the same threaded row order.
@@ -121,7 +126,10 @@ func (m *Model) noteSidebarSubmission(t *tab) {
 	}
 }
 
-func (m *Model) sidebarEntries() []sidebarEntry {
+func (m *Model) sidebarEntries() []sidebarEntry       { return m.buildSidebarEntries(true) }
+func (m *Model) sidebarRecentEntries() []sidebarEntry { return m.buildSidebarEntries(false) }
+
+func (m *Model) buildSidebarEntries(includeOtherOpen bool) []sidebarEntry {
 	cwd := m.recentDirectory()
 	var saved []session.Summary
 	if m.sidebarHistory.cwd == cwd {
@@ -157,8 +165,16 @@ func (m *Model) sidebarEntries() []sidebarEntry {
 	seen := make(map[int]bool)
 	tabs := make(map[int]int)
 	list := saved[:0] // sidebarSummaries returns a private copy.
+	seenPaths := make(map[string]bool, len(saved))
 	for _, s := range saved {
-		i, ok := open[filepath.Clean(s.Path)]
+		path := filepath.Clean(s.Path)
+		if s.Path != "" {
+			if seenPaths[path] {
+				continue
+			}
+			seenPaths[path] = true
+		}
+		i, ok := open[path]
 		if !ok {
 			i, ok = pending[s.ID]
 		}
@@ -174,12 +190,14 @@ func (m *Model) sidebarEntries() []sidebarEntry {
 	}
 	var tail []sidebarEntry
 	for i, t := range m.tabs {
-		if seen[i] || t.draftOnly() {
+		if seen[i] || t.unlistedDraft() {
 			continue
 		}
 		s := session.Summary{Path: t.state.File, ID: t.state.ID, Name: t.state.Name, Modified: t.lastSubmitted}
 		if t.lastSubmitted == 0 || m.tabDirectory(t) != cwd {
-			tail = append(tail, sidebarEntry{s, 0, i})
+			if includeOtherOpen {
+				tail = append(tail, sidebarEntry{s, 0, i})
+			}
 			continue
 		}
 		if t.origin.ID != "" && t.origin.ID == t.state.ID {
@@ -196,29 +214,27 @@ func (m *Model) sidebarEntries() []sidebarEntry {
 		}
 		entries = append(entries, sidebarEntry{list[row.Index], row.Depth, idx})
 	}
-	// Open tabs outside the project remain reachable after its history.
-	sort.SliceStable(tail, func(i, j int) bool { return tail[i].summary.Modified > tail[j].summary.Modified })
+	// Navigate remaining open tabs in their displayed order.
 	return append(entries, tail...)
 }
 
-// Resolve the current row by its tab on every step: a preview or a send
-// can change list order between keys. An unlisted draft starts at either end.
+// Cycle in the order of the active-session cards, never opening saved history.
 func (m *Model) stepSidebarSession(delta int) tea.Cmd {
-	entries := m.sidebarEntries()
-	if len(entries) == 0 {
+	tabs := m.sidebarOpenTabs()
+	if len(tabs) == 0 {
 		return nil
 	}
 	next := 0
 	if delta < 0 {
-		next = len(entries) - 1
+		next = len(tabs) - 1
 	}
-	for i, entry := range entries {
-		if entry.tab == m.active {
-			next = (i + delta + len(entries)) % len(entries)
+	for i, idx := range tabs {
+		if idx == m.active {
+			next = (i + delta + len(tabs)) % len(tabs)
 			break
 		}
 	}
-	return m.selectSidebarEntry(entries[next])
+	return m.activate(tabs[next])
 }
 
 func (m *Model) selectSidebarEntry(entry sidebarEntry) tea.Cmd {
@@ -228,8 +244,17 @@ func (m *Model) selectSidebarEntry(entry sidebarEntry) tea.Cmd {
 	return m.openRecentIn(entry.summary.Path, m.recentDirectory())
 }
 
+func (m *Model) sidebarOpenTabs() []int {
+	var tabs []int
+	for i, t := range m.tabs {
+		if !t.unlistedDraft() {
+			tabs = append(tabs, i)
+		}
+	}
+	return tabs
+}
 func (m *Model) sidebarHistoryAt(index int) session.Summary {
-	list := m.sidebarEntries()
+	list := m.sidebarRecentEntries()
 	if index < 0 || index >= len(list) {
 		return session.Summary{}
 	}
@@ -243,9 +268,9 @@ func (m *Model) sidebarSessionHoverIndex(layout render.SidebarLayout) int {
 	if t == nil || len(t.dialogs) > 0 || !h.pointerKnown || m.sidebarWidth() == 0 || !m.sideContainsX(h.pointerX, 2) || m.extensionPopupVisible() {
 		return -1
 	}
-	row := h.pointerY - layout.HistoryStart
-	if row >= 0 && row < layout.HistoryCount {
-		return m.sidebarEntries()[layout.HistoryOffset+row].tab
+	row := h.pointerY - layout.OpenStart
+	if row >= 0 && row < layout.OpenCount*render.SidebarSessionRows {
+		return m.sidebarOpenTabs()[layout.OpenOffset+row/render.SidebarSessionRows]
 	}
 	return -1
 }
@@ -256,6 +281,13 @@ func (m *Model) sidebarLayout() render.SidebarLayout {
 func (m *Model) revealSidebar() {
 	ctx := m.sidebarContext()
 	l := render.SidebarGeometry(m.height, ctx)
+	m.sidebarOpenOffset = l.OpenOffset
+	for row, tab := range m.sidebarOpenTabs() {
+		if tab == m.active && l.OpenCount > 0 {
+			m.sidebarOpenOffset = min(row, max(l.OpenOffset, row-l.OpenCount+1))
+			break
+		}
+	}
 	m.sidebarHistory.offset = l.HistoryOffset
 	for row, tab := range ctx.HistoryTabs {
 		if tab == m.active && l.HistoryCount > 0 {
@@ -356,6 +388,10 @@ func (m *Model) applyHistoryList(v sidebarHistoryMsg) {
 	h.cwd = v.cwd
 	if v.err == nil {
 		h.sessions, h.summaries = v.sessions, v.summaries
+		if h.sessions == nil {
+			h.sessions = []session.Summary{}
+		} // distinguish a successful empty scan
+		m.refreshDashboard()
 		for _, t := range m.tabs {
 			if m.tabDirectory(t) != v.cwd {
 				continue
@@ -381,10 +417,20 @@ func (m *Model) applyHistoryList(v sidebarHistoryMsg) {
 
 func (m *Model) requestGit(now time.Time) tea.Cmd {
 	directory := m.tabDirectory(m.current())
-	if m.gitPending || (directory == m.gitCwd && now.Sub(m.gitChecked) < 5*time.Second) {
+	dashboard := m.showStartupInfo(m.current()) && m.cfg.Dashboard.Enabled("worktree")
+	if m.gitPending || (directory == m.gitCwd && (!dashboard || m.gitWithLines) && now.Sub(m.gitChecked) < 5*time.Second) {
 		return nil
 	}
 	m.gitPending = true
 	m.gitChecked = now
+	if dashboard {
+		path := worktreeDiskPath(m.cfg.AgentDir, directory)
+		live := m.git.worktreeCommand(directory, path)
+		if m.worktreeCwd != directory {
+			m.worktreeCwd, m.worktreeCache = directory, nil
+			return tea.Batch(live, func() tea.Msg { return worktreePreviewMsg{directory, loadWorktreeStatus(path, now)} })
+		}
+		return live
+	}
 	return m.git.command(directory)
 }

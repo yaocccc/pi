@@ -243,7 +243,7 @@ func (v CodexView) Overlay(view string, backdrop func(string, int, int) string) 
 	hover := v.PointerY - box.Y - 1
 	if box.Contains(v.PointerX, v.PointerY) && hover >= 0 && hover < len(rows) {
 		line := framed[hover+1]
-		framed[hover+1] = ansi.Cut(line, 0, 1) + render.SidebarHoverText(ansi.Cut(line, 1, box.Width-1)) + ansi.Cut(line, box.Width-1, box.Width)
+		framed[hover+1] = ansi.Cut(line, 0, 1) + render.SidebarHoverText(ansi.Cut(line, 1, box.Width-1), v.Theme) + ansi.Cut(line, box.Width-1, box.Width)
 	}
 	lines := strings.Split(view, "\n")
 	for i, line := range framed {

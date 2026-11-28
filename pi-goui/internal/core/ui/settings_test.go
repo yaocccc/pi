@@ -16,7 +16,7 @@ func TestSettingChangesPersist(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", dir)
 	m.cfg.AgentDir = dir
 	tab := m.current()
-	if _, handled := m.slash(tab, "/setting"); !handled || len(tab.dialogs) != 1 || len(tab.dialogs[0].options) != 3 {
+	if _, handled := m.slash(tab, "/setting"); !handled || len(tab.dialogs) != 1 || len(tab.dialogs[0].options) != 4 {
 		t.Fatal("settings picker not opened")
 	}
 	key := func(k rune) tea.Cmd { return m.key(tea.KeyPressMsg{Code: k}) }

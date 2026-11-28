@@ -223,7 +223,7 @@ func (r hitRect) contains(x, y int) bool { return y == r.y && x >= r.x && x < r.
 // Both drawing and hit-testing derive from this exact status-row layout.
 func (m *Model) latestButton(t *tab) (string, hitRect, bool) {
 	bottom := max(0, t.doc.LineCount()-m.transcriptHeight(t))
-	if m.height < 8 || len(t.dialogs) > 0 || t.follow || t.offset >= bottom {
+	if t.doc.IsDashboard || m.height < 8 || len(t.dialogs) > 0 || t.follow || t.offset >= bottom {
 		return "", hitRect{}, false
 	}
 	y := m.editorTop(t) - 1

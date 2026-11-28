@@ -29,18 +29,18 @@ func TestToolFailureDoesNotFailOrStopSession(t *testing.T) {
 		t.Fatal("tool failure stopped the session")
 	}
 	event(m, tab, `{"type":"agent_settled"}`)
-	if tab.dead || strings.Contains(sidebar(), "×") {
+	if tab.dead || strings.Contains(sidebar(), "error") {
 		t.Fatalf("tool failure marked idle session as error: %s", sidebar())
 	}
 	if !tab.state.Items[0].Error {
 		t.Fatal("tool failure indicator was lost")
 	}
 	tab.state.Items = []session.Item{{Role: "assistant", Error: true, Text: "API failure"}}
-	if !strings.Contains(sidebar(), "×") {
+	if !strings.Contains(sidebar(), "error") {
 		t.Fatal("assistant failure should still be reported")
 	}
 	tab.awaitingStart = true
-	if strings.Contains(sidebar(), "×") {
+	if strings.Contains(sidebar(), "error") {
 		t.Fatal("new prompt retained previous failure status")
 	}
 }

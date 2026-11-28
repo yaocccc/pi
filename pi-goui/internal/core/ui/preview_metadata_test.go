@@ -74,7 +74,7 @@ func TestResumePreviewRestoresMetadataAndStartsQuotaWithoutPi(t *testing.T) {
 			// isolated agent. Supply a result to exercise the actual UI receiver.
 			remaining, credits := 75.0, 12.5
 			m.Update(quotaMsg{key: m.quotaKey, generation: m.quotaGeneration, snapshot: codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining, Credits: &credits, ResetAt: time.Now().Add(time.Hour)}})
-			if quota := m.sidebarContext().Quota; quota.Credits == nil || *quota.Credits != credits {
+			if quota := m.displayQuota(); quota.Credits == nil || *quota.Credits != credits || quota.RemainingPercent == nil || *quota.RemainingPercent != remaining {
 				t.Fatal("preview quota credits were not applied")
 			}
 			view := ansi.Strip(m.View().Content)
@@ -141,7 +141,7 @@ func TestResolvedUnknownPreviewClearsPreviousQuota(t *testing.T) {
 	remaining := 75.0
 	m.quotaSnapshot = codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining}
 	m.Update(m.previewSession(m.current())())
-	if m.quotaKey != "" || m.sidebarContext().Quota.RemainingPercent != nil {
+	if m.quotaKey != "" || m.displayQuota().RemainingPercent != nil {
 		t.Fatal("resolved unknown model kept another session's quota")
 	}
 }

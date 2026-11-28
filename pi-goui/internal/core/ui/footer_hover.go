@@ -154,12 +154,20 @@ func (m *Model) hoverFooter() tea.Cmd {
 
 func (m *Model) updateFooterModels(t *tab) {
 	h := &t.footerHover
-	models := h.models
-	if !h.available {
-		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
-		models = configuredModels(models, patterns)
+	patterns, _ := m.cfg.Settings["enabledModels"].([]any)
+	if h.local && t.draftOnly() {
+		if h.available {
+			h.options, h.width = footerModelOptions(t.footerCatalog.localModels())
+		} else {
+			h.options, h.width = t.footerCatalog.options("model", &t.state, patterns)
+		}
+	} else {
+		models := h.models
+		if !h.available {
+			models = configuredModels(models, patterns)
+		}
+		h.options, h.width = footerModelOptions(models)
 	}
-	h.options, h.width = footerModelOptions(models)
 	m.focusCurrentFooterModel(t)
 }
 
@@ -192,6 +200,11 @@ func (m *Model) toggleFooterModels(t *tab) tea.Cmd {
 		return nil
 	}
 	if h.loading || h.setting || h.failed || h.kind != "model" {
+		return nil
+	}
+	if h.local && t.draftOnly() {
+		h.available = !h.available
+		m.updateFooterModels(t)
 		return nil
 	}
 	if h.local {
@@ -289,11 +302,21 @@ func (m *Model) footerModelKey(t *tab, direction int) tea.Cmd {
 }
 
 func (m *Model) applyFooterOption(t *tab, kind string, o option) tea.Cmd {
+	if t.draftSettingsPending() {
+		return nil
+	}
 	h := &t.footerHover
 	if _, heading := o.Data.(footerProviderHeading); heading {
 		return nil
 	}
-	if t.draftOnly() && ((kind == "model" && o.Value == t.state.Model.Provider+"/"+t.state.Model.ID) || (kind == "thinking" && o.Value == t.state.Thinking)) {
+	if t.draftOnly() {
+		if kind == "model" {
+			if model, ok := o.Data.(session.ModelInfo); ok {
+				m.stageDraftModel(t, model)
+			}
+		} else if kind == "thinking" {
+			m.stageDraftThinking(t, o.Value)
+		}
 		return nil
 	}
 	t.materialized = true
@@ -504,6 +527,9 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 		}
 		if h.local {
 			hint = "Local · click to check"
+			if t.draftOnly() {
+				hint = "Local · set draft"
+			}
 		}
 		cursor := h.visibleModel(start, count)
 		for row, o := range h.options[start:min(len(h.options), start+count)] {
@@ -533,6 +559,12 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 		hint = "Tab: available"
 		if h.local {
 			hint = "Local · Tab: live"
+			if t.draftOnly() {
+				hint = "Local · Tab: all"
+				if h.available {
+					hint = "Tab: default list"
+				}
+			}
 		} else if h.available {
 			hint = "Tab: default list"
 		}
@@ -550,7 +582,7 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 		if _, heading := h.options[start+hover].Data.(footerProviderHeading); !heading {
 			line := box[hover+1]
 			inner := ansi.Strip(ansi.Cut(line, 1, rect.width-1))
-			box[hover+1] = ansi.Cut(line, 0, 1) + render.SidebarHoverText(inner) + ansi.Cut(line, rect.width-1, rect.width)
+			box[hover+1] = ansi.Cut(line, 0, 1) + render.SidebarHoverText(inner, m.cfg.Theme) + ansi.Cut(line, rect.width-1, rect.width)
 		}
 	}
 	lines := strings.Split(view, "\n")

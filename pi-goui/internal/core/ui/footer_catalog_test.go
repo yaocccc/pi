@@ -7,15 +7,50 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"pi-goui/internal/core/session"
 )
+
+func TestSavedDisconnectedFooterSelectionStillValidatesLiveOptions(t *testing.T) {
+	for _, tc := range []struct{ kind, value, op string }{{"model", "fake/two", "set_model"}, {"thinking", "low", "set_thinking_level"}, {"model", "fake/retired", ""}, {"thinking", "max", ""}} {
+		t.Run(tc.value, func(t *testing.T) {
+			m := testModel(t, "")
+			owner := m.addTab(actionFile(t, "existing"))
+			o := option{Value: tc.value}
+			if tc.kind == "model" {
+				o.Data = session.ModelInfo{Provider: "fake", ID: strings.TrimPrefix(tc.value, "fake/")}
+			}
+			owner.footerHover.local = true
+			if m.applyFooterOption(owner, tc.kind, o) == nil || owner.cycle.intent == nil {
+				t.Fatal("saved tab did not request validation")
+			}
+			owner.client, _ = fakeClient(t)
+			owner.resume.pending = false
+			owner.cycle.phase = cycleActive
+			lookup := commandResult(m.runCycleIntent(owner)).(footerReplyMsg)
+			if lookup.reply.op != footerListOp(tc.kind) {
+				t.Fatal("saved preview skipped validation")
+			}
+			set := m.footerReply(lookup)
+			if tc.op == "" {
+				if len(owner.dialogs) != 1 || owner.dialogs[0].kind != tc.kind || owner.cycle.inflight != 0 {
+					t.Fatal("stale option did not fall back to picker")
+				}
+				return
+			}
+			reply := commandResult(set).(footerReplyMsg)
+			if reply.reply.err != nil || reply.reply.op != tc.op || reply.selected.Value != tc.value {
+				t.Fatalf("wrong confirmed selection: %+v", reply)
+			}
+		})
+	}
+}
 
 func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 	for _, tc := range []struct {
-		kind, label, op string
-		available       bool
+		kind, label string
 	}{
-		{"model", "two", "set_model", true}, {"thinking", "low", "set_thinking_level", true},
-		{"model", "retired", "", false}, {"thinking", "max", "", false},
+		{"model", "two"}, {"thinking", "low"},
+		{"model", "retired"}, {"thinking", "max"},
 	} {
 		t.Run(tc.kind+"/"+tc.label, func(t *testing.T) {
 			m := testModel(t, "")
@@ -70,27 +105,13 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 			x, y := box.x+2, box.y+1+row-start
 			m.Update(tea.MouseMotionMsg{X: x, Y: y})
 			m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
-			if owner.cycle.phase != cycleStarting || owner.cycle.intent == nil {
-				t.Fatal("click did not request session")
+			if !owner.draftOnly() || owner.cycle.intent != nil || owner.cycle.inflight != 0 || len(m.pool.clients) != 0 {
+				t.Fatal("click materialized a draft")
 			}
-			owner.client, _ = fakeClient(t)
-			owner.resume.pending = false
-			owner.cycle.phase = cycleActive
-			lookup := commandResult(m.runCycleIntent(owner)).(footerReplyMsg)
-			if lookup.reply.op != footerListOp(tc.kind) {
-				t.Fatalf("applied preview without validation: %s", lookup.reply.op)
-			}
-			set := m.footerReply(lookup)
 			checkScope()
-			if !tc.available {
-				if len(owner.dialogs) != 1 || owner.dialogs[0].kind != tc.kind || owner.cycle.inflight != 0 {
-					t.Fatal("stale option was applied instead of offering live list")
-				}
-				return
-			}
-			reply := commandResult(set).(footerReplyMsg)
-			if reply.reply.err != nil || reply.reply.op != tc.op || reply.selected.Label != tc.label {
-				t.Fatalf("wrong confirmed selection: %+v", reply)
+			if tc.kind == "model" && (owner.draftSettings.model.ID != tc.label || owner.state.Model.ID != tc.label) ||
+				tc.kind == "thinking" && (owner.draftSettings.thinking != tc.label || owner.state.Thinking != tc.label) {
+				t.Fatalf("selection was not staged: %+v", owner.draftSettings)
 			}
 		})
 	}

@@ -4,10 +4,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"encoding/json"
 	"fmt"
+	"github.com/charmbracelet/x/ansi"
 	"os"
 	"path/filepath"
 	"pi-goui/internal/core/render"
 	"pi-goui/internal/core/session"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,8 +31,8 @@ func TestUnifiedSidebarDeduplicatesLiveSessionAndKeepsDraft(t *testing.T) {
 		t.Fatal("merged row did not reuse live session or preserve draft")
 	}
 	m.open("")
-	if m.current().editor.Value() != "draft" || len(m.tabs) != 2 || len(m.sidebarEntries()) != 1 {
-		t.Fatal("New session did not recover the unlisted draft")
+	if m.current().editor.Value() != "draft" || len(m.tabs) != 2 || len(m.sidebarOpenTabs()) != 2 {
+		t.Fatal("New session did not list and recover the existing draft")
 	}
 }
 
@@ -62,6 +64,61 @@ func TestSidebarKeepsSavedTitleWhileOpeningSession(t *testing.T) {
 				t.Fatalf("live title not applied: %q", got)
 			}
 		})
+	}
+}
+
+func TestNewSessionListsOneReusableLocalDraft(t *testing.T) {
+	m := testModel(t, "")
+	m.width, m.height = 120, 36
+	if len(m.sidebarOpenTabs()) != 0 {
+		t.Fatal("startup created an active session")
+	}
+	clickNew := func() {
+		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.sideX() + 3, Y: m.sidebarLayout().NewRow})
+	}
+	clickNew()
+	draft := m.current()
+	clickNew()
+	if l := m.sidebarLayout(); l.OpenCount != 1 || l.HistoryCount != 0 || len(m.tabs) != 1 || m.current() != draft || !strings.Contains(ansi.Strip(m.View().Content), "A quiet place to work.") || !draft.draftOnly() {
+		t.Fatalf("repeated click should keep one local empty conversation: %+v", l)
+	}
+	m.openRecent(actionFile(t, "saved"))
+	if m.current() == draft || len(m.sidebarOpenTabs()) != 2 {
+		t.Fatal("opening history replaced the explicitly opened empty session")
+	}
+	clickNew()
+	if m.current() != draft || len(m.tabs) != 2 || draft.state.File != "" || draft.client != nil {
+		t.Fatal("New session did not return to the same local draft")
+	}
+}
+
+func TestSidebarRecentNameAndOpenSessionStatus(t *testing.T) {
+	m := testModel(t, "")
+	m.width, m.height = 120, 36
+	file := actionFile(t, "loading")
+	m.sidebarHistory = sidebarHistoryState{cwd: m.recentDirectory(), sessions: []session.Summary{{Path: file, ID: "loading", Name: "Saved title"}}}
+	if l := m.sidebarLayout(); l.HistoryCount != 1 || l.OpenCount != 0 {
+		t.Fatalf("blank draft appeared in sidebar: %+v", l)
+	}
+	// Do not run the preview command: both lists must keep the cached name now.
+	m.selectSidebarEntry(m.sidebarRecentEntries()[0])
+	live := m.current()
+	live.unread = 2
+	l := m.sidebarLayout()
+	if l.OpenCount != 1 || l.HistoryCount != 1 || l.OpenStart <= l.NewRow || l.HistoryStart >= l.NewRow {
+		t.Fatalf("unexpected separated layout: %+v", l)
+	}
+	rows := strings.Split(m.View().Content, "\n")
+	side := func(y int) string { return ansi.Cut(ansi.Strip(rows[y]), m.mainWidth(), m.width) }
+	recent, open := side(l.HistoryStart), side(l.OpenStart)
+	if !strings.Contains(recent, "Saved title") || strings.ContainsAny(recent, "+✓") || !strings.Contains(side(l.OpenStart+1), "Saved title") || !strings.Contains(open, "done +2") {
+		t.Fatalf("recent %q, open %q", recent, open)
+	}
+	for _, y := range []int{l.HistoryStart, l.OpenStart, l.OpenStart + 1} {
+		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: m.sideX() + 3, Y: y})
+		if m.current() != live || len(m.tabs) != 1 {
+			t.Fatal("row click duplicated loaded tab")
+		}
 	}
 }
 
@@ -261,8 +318,8 @@ func TestSidebarHistoryHoverFollowsPointer(t *testing.T) {
 	}
 	move(x, layout.HistoryStart)
 	m.Update(sidebarHistoryMsg{generation: m.sidebarHistory.generation, cwd: m.sidebarHistory.cwd, sessions: nil})
-	if h := m.sidebarContext().HistoryHovered; len(h) != 1 || !h[0] {
-		t.Fatal("refresh failed to remap hover to remaining open tab")
+	if h := m.sidebarContext().HistoryHovered; len(h) != 0 {
+		t.Fatal("removed history row retained hover")
 	}
 	if m.View().MouseMode != tea.MouseModeAllMotion {
 		t.Fatal("hover motion events not enabled")
@@ -285,27 +342,33 @@ func TestSidebarHistoryScrollingAndRefresh(t *testing.T) {
 	before := m.sidebarLayout()
 	wheel := tea.MouseWheelMsg{Button: tea.MouseWheelDown, X: m.mainWidth() + 3, Y: before.HistoryStart + before.HistoryCount*render.SidebarHistoryRows - 1}
 	m.Update(wheel)
-	if m.sidebarHistory.offset != 3 || m.sidebarLayout().NewRow != before.NewRow {
+	if m.sidebarHistory.offset != 2 || m.sidebarOpenOffset != 0 || m.sidebarLayout().NewRow != before.NewRow {
 		t.Fatal("history wheel moved open tabs or New session")
 	}
 	for i := 0; i < 20; i++ {
 		m.Update(wheel)
 	}
-	if m.sidebarHistory.offset != 33 {
+	if m.sidebarHistory.offset != 2 {
 		t.Fatal("history did not clamp at bottom")
 	}
 	wheel.Y = before.NewRow
 	m.Update(wheel)
-	if m.sidebarHistory.offset != 33 {
+	if m.sidebarHistory.offset != 2 {
 		t.Fatal("New session wheel scrolled open tabs")
 	}
-	wheel.Y = before.HistoryStart
+	wheel.Y = before.OpenStart
 	m.Update(wheel)
-	if m.sidebarHistory.offset != 33 {
+	if m.sidebarOpenOffset != 3 || m.sidebarHistory.offset != 2 {
 		t.Fatal("open-tab wheel changed history")
 	}
+	for wheel.Y = before.ContextRow; wheel.Y < before.ProjectRow; wheel.Y++ {
+		m.Update(wheel)
+	}
+	if m.sidebarOpenOffset != 3 || m.sidebarHistory.offset != 2 {
+		t.Fatal("stats wheel displaced navigation")
+	}
 	m.Update(sidebarHistoryMsg{generation: m.sidebarHistory.generation, cwd: cwd, sessions: m.sidebarHistory.sessions[:6]})
-	if m.sidebarHistory.offset != 27 {
+	if m.sidebarHistory.offset != 0 {
 		t.Fatal("refresh did not clamp history offset")
 	}
 	m.Update(sidebarHistoryMsg{generation: m.sidebarHistory.generation, cwd: "different", sessions: m.sidebarHistory.sessions})

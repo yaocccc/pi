@@ -92,7 +92,7 @@ func (m *Model) projectRows(d *dialog, p popupLayout) []string {
 	if hint == "" {
 		hint = "Tab: next · Esc: close"
 	}
-	body = append(body, m.paint(strings.Repeat("─", p.inner), m.cfg.Theme.Border), padded(m.paint(render.Clean(hint), m.cfg.Theme.Muted)), padded(render.SidebarHoverText(projectAdd+"  "+projectClose)))
+	body = append(body, m.paint(strings.Repeat("─", p.inner), m.cfg.Theme.Border), padded(m.paint(render.Clean(hint), m.cfg.Theme.Muted)), padded(render.SidebarHoverText(projectAdd+"  "+projectClose, m.cfg.Theme)))
 	if !p.framed {
 		return strings.Split(fitBox(strings.Join(body, "\n"), p.width, p.height), "\n")
 	}

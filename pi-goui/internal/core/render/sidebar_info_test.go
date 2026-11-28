@@ -17,8 +17,8 @@ func TestSidebarModeGeometry(t *testing.T) {
 		if layout.ModeRow != layout.QuotaRow+1 || !strings.Contains(rows[layout.ModeRow], "Mode") || !strings.Contains(rows[layout.ModeRow], mode) {
 			t.Fatal("Mode row not aligned")
 		}
-		if layout.QuotaRow != 2 || !strings.Contains(rows[layout.QuotaRow], "Weekly") {
-			t.Fatal("Mode must not shift quota geometry")
+		if layout.ProjectRow != 5 || layout.ContextRow != 1 || layout.QuotaRow != 2 || layout.ModeRow != 3 || !strings.Contains(rows[layout.QuotaRow], "Weekly") || !strings.Contains(rows[layout.ProjectRow-1], "─") {
+			t.Fatal("stats must precede the separator and project selector")
 		}
 		if strings.Contains(rows[layout.HistoryRow], "RECENTS") || !strings.Contains(rows[layout.NewRow], "+ New") {
 			t.Fatal("Mode shifted history/action geometry incorrectly")
@@ -26,13 +26,13 @@ func TestSidebarModeGeometry(t *testing.T) {
 	}
 }
 
-func TestSidebarModeBelowCredits(t *testing.T) {
-	ctx := SidebarContext{Mode: "ultrafast x8", Quota: &SidebarQuota{}, History: []string{"first", "second", "third", "fourth", "fifth"}}
+func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
+	ctx := SidebarContext{Mode: "ultrafast x8", Quota: &SidebarQuota{}, History: []string{"first", "second", "third", "fourth", "fifth"}, Todo: make([]session.PlanStep, 12), OpenCount: 30, OpenOffset: 22, HistoryOffset: 2}
 	sessions := make([]SessionRow, 30)
 	for i := range sessions {
 		sessions[i] = SessionRow{ID: "1", Name: "Open session"}
 	}
-	for _, height := range []int{1, 2, 3, 8, 16, 24, 40, 60} {
+	for _, height := range []int{1, 2, 3, 4, 5, 6, 7, 8, 16, 24, 40, 60} {
 		for _, width := range []int{8, 16, 24, 36} {
 			layout := SidebarGeometry(height, ctx)
 			raw := Sidebar(session.State{}, sessions, testTheme(), width, height, ctx)
@@ -43,10 +43,10 @@ func TestSidebarModeBelowCredits(t *testing.T) {
 			checkWidth(t, raw, width)
 			if layout.ModeRow >= 0 && layout.ModeRow < height-1 {
 				if layout.ModeRow != layout.QuotaRow+1 || (width >= 9 && !strings.Contains(rows[layout.ModeRow], "Mode")) {
-					t.Fatalf("missing Mode below Credits at %dx%d", width, height)
+					t.Fatalf("missing Mode below Weekly at %dx%d", width, height)
 				}
-				if layout.HistoryStart <= layout.ModeRow {
-					t.Fatal("session cards overlap Mode")
+				if layout.ModeRow >= layout.ProjectRow || layout.ContextRow != 1 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height-1 || layout.NewRow >= height-1 || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height-1 || layout.TodoCount > 0 && layout.TodoStart+layout.TodoCount != height-1 {
+					t.Fatalf("navigation overflows or stats moved: %+v", layout)
 				}
 				value, offset := SidebarModeValue(ctx.Mode, width-4)
 				if value != "" && ansi.Cut(rows[layout.ModeRow], 2+offset, 2+offset+ansi.StringWidth(value)) != value {

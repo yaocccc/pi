@@ -27,15 +27,29 @@ func runCloseCommand(cmd tea.Cmd) bool {
 	}
 	return false
 }
-func TestExitWithMultipleIdleSessionsAndDrafts(t *testing.T) {
+func TestExitClosesOneActiveSessionAtATime(t *testing.T) {
 	m := testModel(t, "")
-	m.addTab("")
-	m.addTab("")
-	for _, other := range m.tabs {
-		other.setValue(fmt.Sprintf("draft-%d", other.id))
+	first := m.current()
+	first.materialized = true
+	draft := m.addTab("")
+	second := m.addTab("")
+	second.materialized = true
+	exit := func() bool { return runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) }
+	m.activate(1)
+	if exit() || len(m.tabs) != 3 {
+		t.Fatal("exit from draft closed an active session")
 	}
-	if !runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) {
-		t.Fatal("Ctrl+D did not quit with idle sessions and drafts")
+	m.activate(2)
+	if exit() || len(m.tabs) != 2 || m.current() != first {
+		t.Fatal("closing one active tab must select the remaining one")
+	}
+	draft.setValue("unsent")
+	if exit() || len(first.dialogs) != 1 {
+		t.Fatal("last close discarded a hidden draft")
+	}
+	first.dialogs[0].selected = 1
+	if !runCloseCommand(m.confirmDialog(first, first.dialogs[0])) {
+		t.Fatal("last active session should exit instance")
 	}
 }
 
@@ -64,16 +78,17 @@ func TestExitBlockedByWorkInAnySession(t *testing.T) {
 					m.activate(0)
 				}
 				focused := m.current()
-				busy.setValue("busy draft")
-				other.setValue("other draft")
+				busy.materialized, other.materialized = true, true
 				tc.work(busy)
 				if runCloseCommand(m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})) {
 					t.Fatal("Ctrl+D quit during in-flight work")
 				}
-				if len(m.tabs) != 2 || m.current() != focused || m.tabs[0] != busy || m.tabs[1] != other ||
-					busy.editor.Value() != "busy draft" || other.editor.Value() != "other draft" ||
-					len(focused.dialogs) != 0 || focused.toast.text != "A session is still working." {
-					t.Fatal("blocked exit changed tabs or drafts, or did not notify the user")
+				if background {
+					if len(m.tabs) != 1 || m.current() != busy {
+						t.Fatal("background work should not prevent closing the idle tab")
+					}
+				} else if len(m.tabs) != 2 || len(focused.dialogs) != 1 || focused.dialogs[0].kind != "close" {
+					t.Fatal("working tab requires confirmation")
 				}
 			})
 		}

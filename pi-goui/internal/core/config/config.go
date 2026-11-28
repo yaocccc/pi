@@ -235,9 +235,11 @@ func Load(cwd string) (Config, error) {
 		errs = append(errs, e)
 	}
 	var frontend struct {
-		Theme             string `json:"theme"`
-		SidebarPosition   string `json:"sidebarPosition"`
-		ResumeLastSession bool   `json:"resumeLastSession"`
+		Theme             string          `json:"theme"`
+		SidebarPosition   string          `json:"sidebarPosition"`
+		ResumeLastSession bool            `json:"resumeLastSession"`
+		Dashboard         json.RawMessage `json:"dashboard"`
+		DashboardWelcome  json.RawMessage `json:"dashboardWelcome"`
 	}
 	frontend.SidebarPosition = c.SidebarPosition
 	if err := readJSON(filepath.Join(c.AgentDir, "goui.json"), &frontend); err != nil {
@@ -249,6 +251,10 @@ func Load(cwd string) (Config, error) {
 			c.SidebarPosition = frontend.SidebarPosition
 		}
 		c.ResumeLastSession = frontend.ResumeLastSession
+		c.Dashboard = loadDashboardLayout(frontend.Dashboard)
+		if err := json.Unmarshal(frontend.DashboardWelcome, &c.DashboardWelcome); err != nil {
+			c.DashboardWelcome = nil
+		}
 		if name := CanonicalThemeName(frontend.Theme); name != "" && name != DefaultThemeName {
 			if theme, err := LoadTheme(c.AgentDir, name); err != nil {
 				errs = append(errs, err)

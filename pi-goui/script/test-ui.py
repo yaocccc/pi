@@ -100,6 +100,14 @@ class Screen:
                         elif final == 'X': self.cells[self.y][self.x:min(self.w, self.x+n)] = [' '] * min(n, self.w-self.x)
                     i += match.end()
                     continue
+                if s[i + 1] == 'M':  # Reverse index (one row up, scroll at top margin)
+                    self.wrap_pending = False
+                    if self.y == self.scroll_top:
+                        self.cells.pop(self.scroll_bottom); self.cells.insert(self.scroll_top, [' '] * self.w)
+                    else:
+                        self.y = max(0, self.y - 1)
+                    i += 2
+                    continue
                 if s[i + 1] in ']P_':
                     end = re.search(r'\x07|\x1b\\', s[i + 2:])
                     if not end: break
@@ -146,6 +154,13 @@ class Harness:
                         TERM='xterm-256color', COLORTERM='truecolor')
         for name in ('home', 'agent', 'cwd'): (root / name).mkdir()
         (root / 'agent/keybindings.json').write_text('{"app.session.resume":["ctrl+y"]}')
+        self.settings = json.dumps({
+            'defaultProvider': 'test', 'defaultModel': 'fixture-model', 'defaultThinkingLevel': 'medium',
+            'enabledModels': ['test/fixture-model']})
+        (root / 'agent/settings.json').write_text(self.settings)
+        (root / 'agent/models.json').write_text(json.dumps({'providers': {'test': {'models': [
+            {'id': model, 'thinkingLevelMap': {'low': 'low', 'medium': 'medium', 'high': 'high'}}
+            for model in ('fixture-model', 'fixture-second')]}}}))
         # Private fake clipboard/viewer: never contact the user's desktop.
         helpers=root/'helpers'; helpers.mkdir()
         def chunk(kind, data):
@@ -190,8 +205,10 @@ class Harness:
         raise AssertionError(description + '\nSCREEN:\n' + self.screen.text)
 
     def visible(self, text): self.wait(lambda: text in self.screen.text, 'Expected visible: ' + text)
-    def cell(self, text):
-        for y, row in enumerate(self.screen.cells):
+    def cell(self, text, last=False):
+        indices = range(len(self.screen.cells))
+        for y in reversed(indices) if last else indices:
+            row = self.screen.cells[y]
             for x in range(len(row)):
                 if ''.join(row[x:]).startswith(text): return x, y
         raise AssertionError('visible text not found: ' + text + '\n' + self.screen.text)
@@ -234,10 +251,47 @@ def acceptance(h):
     h.visible('+ New session'); h.visible('Select…'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
     assert 'Ready' not in h.screen.text
+    sidebar_x, ctx_y = h.cell('CTX')
+    _, project_y = h.cell('Select…')
+    assert project_y == ctx_y + 4, 'Project selector must follow sidebar stats'
+    sidebar = '\n'.join(''.join(row[max(0,sidebar_x-2):]) for row in h.screen.cells)
+    sidebar_rows = sidebar.splitlines()
+    assert ctx_y == 1 and '─' in sidebar_rows[project_y - 1], 'Sidebar stats must precede the separator'
+    assert re.search(r'│\s+Weekly\s', sidebar_rows[ctx_y + 1]) and re.search(r'│\s+Mode\s', sidebar_rows[ctx_y + 2]), 'Sidebar Weekly/Mode rows missing'
     assert not any(label in h.screen.text for label in ('FILES', 'GIT STATUS', 'THEMES', 'PLUGINS')), 'Unexpected sidebar section'
     assert not h.pids(), 'startup must not create a session'
-    h.slash('/thinking medium'); h.wait(lambda: len(h.pids())==1, 'explicit setting must create one session')
-    first = h.pids()[0]
+    h.visible('fixture-model'); h.visible('medium')
+    h.send(b'\x1b[Z'); h.visible('high')  # Shift+Tab: local thinking cycle
+
+    def choose_second_model():
+        h.send(b'\x0c'); h.visible('Enter set · Tab list')
+        assert 'fixture-second' not in h.screen.text, 'enabledModels scope was ignored'
+        h.send(b'\t'); h.visible('fixture-second')  # Full local list, not an RPC request.
+        h.click('fixture-second'); h.send(b'\x1b')
+        h.visible('fixture-second')  # Selection is displayed in the composer.
+
+    choose_second_model()
+    h.send(b'\x10'); h.visible('fixture-model')  # Ctrl+P: cycle within enabledModels
+    choose_second_model()
+    h.slash('/thinking low'); h.visible('low')
+    assert not h.pids() and not list(h.root.rglob('*.jsonl')), 'cold settings wrote a session or started Pi'
+    assert (h.root / 'agent/settings.json').read_text() == h.settings, 'cold settings overwrote shared defaults'
+    h.send('first-real-message\r')
+    h.wait(lambda: len(h.commands('prompt')) == 1, 'first prompt must start a writer and send once')
+    first, = h.pids()
+    commands = [r['command'] for r in h.wire() if r['kind'] == 'command' and r['pid'] == first]
+    prompt, = [c for c in commands if c['type'] == 'prompt']
+    assert prompt['message'] == 'first-real-message', prompt
+    before_prompt = commands[:commands.index(prompt)]
+    for lookup, setting, field, expected in (
+            ('get_available_models', 'set_model', 'modelId', 'fixture-second'),
+            ('get_available_thinking_levels', 'set_thinking_level', 'level', 'low')):
+        settings = [c for c in before_prompt if c['type'] == setting]
+        assert [c[field] for c in settings] == [expected], f'{setting} did not apply the latest draft choice before prompt: {settings}'
+        assert any(c['type'] == lookup for c in before_prompt[:before_prompt.index(settings[0])]), f'{setting} was not validated'
+    h.wait(lambda: any(r['kind'] == 'settings_at_prompt' for r in h.wire()), 'fixture observed first prompt')
+    applied, = [r for r in h.wire() if r['kind'] == 'settings_at_prompt']
+    assert (applied['pid'], applied['provider'], applied['model'], applied['thinking']) == (first, 'test', 'fixture-second', 'low'), applied
     h.visible('0.1% 200/200K')
     sidebar_x, _ = h.cell('Select…')
     h.click('Select…'); h.visible('+ Add Project…')
@@ -254,19 +308,21 @@ def acceptance(h):
     project_file = h.root / 'home/.pi/projects.json'
     assert not project_file.exists(), 'Close must not save a project'
     h.click('Select…'); h.click('+ Add Project…'); h.visible('Name')
-    h.send('Demo'); h.click('+ Add'); h.visible('Demo'); h.click('Demo'); h.visible('+ Add Project…')
+    h.send('Demo'); h.click('+ Add'); h.visible('󰉖 Demo'); h.click('󰉖 Demo'); h.visible('+ Add Project…')
     x,y=h.cell('+ Add Project…'); h.send(f'\x1b[<35;{x+1};{y-2}M')
-    h.visible('Delete'); h.click('Delete'); h.visible('Delete project?')
+    h.visible('删除'); h.click('删除'); h.visible('Delete project?')
     h.send(b'\x1b[B'); h.send(b'\r'); h.visible('Select…')
     assert json.loads(project_file.read_text()) == [] and (h.root / 'cwd').is_dir()
-    x,y=h.cell('fixture-model'); h.send(f'\x1b[<35;{x+1};{y+1}M')
-    h.wait(lambda: bool(h.commands('get_available_models',first)), 'model hover requests options')
-    h.visible('› fixture-model'); h.click('› fixture-model')
-    h.wait(lambda: len(h.commands('set_model',first))==1, 'model popup selection reaches RPC')
-    assert h.commands('set_model',first)[0]['command']['modelId']=='fixture-model'
+    model_lookups = len(h.commands('get_available_models', first))
+    x,y=h.cell('fixture-second', last=True); h.send(f'\x1b[<35;{x+1};{y+1}M')
+    h.wait(lambda: len(h.commands('get_available_models', first)) > model_lookups, 'model hover requests options')
+    h.visible('fixture-model'); h.click('fixture-model')
+    h.wait(lambda: len(h.commands('set_model',first))==2, 'model popup selection reaches RPC')
+    assert h.commands('set_model',first)[-1]['command']['modelId']=='fixture-model'
     h.send('\x1b[<35;1;1M'); h.visible('Message pi')
-    x,y=h.cell('medium'); h.send(f'\x1b[<35;{x+1};{y+1}M')
-    h.wait(lambda: bool(h.commands('get_available_thinking_levels',first)), 'thinking hover requests options')
+    thinking_lookups = len(h.commands('get_available_thinking_levels', first))
+    x,y=h.cell('low', last=True); h.send(f'\x1b[<35;{x+1};{y+1}M')
+    h.wait(lambda: len(h.commands('get_available_thinking_levels', first)) > thinking_lookups, 'thinking hover requests options')
     h.visible('Click to set'); h.click('high')
     h.wait(lambda: len(h.commands('set_thinking_level',first))==2, 'thinking popup selection reaches RPC')
     assert h.commands('set_thinking_level',first)[-1]['command']['level']=='high'
@@ -290,19 +346,19 @@ def acceptance(h):
     h.send(b'\x14'); h.visible('THINKING_VISIBLE_MARKER')
     assert not h.commands('cycle_thinking_level'), 'Ctrl+T must toggle, not cycle'
     h.send(b'\x1b[Z'); h.wait(lambda: len(h.commands('cycle_thinking_level'))==1, 'Shift+Tab must cycle thinking')
-    h.send(b'\x0c'); h.visible('Choose model'); h.send(b'\x1b')
-    h.wait(lambda: 'Choose model' not in h.screen.text, 'model popup cancellation')
+    h.send(b'\x0c'); h.visible('Enter set · Tab list'); h.send(b'\x1b')
+    h.wait(lambda: 'Enter set · Tab list' not in h.screen.text, 'model popup cancellation')
     h.send('line-one'); h.send(b'\x0a'); h.visible('line-one'); h.send('line-two'); h.visible('line-two')
     first_x,first_y=h.cell('line-one'); second_x,second_y=h.cell('line-two')
     assert second_y==first_y+1, 'Ctrl+J must add exactly one visible input row'
     assert h.screen.cells[first_y][99]=='│' and h.screen.cells[second_y][99]=='│', 'Input must align with main-area right edge'
     h.send(b'\x1b[13;2u'); h.send('line-three'); h.visible('line-one'); h.visible('line-three')
-    assert not h.commands('prompt'), 'Ctrl+J / Shift+Enter must not submit'
-    h.send(b'\r'); h.wait(lambda: len(h.commands('prompt'))==1, 'Enter should submit fake prompt')
-    assert h.commands('prompt')[0]['command']['message']=='line-one\nline-two\nline-three'
+    assert len(h.commands('prompt')) == 1, 'Ctrl+J / Shift+Enter must not submit'
+    h.send(b'\r'); h.wait(lambda: len(h.commands('prompt'))==2, 'Enter should submit fake prompt')
+    assert h.commands('prompt')[-1]['command']['message']=='line-one\nline-two\nline-three'
     h.send('你照这个图改 '); h.send(b'\x16'); h.visible('[image1]')
     h.send('，然后参考这个图 '); h.send(b'\x16'); h.visible('[image2]'); h.send(b'\r')
-    h.wait(lambda: len(h.commands('prompt'))==2, 'inline images not submitted')
+    h.wait(lambda: len(h.commands('prompt'))==3, 'inline images not submitted')
     image_prompt=h.commands('prompt')[-1]['command']
     assert image_prompt['message']=='你照这个图改 [image1]，然后参考这个图 [image2]'
     assert len(image_prompt['images'])==2
@@ -312,8 +368,13 @@ def acceptance(h):
     previews=[json.loads(line) for line in opened.read_text().splitlines()]
     assert len(previews)==1 and base64.b64decode(previews[0]['data'])==(h.root/'fixture.png').read_bytes()
     h.slash('/new'); h.pump(.2); assert len(h.pids())==1, '/new should only open the composer'
-    h.slash('/thinking medium'); h.wait(lambda: len(h.pids())==2, 'explicit edit must create the second session')
+    session_files = set(h.root.rglob('*.jsonl'))
+    h.slash('/thinking low'); h.visible('low')
+    assert len(h.pids()) == 1 and set(h.root.rglob('*.jsonl')) == session_files, 'second cold tab wrote a session'
+    h.send('second-real-message\r'); h.wait(lambda: len(h.pids()) == 2, 'second prompt starts its own writer')
     second = h.pids()[1]; assert second != first
+    h.wait(lambda: len(h.commands('prompt', second)) == 1, 'second writer submitted its first prompt')
+    assert h.commands('prompt', second)[0]['command']['message'] == 'second-real-message'
     h.visible(f'Fixture-{second}'); h.send('DRAFT_SECOND_MARKER')
     h.send(b'\x19'); h.visible('Sessions'); h.send(b'\r'); h.visible(f'Fixture-{first}')
     h.control(second, {'type':'message_end','message':{'role':'user','content':[{'type':'text','text':'BACKGROUND_REQUEST_MARKER'}],'timestamp':8999}})
@@ -322,11 +383,16 @@ def acceptance(h):
     h.control(second, {'type':'agent_settled'})
     assert alive(first) and alive(second), 'Switching must not terminate background sessions'
     assert 'BACKGROUND_FINISHED_MARKER' not in h.screen.text, 'Background messages leaked into active session'
-    _,y=h.cell(f'Fixture-{second}')
+    _,new_y=h.cell('+ New session')
+    def open_session_row(name):
+        return next((i for i, cells in enumerate(h.screen.cells) if i > new_y and name in ''.join(cells)[sidebar_x-4:]), None)
+    h.wait(lambda: open_session_row(f'Fixture-{second}') is not None, 'Open session must appear below New session')
+    y=open_session_row(f'Fixture-{second}')
+    h.wait(lambda: 'done' in ''.join(h.screen.cells[y-1])[sidebar_x-4:], 'Completion status must appear directly above the background session title')
     x=h.screen.w-3
     h.send(f'\x1b[<35;{x+1};{y+1}M')
     h.pump(.2)
-    assert '关闭' not in ''.join(h.screen.cells[y]), 'Hover must not expose a session close action'
+    assert '关闭' in ''.join(h.screen.cells[y-1]) and '关闭' not in ''.join(h.screen.cells[y]), 'Close action must appear only on the card header'
     h.send(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m')
     h.visible('DRAFT_SECOND_MARKER'); h.send(b'\x1b[1;5F'); h.visible('BACKGROUND_FINISHED_MARKER')
     h.control(first, {'type':'extension_ui_request','id':'confirm-first','method':'confirm','title':'CONFIRM_FIRST','message':'Confirm from background'})
@@ -355,18 +421,21 @@ def acceptance(h):
     h.send(b'\x1b[<35;1;1M')
     h.control(second, {'type':'agent_start'})
     h.visible(f'Fixture-{second}')
-    h.send(b'\x04'); h.visible('A session is still working.')
-    assert h.p.poll() is None and alive(first) and alive(second), 'Ctrl+D interrupted a working session'
+    h.send(b'\x04')
+    h.visible('DRAFT_SECOND_MARKER')
+    assert h.p.poll() is None and alive(second), 'Ctrl+D closed a background session'
+    h.send(b'\x04'); h.visible('Close this session?'); h.send(b'\x1b')
+    h.visible('DRAFT_SECOND_MARKER')
     h.control(second, {'type':'agent_settled'})
-    h.send(b'\x1b[1;5B'); h.visible('DRAFT_SECOND_MARKER')
-    h.send(b'\x04'); h.wait(lambda: h.p.poll() is not None,'Ctrl+D did not exit',timeout=9)
+    h.send(b'\x04'); h.visible('Close this session?'); h.send(b'\x1b[B\r'); h.wait(lambda: h.p.poll() is not None,'Ctrl+D did not exit',timeout=9)
     assert h.p.returncode == 0, h.p.returncode
     h.wait(lambda: not any(alive(pid) for pid in h.pids()), 'RPC children survived quit',timeout=4)
     assert b'\x1b[?1049l' in h.raw, 'Alternate screen not restored'
     assert termios.tcgetattr(h.slave)==h.original, 'TTY settings not restored'
     assert all(not pathlib.Path(p['path']).exists() for p in previews), 'preview temporary file leaked'
     assert all(r['home']==str(h.root/'home') for r in h.wire() if r['kind']=='start')
-    print('PASS fake PTY: native keys, full history, grouped/framed tools, mouse copy, latest button, parallel sessions, scoped dialogs, resize, cleanup')
+    assert sum(r['command']['message'] == 'first-real-message' for r in h.commands('prompt')) == 1
+    print('PASS fake PTY: cold settings and first prompt, native keys, full history, grouped/framed tools, mouse copy, latest button, parallel sessions, scoped dialogs, resize, cleanup')
 
 
 def main():

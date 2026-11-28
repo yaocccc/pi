@@ -13,7 +13,9 @@ LOCK = threading.Lock()
 STOP = threading.Event()
 THINKING = 'medium'
 BUSY = False
-MODEL = {'id': 'fixture-model', 'name': 'Fixture model', 'provider': 'test', 'contextWindow': 200000}
+MODELS = [{'id': id, 'name': id, 'provider': 'test', 'contextWindow': 200000}
+          for id in ('fixture-model', 'fixture-second')]
+MODEL = MODELS[0]
 ENTRIES = []
 STATE_LOCK = threading.RLock()
 SESSION_FILE = ROOT / f'{PID}.jsonl'
@@ -126,7 +128,7 @@ try:
         elif typ == 'get_commands':
             data = {'commands': []}
         elif typ == 'get_available_models':
-            data = {'models': [MODEL, dict(MODEL, id='fixture-second')]}
+            data = {'models': MODELS}
         elif typ == 'get_available_thinking_levels':
             data = {'levels': ['off', 'low', 'medium', 'high']}
         elif typ == 'set_thinking_level':
@@ -136,12 +138,14 @@ try:
             THINKING = 'high' if THINKING == 'medium' else 'medium'
             data = {'level': THINKING}
         elif typ == 'set_model':
-            MODEL = dict(MODEL, id=c['modelId'])
+            MODEL = next(model for model in MODELS if model['provider'] == c['provider'] and model['id'] == c['modelId'])
+            data = {'model': MODEL, 'thinkingLevel': THINKING}
         elif typ == 'cycle_model':
-            MODEL = dict(MODEL, id='fixture-second' if MODEL['id'] == 'fixture-model' else 'fixture-model')
+            MODEL = MODELS[1 if MODEL == MODELS[0] else 0]
             data = {'model': MODEL, 'thinkingLevel': THINKING}
         elif typ == 'prompt':
             # Persist and publish a complete synthetic turn; never execute text.
+            log('settings_at_prompt', provider=MODEL['provider'], model=MODEL['id'], thinking=THINKING)
             BUSY = True
             content = [{'type': 'text', 'text': c['message']}] + c.get('images', [])
             user = entry('user', content)

@@ -157,7 +157,7 @@ func TestSidebarTodoLatestAndGeometry(t *testing.T) {
 	if strings.Index(rows[layout.TodoStart+1], "✓") != len("│  ") {
 		t.Fatal("todo items must have one space of extra indentation")
 	}
-	if layout.HistoryStart+layout.Capacity*SidebarSessionRows > layout.TodoRow {
+	if layout.HistoryStart+layout.Capacity*SidebarHistoryRows > layout.TodoRow {
 		t.Fatal("session cards overlap todos")
 	}
 	ctx.TodoScroll = 100

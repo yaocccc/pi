@@ -16,12 +16,15 @@ import (
 	"pi-goui/internal/core/session"
 )
 
-// Default positions with empty history and no quota. Use SidebarGeometry for hit tests.
+// Default navigation rows with no project path or history entries.
+// Use SidebarGeometry for hit tests.
 const SidebarNewRow = 6
 const SidebarHistoryStart = 5
 
 // Each history entry occupies one row.
 const SidebarHistoryRows = 1
+
+const projectIcon = "󰉖"
 
 type SessionRow struct {
 	ID, Name, Status  string
@@ -31,6 +34,9 @@ type GitStatus struct {
 	Branch                                 string
 	Staged, Modified, Untracked, Conflicts int
 	Truncated                              bool
+	ChangedFiles                           int
+	AddedLines, DeletedLines               int
+	LinesKnown                             bool
 }
 
 // SidebarQuota contains presentation data only. The caller gates OAuth eligibility
@@ -43,34 +49,34 @@ type SidebarQuota struct {
 	Now              time.Time
 }
 type SidebarContext struct {
-	ProjectName    string
-	ProjectCwd     string
-	ProjectCount   int
-	Directory      string
-	Git            *GitStatus
-	Mode           string
-	Quota          *SidebarQuota
-	History        []string
-	HistoryHovered []bool
-	HistoryOffset  int
-	HistoryDepth   []int
-	HistoryTabs    map[int]int
-	Todo           []session.PlanStep
-	TodoScroll     int // Rows back from the latest steps; zero follows the end.
-	TodoFrame      int // Shared working-message animation frame.
+	ProjectName           string
+	ProjectCwd            string
+	ProjectCount          int
+	Directory             string
+	Git                   *GitStatus
+	Mode                  string
+	Quota                 *SidebarQuota
+	History               []string
+	HistoryHovered        []bool
+	HistoryOffset         int
+	HistoryDepth          []int
+	HistoryTabs           map[int]int
+	OpenCount, OpenOffset int
+	Todo                  []session.PlanStep
+	TodoScroll            int // Rows back from the latest steps; zero follows the end.
+	TodoFrame             int // Shared working-message animation frame.
 }
 type SidebarLayout struct {
 	ProjectRow                                            int
-	ContextRow, QuotaRow, NewRow, Capacity                int
+	OpenStart, OpenCount, OpenOffset                      int
+	ContextRow, QuotaRow, ModeRow, NewRow, Capacity       int
 	HistoryRow, HistoryStart, HistoryCount, HistoryOffset int
-	ModeRow                                               int
 	TodoRow, TodoStart, TodoCount, TodoOffset             int
 }
 
 func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
-	extra := 0
-	quotaRow := -1
-	modeRow := -1
+	const contextRow = 1
+	quotaRow, modeRow, extra := -1, -1, 0
 	if context.Quota != nil {
 		quotaRow = 2
 		extra++
@@ -80,25 +86,36 @@ func SidebarGeometry(height int, context SidebarContext) SidebarLayout {
 		extra++
 	}
 	projectRow := 3 + extra
-	historyStart := projectRow + 2
+	pathRows := 0
 	if context.ProjectCwd != "" {
-		extra++
-		historyStart++
+		pathRows++
 	}
-	todoRow, todoCount := -1, min(10, len(context.Todo), max(0, height-(4+extra)-11-min(1, len(context.History))))
-	todoHeight := 0
+
+	bottom := max(0, height-1)
+	historyStart := SidebarHistoryStart + extra + pathRows
+	historyRow := historyStart - 1
+	todoRow, todoCount := -1, min(10, len(context.Todo), max(0, bottom-historyStart-9-min(1, len(context.History))))
+	end := bottom
 	if todoCount > 0 {
-		todoHeight = todoCount + 1 // Separator followed immediately by steps.
-		todoRow = height - 1 - todoHeight
+		todoRow = end - todoCount - 1 // Separator followed immediately by steps.
+		end = todoRow
 	}
-	historyRow := projectRow + 1
-	capacity := min(10, max(0, height-SidebarNewRow-extra-todoHeight-2))
+	firstNewRow := SidebarNewRow + extra + pathRows
+	capacity := min(10, max(0, end-firstNewRow-1))
+	if context.OpenCount > 0 {
+		capacity = min(capacity, max(0, end-firstNewRow-2-SidebarSessionRows))
+	}
 	historyCount := min(len(context.History), capacity)
-	extra += historyCount * SidebarHistoryRows
-	newRow := SidebarNewRow + extra
+	newRow := firstNewRow + historyCount*SidebarHistoryRows
+	openStart := newRow + 2
+	openCount := min(10, context.OpenCount, max(0, end-openStart)/SidebarSessionRows)
+	if newRow >= end {
+		newRow = -1
+	}
 	return SidebarLayout{
+		OpenStart: openStart, OpenCount: openCount, OpenOffset: min(max(0, context.OpenOffset), context.OpenCount-openCount),
 		ProjectRow: projectRow,
-		ContextRow: 1, QuotaRow: quotaRow, ModeRow: modeRow,
+		ContextRow: contextRow, QuotaRow: quotaRow, ModeRow: modeRow,
 		TodoRow: todoRow, TodoStart: todoRow + 1, TodoCount: todoCount,
 		TodoOffset: max(0, len(context.Todo)-todoCount-max(0, context.TodoScroll)),
 		HistoryRow: historyRow, HistoryStart: historyStart, HistoryCount: historyCount,
@@ -146,20 +163,17 @@ func progressRow(state session.State, theme config.Theme, width int) string {
 	if percent > 0 {
 		filledCells = max(1, int(math.Round(float64(cells)*min(100.0, percent)/100)))
 	}
-	filled := strings.Repeat("━", filledCells)
-	empty := cells - filledCells
-	color := theme.Accent
+	return paint("CTX ", theme.Muted) + progressBar(cells, filledCells, theme) + strings.Repeat(" ", width-4-cells-ansi.StringWidth(right)) + paint(right, theme.Text)
+}
+func progressBar(cells, filledCells int, theme config.Theme) string {
 	dim := theme.Dim
 	if dim == "" {
 		dim = theme.Muted
 	}
-	bar := paint(filled, color) + paint(strings.Repeat("─", empty), dim)
-	return paint("CTX ", theme.Muted) + bar + strings.Repeat(" ", width-4-cells-ansi.StringWidth(right)) + paint(right, theme.Text)
+	return paint(strings.Repeat("━", filledCells), theme.Accent) + paint(strings.Repeat("─", cells-filledCells), dim)
 }
 
-// SidebarModeValue shares the displayed value and its offset within the inner
-// sidebar row with pointer hit testing. The label and separating space are not
-// part of the target, even when the value needs truncation.
+// SidebarModeValue shares the displayed value and its offset with pointer hit testing.
 func SidebarModeValue(mode string, inner int) (value string, offset int) {
 	if inner <= 5 {
 		return "", max(0, inner)
@@ -234,14 +248,7 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 	if len(contexts) > 0 {
 		ctx = contexts[0]
 	}
-	if ctx.HistoryTabs == nil && len(sessions) > 0 {
-		ctx.HistoryTabs = make(map[int]int)
-		ctx.History = append([]string(nil), ctx.History...)
-		for i, s := range sessions {
-			ctx.HistoryTabs[len(ctx.History)] = i
-			ctx.History = append(ctx.History, s.Name)
-		}
-	}
+	ctx.OpenCount = len(sessions)
 	inner := max(0, width-4)
 	border := func(left, right string) string {
 		if width == 1 {
@@ -266,7 +273,9 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 	title := func(s string) string {
 		return lipgloss.NewStyle().Foreground(lipgloss.Color(theme.Text)).Bold(true).Render(s)
 	}
-	rows := []string{border("┌", "┐"), cell(progressRow(state, theme, inner))}
+	rows := []string{border("┌", "┐")}
+	layout := SidebarGeometry(height, ctx)
+	rows = append(rows, cell(progressRow(state, theme, inner)))
 	if q := ctx.Quota; q != nil {
 		rows = append(rows, cell(sidebarPair("Weekly", quotaPercent(q.RemainingPercent)+" "+quotaCountdown(q), inner, theme)))
 	}
@@ -275,19 +284,19 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 		rows = append(rows, cell(sidebarPair("Mode", value, inner, theme)))
 	}
 	rows = append(rows, separator())
-	layout := SidebarGeometry(height, ctx)
 	name := oneLine(ctx.ProjectName)
 	if name == "" {
 		name = "Select…"
 	}
 	suffix := fmt.Sprintf("%d ⌄", ctx.ProjectCount)
 	remaining := inner - ansi.StringWidth(suffix) - 1
-	label := fit(title("󰉖")+" "+paint(name, theme.Text), max(0, remaining-1))
+	label := fit(title(projectIcon)+" "+paint(name, theme.Text), max(0, remaining-1))
 	rows = append(rows, cell(label+strings.Repeat(" ", max(0, remaining-ansi.StringWidth(label)))+paint(suffix, theme.Dim)))
 	rows = append(rows, cell(paint(oneLine(DisplayPath(ctx.ProjectCwd)), theme.Dim)))
 	if ctx.ProjectCwd != "" {
 		rows = append(rows, cell(""))
 	}
+	accent := workbenchAccent(theme)
 	historyRows := layout.HistoryCount * SidebarHistoryRows
 	for row := 0; row < historyRows; row++ {
 		i := layout.HistoryOffset + row/SidebarHistoryRows
@@ -301,16 +310,8 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 		if i < len(ctx.HistoryDepth) {
 			depth = ctx.HistoryDepth[i]
 		}
-		line := sidebarHistoryRow(ctx.History[i], contentWidth, hovered, depth)
-		if tab, ok := ctx.HistoryTabs[i]; ok && tab < len(sessions) {
-			s := sessions[tab]
-			if depth > 0 {
-				s.Name = strings.Repeat("  ", depth-1) + "↳ " + s.Name
-			}
-			if cards := sidebarSessionCards([]SessionRow{s}, contentWidth, 1, ctx.TodoFrame); len(cards) > 0 {
-				line = cards[0]
-			}
-		}
+		line := sidebarHistoryRow(ctx.History[i], contentWidth, hovered, accent, depth)
+
 		if scrollbar {
 			visibleRows := historyRows
 			thumbSize := max(1, visibleRows*layout.HistoryCount/len(ctx.History))
@@ -323,7 +324,27 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 		}
 		rows = append(rows, cell(line))
 	}
-	rows = append(rows, cell(""), cell(NewSessionLabel()), cell(""))
+	rows = append(rows, cell(""), cell(NewSessionLabel(theme)), cell(""))
+	openWidth := inner
+	scrollOpen := len(sessions) > layout.OpenCount && inner >= 2
+	if scrollOpen {
+		openWidth -= 2
+	}
+	for i, card := range sidebarSessionCards(sessions[layout.OpenOffset:], openWidth, layout.OpenCount*SidebarSessionRows, accent) {
+		if scrollOpen {
+			thumb := max(1, layout.OpenCount*layout.OpenCount/len(sessions))
+			start := layout.OpenOffset * (layout.OpenCount - thumb) / (len(sessions) - layout.OpenCount)
+			mark := "│"
+			if i/SidebarSessionRows >= start && i/SidebarSessionRows < start+thumb {
+				mark = "┃"
+			}
+			gutter := " " + ScrollbarMark(mark)
+			s := sessions[layout.OpenOffset+i/SidebarSessionRows]
+			gutter = cardHighlight(gutter, 2, s.Selected, s.Hovered)
+			card += strings.Repeat(" ", max(0, openWidth-ansi.StringWidth(card))) + gutter
+		}
+		rows = append(rows, cell(card))
+	}
 
 	if layout.TodoCount > 0 {
 		for len(rows) < layout.TodoRow {
@@ -369,20 +390,17 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 			rows = append(rows, cell(line))
 		}
 	}
-	contentBottom := max(0, height-1)
-	for len(rows) < contentBottom {
+	for len(rows) < height-1 {
 		rows = append(rows, cell(""))
 	}
-	if len(rows) > contentBottom {
-		rows = rows[:contentBottom]
-	}
+	rows = rows[:height-1]
 	rows = append(rows, border("└", "┘"))
 	return strings.Join(frames.Gradient("sidebar", rows, width, theme), "\n")
 }
 
 // SidebarHoverText shares the RECENTS hover palette with sidebar-style popups.
-func SidebarHoverText(text string) string {
-	return workbenchStyle(ansi.Strip(text), workbenchAccent, false)
+func SidebarHoverText(text string, theme config.Theme) string {
+	return workbenchStyle(ansi.Strip(text), workbenchAccent(theme), false)
 }
 
 // SidebarDetailFrame uses the same text palette and frame gradient as the sidebar.

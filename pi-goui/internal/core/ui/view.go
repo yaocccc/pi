@@ -11,10 +11,11 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 	"pi-goui/internal/core/render"
+	"pi-goui/internal/core/session"
 )
-
 // Transcript content starts at row zero; there is no duplicate session header.
 const transcriptTop = 0
+
 
 // The sidebar keeps its preferred edge; split details always sit immediately
 // to the right of the transcript. On compact screens give details priority.
@@ -180,16 +181,17 @@ func (m *Model) View() tea.View {
 				visible[row-offset] = render.AnimateToolActivity(visible[row-offset], theme, m.frame)
 			}
 		}
+		if !t.selection.dragging && !m.panelResize.dragging {
+			t.doc.DashboardActivityPulse(visible, offset, m.frame)
+		}
 		for i := range visible {
 			visible[i] = m.selectionLine(t, visible[i], offset+i)
 		}
 		m.overlayToolInspect(visible)
 		m.overlayFork(visible)
 		text := strings.Join(visible, "\n")
-		if len(t.state.Items) == 0 && t.promptEcho == nil && !m.showStartupInfo(t) {
-			text = m.welcomeView()
-		}
-		rows := []string{m.transcriptViewport(t, text, t.doc.LineCount(), height)}
+		viewport := m.transcriptViewport(t, text, t.doc.LineCount(), height)
+		rows := []string{m.overlayActivityTooltip(t, viewport, height)}
 		if m.searching != "" {
 			rows = append(rows, m.paint(fitLine(" Find: "+m.search+"▏  · Enter next / Esc close", w), theme.Accent))
 		}
@@ -228,12 +230,14 @@ func (m *Model) View() tea.View {
 		context := m.sidebarContext()
 		layout := render.SidebarGeometry(m.height, context)
 		hovered := m.sidebarSessionHoverIndex(layout)
-		rows := make([]render.SessionRow, len(m.tabs))
-		for row := layout.HistoryOffset; row < layout.HistoryOffset+layout.HistoryCount; row++ {
-			i, live := context.HistoryTabs[row]
-			if !live {
-				continue
-			}
+		open := m.sidebarOpenTabs()
+		rows := make([]render.SessionRow, len(open))
+		names := make(map[int]string)
+		for row, i := range context.HistoryTabs {
+			names[i] = context.History[row]
+		}
+		for n := layout.OpenOffset; n < layout.OpenOffset+layout.OpenCount; n++ {
+			i := open[n]
 			other := m.tabs[i]
 			status := "idle"
 			if other.resume.failed {
@@ -254,7 +258,14 @@ func (m *Model) View() tea.View {
 			if other.unread > 0 {
 				status += fmt.Sprintf(" +%d", other.unread)
 			}
-			rows[i] = render.SessionRow{ID: fmt.Sprint(i + 1), Name: context.History[row], Status: status, Selected: other == t, Hovered: i == hovered}
+			name := names[i]
+			if name == "" {
+				name = session.DisplayName(other.state)
+			}
+			if name == "" && other.explicitNew && other.draftOnly() {
+				name = "New session"
+			}
+			rows[n] = render.SessionRow{ID: fmt.Sprint(i + 1), Name: name, Status: status, Selected: other == t, Hovered: i == hovered}
 		}
 		side := m.overlayExtensions(render.Sidebar(t.state, rows, theme, sw, m.height, context))
 		if m.cfg.SidebarPosition == "left" {
@@ -346,6 +357,12 @@ func (m *Model) inputCursor(t *tab) *tea.Cursor {
 }
 
 func (m *Model) mouse(v tea.Mouse) tea.Cmd {
+	return m.mouseWithHover(v, m.sidebarSessionHoverIndex(m.sidebarLayout()))
+}
+
+// Use the hover state before the press: a click cannot reveal and trigger an
+// otherwise invisible close action in a single event.
+func (m *Model) mouseWithHover(v tea.Mouse, hovered int) tea.Cmd {
 	if v.Button != tea.MouseLeft {
 		return nil
 	}
@@ -395,9 +412,23 @@ func (m *Model) mouse(v tea.Mouse) tea.Cmd {
 		if v.Y == layout.NewRow && v.Y < m.height-1 && newWidth > 0 && v.X >= newX && v.X < newX+newWidth {
 			return m.open("")
 		}
+		if row := v.Y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows && m.sideContainsX(v.X, 2) {
+			open := m.sidebarOpenTabs()
+			idx := open[layout.OpenOffset+row/render.SidebarSessionRows]
+			width := m.sidebarWidth() - 4
+			if len(open) > layout.OpenCount && width >= 2 {
+				width -= 2
+			}
+			start := render.ActiveSessionCloseStart(width)
+			x := v.X - m.sideX() - 2
+			if row%render.SidebarSessionRows == 0 && start >= 0 && x >= start && x < width && hovered == idx {
+				return m.requestCloseSession(m.tabs[idx], false)
+			}
+			return m.activate(idx)
+		}
 		row := v.Y - layout.HistoryStart
 		if row >= 0 && row < layout.HistoryCount && m.sideContainsX(v.X, 2) {
-			entries := m.sidebarEntries()
+			entries := m.sidebarRecentEntries()
 			return m.selectSidebarEntry(entries[layout.HistoryOffset+row])
 		}
 		return nil

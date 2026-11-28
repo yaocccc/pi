@@ -22,6 +22,7 @@ Declare only supported capabilities; nil means absent. Confirm the backend proto
 | `OpenDialog` | `DialogHandler` manages input, confirmation and cancellation through `DialogHost` callbacks |
 | `NewInspector` / `NewInspectorContent` | `Inspector` manages details, interaction, child views and content versions |
 | `NewUsage` | Create an independently owned observer per run, consume authoritative records and return non-duplicated input/output usage; do not depend on an active inspector, UI callbacks or shared mutable containers |
+| `ToolActivity` | Project non-overlapping task turns and usage from final tool results already persisted in the parent session; provide stable task IDs and attribution times for the background Dashboard scan |
 | `NewProjection` / `Tools` | Session projection and optional card/full-detail providers |
 
 [core/ui/extensions.go](../core/ui/extensions.go) is core's only implementation import point, composing a Runtime with `extension.New(extensions.New())`. Other core consumers use neutral interfaces, not the entire Model, concrete type aliases or mutable global registries.

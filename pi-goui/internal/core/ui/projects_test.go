@@ -215,26 +215,25 @@ func TestProjectCwdOpensPickerAndRowsHover(t *testing.T) {
 			checkHover := func(want bool) {
 				t.Helper()
 				rows := strings.Split(m.View().Content, "\n")
-				for _, row := range rows[p.y : p.y+p.height] {
-					x := p.x + m.mainScreenX()
-					if strings.ContainsAny(ansi.Cut(ansi.Strip(row), x, x+p.width), "›>") {
-						t.Fatal("project picker still shows a selection marker")
-					}
-				}
 				for y := p.y + 1; y <= p.y+4; y++ {
-					if strings.Contains(rows[y], "\x1b[48;2;57;64;66m") != (y <= p.y+2) {
-						t.Fatalf("selection background changed at row %d", y)
+					row := rows[y]
+					selected := y <= p.y+2
+					if strings.Contains(row, "\x1b[48;2;82;85;88m") != selected ||
+						strings.Contains(row, "\x1b[48;2;57;64;66m") != (!selected && want) {
+						t.Fatalf("unexpected card background at row %d: %q", y, row)
 					}
-				}
-				if strings.Contains(rows[p.y+3], "\x1b[38;2;183;151;229mSecond") != want ||
-					strings.Contains(rows[p.y+4], "\x1b[38;2;183;151;229m/second") {
-					t.Fatal("only the project name should be emphasized")
+					x := p.x + m.mainScreenX()
+					if strings.Contains(ansi.Cut(ansi.Strip(row), x, x+p.width), "›") != (y == p.y+1) {
+						t.Fatal("only the selected project heading should have the marker")
+					}
 				}
 			}
 			for _, y := range []int{p.y + 3, p.y + 4} {
 				move(p.x+2, y)
 				checkHover(true)
 			}
+			move(p.x+2, p.y+1)
+			checkHover(false) // Hover must not override the selected project's background.
 			move(p.x, p.y)
 			checkHover(false)
 			if d.selected != 0 {

@@ -22,6 +22,7 @@ type Extension interface {
 | `OpenDialog` | `DialogHandler` 管理输入、确认、取消；经 `DialogHost` 回调宿主 |
 | `NewInspector` / `NewInspectorContent` | `Inspector` 管理详情、交互、子页与内容版本 |
 | `NewUsage` | 每轮新建独占观察器，消费权威记录并返回不重复计数的输入/输出用量；不得依赖活跃查看器、UI 回调或共享可变容器 |
+| `ToolActivity` | 从父会话已保存的最终工具结果中提取互不重叠的任务轮次和用量，提供稳定任务 ID 与归属时间；仅在 Dashboard 后台历史扫描中调用 |
 | `NewProjection` / `Tools` | 会话投影与可选卡片/完整详情 Provider |
 
 [core/ui/extensions.go](../core/ui/extensions.go) 是核心唯一实现导入点，只以 `extension.New(extensions.New())` 组装 Runtime。其他核心使用方只消费中立接口，不暴露整个 Model、具体类型别名或可变全局 registry。

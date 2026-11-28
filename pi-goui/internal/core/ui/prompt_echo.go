@@ -88,6 +88,9 @@ func (t *tab) confirmPromptEcho() bool {
 func (m *Model) clearPromptEcho(t *tab, e *promptEcho) {
 	if e != nil && t.promptEcho == e {
 		t.promptEcho = nil
+		if m.showStartupInfo(t) {
+			t.invalidateDocument()
+		}
 		if !t.selection.dragging && !m.panelResize.dragging {
 			m.publishDocument(t, t.nativeDocument)
 		}
