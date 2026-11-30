@@ -60,6 +60,7 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 
 符合条件的 turn_end 冻结快照，后台使用 `ctx.modelRegistry.streamSimple()`、请求时认证及原生 compact 提示/重试；后续 turn_end / agent_before_settle 原子提交摘要与最新计划，保留期间追加消息。仅剩余工作时添加隐藏提醒及 continue:true，不中止主会话、不等待 ctx.compact、不用 sendMessage 重启；空闲结果只等后续边界，不自行写会话或开对话。
 
+- 运行中插入普通消息（`steer`）会取消待提交的压缩摘要，但保留当前计划和步骤状态；以 `CORRECTION:` 开头的消息仍会重置计划。
 - 保留计划/预测历史；完成后新外部任务可重置任务预测，但保留债务与上次压缩时间。输入匹配有界且仅本次运行；旧 SDK 无来源/输入 ID，混合、重复或变形输入保守跳过重置，绕过 input 注入的相同裸消息无法可靠区分。队列图片也必须原样交付：SDK 交付时缩放、转换或省略图片导致内容变化，会保守保留计划，而不是仅凭相同正文重置。
 - 边界 draft **不触发 session_before_compact、session_compact 或原生失败钩子**；依赖钩子否决/观察所有压缩时须关闭 compaction/OCC。手动 /compact 和溢出恢复仍为原生流程。
 - 状态与摘要同批提案，提交后从分支重建；之前纯 custom draft 可保留，已有上下文编辑、custom-message 或 compaction draft 则跳过。后续扩展仍可替换/丢弃提案并负责其修改。

@@ -192,6 +192,9 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		return d.editor.Update("", k)
 	}
 	if match("tui.select.cancel") {
+		if d.project != nil && d.project.startup {
+			return m.finishProject(t, d)
+		}
 		if cmd, handled := m.extensionCancel(t, d); handled {
 			return cmd
 		}

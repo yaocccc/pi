@@ -247,12 +247,12 @@ class Harness:
 
 
 def acceptance(h):
-    h.visible('Tab: next · Esc: close'); h.click('Close')
-    h.visible('+ New session'); h.visible('Select…'); h.visible('󰉖')
+    h.visible('Set up a project'); h.visible('Enter / Esc: create project'); h.send(b'\x1b')
+    h.visible('+ New session'); h.visible('󰉖 cwd'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
     assert 'Ready' not in h.screen.text
     sidebar_x, ctx_y = h.cell('CTX')
-    _, project_y = h.cell('Select…')
+    _, project_y = h.cell('󰉖 cwd')
     assert project_y == ctx_y + 4, 'Project selector must follow sidebar stats'
     sidebar = '\n'.join(''.join(row[max(0,sidebar_x-2):]) for row in h.screen.cells)
     sidebar_rows = sidebar.splitlines()
@@ -293,8 +293,8 @@ def acceptance(h):
     applied, = [r for r in h.wire() if r['kind'] == 'settings_at_prompt']
     assert (applied['pid'], applied['provider'], applied['model'], applied['thinking']) == (first, 'test', 'fixture-second', 'low'), applied
     h.visible('0.1% 200/200K')
-    sidebar_x, _ = h.cell('Select…')
-    h.click('Select…'); h.visible('+ Add Project…')
+    sidebar_x, _ = h.cell('󰉖 cwd')
+    h.click('󰉖 cwd'); h.visible('+ Add Project…')
     assert abs(h.cell('+ Add Project…')[0] - sidebar_x) < 10, 'Project picker must stay in sidebar'
     h.click('+ Add Project…'); h.visible('Name')
     assert abs(h.cell('Name')[0] - sidebar_x) < 10, 'Project form must stay in sidebar'
@@ -306,13 +306,14 @@ def acceptance(h):
     h.click('Close')
     h.wait(lambda: 'Tab: next · Esc: close' not in h.screen.text, 'Back closes the project form')
     project_file = h.root / 'home/.pi/projects.json'
-    assert not project_file.exists(), 'Close must not save a project'
-    h.click('Select…'); h.click('+ Add Project…'); h.visible('Name')
+    assert [p['name'] for p in json.loads(project_file.read_text())] == ['cwd'], 'Close must not save a project'
+    h.click('󰉖 cwd'); h.click('+ Add Project…'); h.visible('Name')
     h.send('Demo'); h.click('+ Add'); h.visible('󰉖 Demo'); h.click('󰉖 Demo'); h.visible('+ Add Project…')
     x,y=h.cell('+ Add Project…'); h.send(f'\x1b[<35;{x+1};{y-2}M')
-    h.visible('删除'); h.click('删除'); h.visible('Delete project?')
-    h.send(b'\x1b[B'); h.send(b'\r'); h.visible('Select…')
-    assert json.loads(project_file.read_text()) == [] and (h.root / 'cwd').is_dir()
+    x,y=h.cell('⋯'); h.send(f'\x1b[<35;{x+1};{y+1}M'); assert '重命名' not in h.screen.text
+    h.click('⋯'); h.visible('置顶'); h.visible('重命名'); h.click('删除'); h.visible('删除项目？')
+    h.send(b'\x1b[A'); h.send(b'\r'); h.visible('󰉖 cwd')
+    assert [p['name'] for p in json.loads(project_file.read_text())] == ['cwd'] and (h.root / 'cwd').is_dir()
     model_lookups = len(h.commands('get_available_models', first))
     x,y=h.cell('fixture-second', last=True); h.send(f'\x1b[<35;{x+1};{y+1}M')
     h.wait(lambda: len(h.commands('get_available_models', first)) > model_lookups, 'model hover requests options')
@@ -416,7 +417,7 @@ def acceptance(h):
     for width in (80,60,132):
         h.resize(width,36); h.pump(.4); h.visible('Message pi')
         assert ' π ' not in h.screen.text, 'Removed top-left session header reappeared'
-        if width<96: assert 'Select…' not in h.screen.text, 'Narrow layout should hide sidebar'
+        if width<96: assert '󰉖 cwd' not in h.screen.text, 'Narrow layout should hide sidebar'
     # The history tooltip can cover the status gutter after rows move.
     h.send(b'\x1b[<35;1;1M')
     h.control(second, {'type':'agent_start'})

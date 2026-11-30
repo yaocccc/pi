@@ -16,6 +16,7 @@ func projectPickerOpen(t *tab) bool {
 func (m *Model) openProjectPicker(t *tab) tea.Cmd {
 	d := m.newDialog("project-picker", "", "")
 	d.selected = m.selectedProject
+	d.moreProject = -1
 	t.dialogs = append(t.dialogs, d)
 	return m.focus(t)
 }
@@ -56,9 +57,9 @@ func (p popupLayout) projectAt(x, y int) int {
 	return -1
 }
 
-func (p popupLayout) onProjectDelete(x, y int) bool {
-	end := p.x + 2 + p.inner
-	return p.projectAt(x, y) >= 0 && (y-p.y)%2 == 1 && x >= end-render.ProjectDeleteWidth(p.inner, true) && x < end
+func (p popupLayout) onProjectMore(x, y int) bool {
+	end := p.x + 2 + p.inner - 1
+	return p.projectAt(x, y) >= 0 && (y-p.y)%2 == 1 && x >= end-render.ProjectMoreWidth(p.inner, true) && x < end
 }
 
 func (m *Model) projectPickerRows(d *dialog, p popupLayout) []string {
@@ -67,22 +68,27 @@ func (m *Model) projectPickerRows(d *dialog, p popupLayout) []string {
 	}
 	theme := m.cfg.Theme
 	hovered := -1
-	deleteHovered := false
+	moreHovered := false
 	if h := m.sidebarHistory; h.pointerKnown {
 		hovered = p.projectAt(h.pointerX, h.pointerY)
-		deleteHovered = p.onProjectDelete(h.pointerX, h.pointerY)
+		moreHovered = p.onProjectMore(h.pointerX, h.pointerY)
+	}
+	if d.moreProject >= p.start && d.moreProject < p.start+p.count {
+		hovered = d.moreProject
 	}
 	var body []string
 	for i := p.start; i < p.start+p.count; i++ {
 		project := m.projects[i]
-		body = append(body, render.ProjectCard(project.Name, render.DisplayPath(project.Cwd), p.inner, i == m.selectedProject, i == d.selected, i == hovered, i == hovered && deleteHovered, theme)...)
+		body = append(body, render.ProjectCard(project.Name, render.DisplayPath(project.Cwd), p.inner, i == m.selectedProject, i == d.selected, i == hovered, i == hovered && moreHovered, theme)...)
 	}
 	action := render.SidebarHoverText("  + Add Project…", theme)
 	if d.selected == len(m.projects) {
 		action = "\x1b[1m" + action + "\x1b[22m"
 	}
 	body = append(body, m.paint(strings.Repeat("─", p.inner), theme.Border), action)
-	return m.projectFrame(body, p)
+	rows := m.projectFrame(body, p)
+	m.paintProjectMore(d, p, rows)
+	return rows
 }
 
 func projectDialogOpen(t *tab) bool {
@@ -118,7 +124,7 @@ func (m *Model) closeProjectPicker(t *tab) tea.Cmd { t.dialogs = t.dialogs[1:]; 
 func (m *Model) chooseProject(t *tab, index int) tea.Cmd {
 	if index == len(m.projects) {
 		t.dialogs = t.dialogs[1:]
-		return m.openProject(t)
+		return m.openProject(t, false)
 	}
 	projects, err := config.UseProject(index, m.projects[index])
 	if err != nil {
@@ -137,7 +143,15 @@ func (m *Model) activateProject(t *tab, index int) tea.Cmd {
 	return tea.Batch(m.closeProjectPicker(t), m.requestSidebarHistory(time.Now()))
 }
 func (m *Model) clickProjectPicker(t *tab, x, y int) tea.Cmd {
-	p := m.projectMenuLayout(t.dialogs[0])
+	d := t.dialogs[0]
+	p := m.projectMenuLayout(d)
+	if d.moreProject >= 0 {
+		if action := p.moreActionAt(d.moreProject, x, y); action >= 0 {
+			return m.chooseProjectAction(t, d, action)
+		}
+		d.moreProject = -1
+		return nil
+	}
 	row := y - p.y
 	index := p.projectAt(x, y)
 	switch {
@@ -146,11 +160,9 @@ func (m *Model) clickProjectPicker(t *tab, x, y int) tea.Cmd {
 	case index >= 0:
 		h := m.sidebarHistory
 		visible := h.pointerKnown && p.projectAt(h.pointerX, h.pointerY) == index
-		if visible && p.onProjectDelete(x, y) {
-			d := m.newDialog("project-delete", "Delete project?", "Remove "+m.projects[index].Name+" from this list? Its directory and sessions will not be deleted.")
-			d.options = []option{{Label: "Cancel", Value: "no"}, {Label: render.ProjectDeleteLabel, Value: "yes", Data: index}}
-			t.dialogs = append([]*dialog{d}, t.dialogs...)
-			return m.focus(t)
+		if visible && p.onProjectMore(x, y) {
+			d.moreProject, d.moreAction = index, 0
+			return nil
 		}
 		return m.chooseProject(t, index)
 	case row == 2+2*p.count:
@@ -180,7 +192,28 @@ func (m *Model) deleteProject(t *tab, index int) tea.Cmd {
 
 func (m *Model) projectPickerKey(t *tab, d *dialog, chord string) tea.Cmd {
 	match := func(a string) bool { return m.cfg.Keys.Match(a, chord) }
+	if d.moreProject >= 0 {
+		if _, _, width := m.projectMenuLayout(d).moreRect(d.moreProject); width == 0 {
+			d.moreProject = -1
+			return nil
+		}
+		switch {
+		case match("tui.select.cancel") || chord == "left":
+			d.moreProject = -1
+		case match("tui.select.up"):
+			d.moreAction = (d.moreAction + len(projectActions) - 1) % len(projectActions)
+		case match("tui.select.down"):
+			d.moreAction = (d.moreAction + 1) % len(projectActions)
+		case match("tui.select.confirm"):
+			return m.chooseProjectAction(t, d, d.moreAction)
+		}
+		return nil
+	}
 	switch {
+	case chord == "right" && d.selected < len(m.projects):
+		if _, _, width := m.projectMenuLayout(d).moreRect(d.selected); width > 0 {
+			d.moreProject, d.moreAction = d.selected, 0
+		}
 	case match("tui.select.cancel"):
 		return m.closeProjectPicker(t)
 	case match("tui.select.confirm"):

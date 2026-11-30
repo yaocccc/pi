@@ -622,7 +622,7 @@ test("native manual compaction refreshes state once; persisted state restores in
   assert.equal(state.requestCount, 5);
 });
 
-for (const kind of ["steering", "model", "leaf"]) test(`real session ${kind} change during summary invalidates pending compaction`, async t => {
+for (const kind of ["steering", "correction", "model", "leaf"]) test(`real session ${kind} change during summary invalidates pending compaction`, async t => {
   let started, finish;
   const ready = new Promise(resolve => { started = resolve; });
   const release = new Promise(resolve => { finish = resolve; });
@@ -631,17 +631,19 @@ for (const kind of ["steering", "model", "leaf"]) test(`real session ${kind} cha
   } });
   const prompt = run();
   await ready;
-  if (kind === "steering") await session.steer("CORRECTION: stop the old plan and report");
+  if (kind === "steering") await session.prompt("Also check the sidebar", { source: "rpc", streamingBehavior: "steer" });
+  else if (kind === "correction") await session.steer("CORRECTION: stop the old plan and report");
   else if (kind === "model") await session.setModel({ ...faux.getModel(), name: "changed model snapshot" });
   else manager.appendContextEdit(manager.getBranch().find(e => e.type === "message").id, null);
   finish();
   await prompt;
   assert.equal(counts.summary, 1);
-  assert.equal(counts.main, kind === "steering" ? 4 : 3);
+  assert.equal(counts.main, kind === "steering" || kind === "correction" ? 4 : 3);
   assert.equal(counts.settled, 1);
   assert.equal(manager.getBranch().filter(e => e.type === "compaction" || e.type === "custom_message").length, 0);
   assert.equal(restoreOnlineState(manager.getBranch()).nativeCompactionCount, 0);
-  if (kind === "steering") assert.deepEqual(restoreOnlineState(manager.getBranch()).plan, []);
+  if (kind === "steering") assert.deepEqual(restoreOnlineState(manager.getBranch()).plan, plan(true));
+  if (kind === "correction") assert.deepEqual(restoreOnlineState(manager.getBranch()).plan, []);
 });
 
 for (const variant of ["split", "replacement", "omission", "previous", "retain-none"]) test(`preparation matches real Pi 1.0.2 native hook: ${variant}`, async t => {
@@ -949,8 +951,7 @@ for (const kind of ["extension-first", "extension-last", "extension-first-model"
     if (!kind.includes("first")) await collision();
     const afterInput = restoreOnlineState(h.manager.getBranch());
     if (kind.startsWith("steer")) {
-      assert.deepEqual(afterInput.plan, [], "existing steering correction is still immediate");
-      assert.equal(afterInput.cacheDebtTokens, 0, "existing correction debt policy is unchanged");
+      assert.deepEqual(afterInput, h.snapshots[0], "queueing a steering message does not reset the current task");
     }
     h.release();
     await running;

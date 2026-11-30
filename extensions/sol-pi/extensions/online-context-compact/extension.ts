@@ -242,9 +242,10 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			if (eligible(ctx)) appendOnlineState(pi, recordProviderRequest(restoreOnlineState(ctx.sessionManager.getBranch()), tokens(ctx)));
 		});
 		pi.on("input", (event, ctx) => {
+			const correction = event.text.startsWith("CORRECTION:");
 			if (event.streamingBehavior && eligible(ctx) && !queueUncertain) {
 				if (event.source === "extension" || event.streamingBehavior === "steer" ||
-					event.text.startsWith("CORRECTION:") || queuedInputs.size >= 128) {
+					correction || queuedInputs.size >= 128) {
 					forgetQueuedInputs(); queueUncertain = true;
 				} else {
 					const key = inputKey([{ type: "text", text: event.text }, ...(event.images ?? [])]);
@@ -252,9 +253,10 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 					queuedInputs.set(key, !queuedInputs.has(key) && anchor ? { session: identity(ctx), anchor } : null);
 				}
 			}
-			if (event.streamingBehavior === "steer" || event.text.startsWith("CORRECTION:")) {
+			if (event.streamingBehavior === "steer" || correction) {
+				// Steering invalidates a pending summary, not the plan it describes.
 				cancel();
-				if (eligible(ctx)) appendOnlineState(pi, recordCorrection(restoreOnlineState(ctx.sessionManager.getBranch())));
+				if (correction && eligible(ctx)) appendOnlineState(pi, recordCorrection(restoreOnlineState(ctx.sessionManager.getBranch())));
 			} else if (event.source !== "extension" && eligible(ctx)) {
 				// Only external user input can hand off a completed task. Tool results,
 				// boundary continuations and extension-injected prompts are not new tasks.

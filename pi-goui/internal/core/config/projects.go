@@ -5,11 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 type Project struct {
 	Name     string `json:"name"`
 	Cwd      string `json:"cwd"`
+	Pinned   bool   `json:"pinned,omitempty"`
 	LastUsed uint64 `json:"lastUsed,omitempty"` // Monotonic operation sequence, assigned under the file lock.
 }
 
@@ -45,14 +47,14 @@ func PreferredProject(projects []Project, cwd string) int {
 }
 
 func AddProject(project Project) ([]Project, error) {
-	return updateProject(-1, project, nil)
+	return updateProject(-1, project, nil, nil)
 }
 
 func UseProject(index int, project Project) ([]Project, error) {
 	if index < 0 {
 		return nil, errors.New("invalid project index")
 	}
-	return updateProject(index, project, nil)
+	return updateProject(index, project, nil, nil)
 }
 
 // DeleteProject removes only the saved registration. Reject a stale picker snapshot
@@ -61,10 +63,41 @@ func DeleteProject(index int, snapshot []Project) ([]Project, error) {
 	if index < 0 || index >= len(snapshot) {
 		return nil, errors.New("invalid project index")
 	}
-	return updateProject(index, snapshot[index], snapshot)
+	return updateProject(index, snapshot[index], snapshot, func(list []Project) []Project { return slices.Delete(list, index, index+1) })
 }
 
-func updateProject(index int, project Project, deleting []Project) (projects []Project, err error) {
+// RenameProject changes registration metadata only, never the project directory.
+func RenameProject(index int, snapshot []Project, name string) ([]Project, error) {
+	if index < 0 || index >= len(snapshot) || strings.TrimSpace(name) == "" || strings.ContainsAny(name, "\r\n") {
+		return nil, errors.New("invalid project name or index")
+	}
+	return updateProject(index, snapshot[index], snapshot, func(list []Project) []Project {
+		list[index].Name = strings.TrimSpace(name)
+		return list
+	})
+}
+
+// ToggleProjectPin moves just the target across the pinned/unpinned boundary.
+// Returning its new index lets callers preserve selection even for identical entries.
+func ToggleProjectPin(index int, snapshot []Project) ([]Project, int, error) {
+	if index < 0 || index >= len(snapshot) {
+		return nil, -1, errors.New("invalid project index")
+	}
+	next := -1
+	projects, err := updateProject(index, snapshot[index], snapshot, func(list []Project) []Project {
+		p := list[index]
+		p.Pinned = !p.Pinned
+		list = slices.Delete(list, index, index+1)
+		next = 0
+		for next < len(list) && list[next].Pinned {
+			next++
+		}
+		return slices.Insert(list, next, p)
+	})
+	return projects, next, err
+}
+
+func updateProject(index int, project Project, snapshot []Project, edit func([]Project) []Project) (projects []Project, err error) {
 	path, err := projectFile()
 	if err != nil {
 		return nil, err
@@ -80,11 +113,11 @@ func updateProject(index int, project Project, deleting []Project) (projects []P
 	if err = readJSON(path, &projects); err != nil {
 		return nil, err
 	}
-	if deleting != nil {
-		if !slices.Equal(projects, deleting) {
+	if snapshot != nil {
+		if !slices.Equal(projects, snapshot) {
 			return nil, errors.New("saved project list has changed")
 		}
-		projects = slices.Delete(projects, index, index+1)
+		projects = edit(projects)
 		return projects, writeFrontendJSON(path, projects)
 	}
 	if index < 0 {

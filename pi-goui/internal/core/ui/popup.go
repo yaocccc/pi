@@ -14,12 +14,13 @@ import (
 // popupLayout is shared by painting and mouse selection. Coordinates are screen
 // cells within the main/chat region; sidebar width is deliberately excluded.
 type popupLayout struct {
-	x, y, width, height, inner       int
-	message                          []string
-	messageStart, messageTotal       int
-	inputRows, optionY, count, start int
-	help, textOnly, framed           bool
-	optionRows                       []popupOptionRow
+	x, y, width, height, inner             int
+	message                                []string
+	messageStart, messageTotal             int
+	inputRows, optionY, count, start       int
+	help, textOnly, framed, startupProject bool
+	renameProject                          bool
+	optionRows                             []popupOptionRow
 }
 
 type popupOptionRow struct {
@@ -65,12 +66,31 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 		available = max(0, m.editorTop(t))
 	}
 	if d.project != nil {
-		p.x, p.width = m.projectDialogWidth(32)
-		p.framed = p.width >= 8 && m.height >= 9
+		p.startupProject = d.project.startup
+		p.renameProject = d.project.renameSnapshot != nil
+		if p.renameProject {
+			p.message = []string{d.title}
+		}
+		paneHeight := m.height
+		if p.startupProject {
+			paneHeight = m.transcriptHeight(m.current())
+			p.width = min(40, max(1, m.mainWidth()-2))
+			p.x = (m.mainWidth() - p.width) / 2
+			if paneHeight >= 11 {
+				p.message = []string{"Set up a project", "No project for this directory."}
+			}
+		} else {
+			p.x, p.width = m.projectDialogWidth(32)
+		}
+		p.framed = p.width >= 8 && paneHeight >= 9
 		p.inner = p.width - 4*boolInset(p.framed)
 		p.inputRows = 1
-		p.height = min(m.height, 7+2*boolInset(p.framed))
-		p.y = m.projectDialogY(p.height)
+		p.height = min(paneHeight, len(p.message)+7-2*boolInset(p.renameProject)+2*boolInset(p.framed))
+		if p.startupProject {
+			p.y = transcriptTop + (paneHeight-p.height)/2
+		} else {
+			p.y = m.projectDialogY(p.height)
+		}
 		return p
 	}
 	if m.mainWidth() < 12 || available < 7 {
@@ -188,6 +208,9 @@ func (m *Model) resizeDialog(d *dialog) {
 		width := p.projectContentWidth()
 		d.editor.Area.SetWidth(width)
 		d.editor.Area.SetHeight(1)
+		if p.renameProject {
+			return
+		}
 		d.project.inactive.Area.SetWidth(width)
 		d.project.inactive.Area.SetHeight(1)
 		return

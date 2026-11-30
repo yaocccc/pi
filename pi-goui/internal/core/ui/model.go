@@ -99,6 +99,7 @@ type dialog struct {
 	options                          []option
 	selected                         int
 	project                          *projectForm
+	moreProject, moreAction          int // picker submenu target (-1 when closed) and highlighted action
 	editor                           input.Editor
 	deadline                         time.Time
 	namedOnly, showPath, reverseSort bool
@@ -426,7 +427,7 @@ func (m *Model) Init() tea.Cmd {
 	t := m.current()
 	if m.promptProjectOnInit {
 		m.promptProjectOnInit = false
-		m.openProject(t) // Init focuses the new dialog below.
+		m.openProject(t, true) // Init focuses the new dialog below.
 	}
 	return tea.Batch(m.start(t), m.focus(t), tick(), m.requestGit(time.Now()), m.requestSidebarHistory(time.Now()), m.requestActivity(time.Now()), m.pollQuota(time.Now()), m.updates.reader.command(m.updateConfig()))
 }
@@ -680,6 +681,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		v.X -= originX
 		m.trackRecentTooltip(v.X, v.Y)
 		m.extensionControls.Hover = m.extensionPopupVisible()
+		if t := m.current(); projectPickerOpen(t) {
+			m.trackProjectMore(t.dialogs[0], v.X, v.Y)
+		}
 		m.mouseMotion(v.Mouse())
 		cmds = append(cmds, m.hoverFooter())
 	case tea.MouseReleaseMsg:
@@ -690,6 +694,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		v.X -= originX
 		if t := m.current(); projectPickerOpen(t) {
 			d := t.dialogs[0]
+			d.moreProject = -1
 			if v.Button == tea.MouseWheelDown {
 				d.selected = min(len(m.projects), d.selected+1)
 			}

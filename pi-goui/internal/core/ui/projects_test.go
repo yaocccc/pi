@@ -26,7 +26,11 @@ func seedProject(t *testing.T, m *Model, p config.Project) {
 func TestStartupProjectFormOnce(t *testing.T) {
 	base := testModel(t, "")
 	open := func(want bool) {
-		m := New(base.opts, base.cfg)
+		opts := base.opts
+		if want {
+			opts.Cwd = t.TempDir()
+		}
+		m := New(opts, base.cfg)
 		defer m.Close()
 		m.Init()
 		tab := m.current()
@@ -35,13 +39,36 @@ func TestStartupProjectFormOnce(t *testing.T) {
 		}
 		if want {
 			d := tab.dialogs[0]
-			if d.project == nil || d.projectEditor(true).Value() != "~" {
-				t.Fatal("missing prefilled project form")
+			if d.project == nil || !d.project.startup || d.projectEditor(false).Value() != filepath.Base(opts.Cwd) || d.projectEditor(true).Value() != render.DisplayPath(m.opts.Cwd) {
+				t.Fatal("missing prefilled startup form")
 			}
+			for _, side := range []string{"left", "right"} {
+				m.cfg.SidebarPosition = side
+				m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+				p := m.popupGeometry(d)
+				if p.width != 40 || p.height != 11 || p.x != (m.mainWidth()-p.width)/2 || p.y != transcriptTop+(m.transcriptHeight(tab)-p.height)/2 {
+					t.Fatalf("startup form not centered with %s sidebar: %+v", side, p)
+				}
+				view := m.View()
+				if !strings.Contains(ansi.Strip(view.Content), "Set up a project") || view.Cursor == nil || view.Cursor.Y != p.y+p.projectFieldRow(false) {
+					t.Fatal("missing startup heading or misplaced name cursor")
+				}
+			}
+			press(m, tea.KeyTab, 0, "")
+			p := m.popupGeometry(d)
+			m.clickProject(tab, d, p.x+4, p.y+p.projectFieldRow(true))
+			if len(tab.dialogs) != 1 || d.project.pathActive || strings.Contains(m.View().Content, "Not now") {
+				t.Fatal("required startup setup was dismissed or path gained focus")
+			}
+			d.editor.SetValue("")
 			press(m, tea.KeyEscape, 0, "")
-			m.Init()
-			if len(tab.dialogs) != 0 || tab.client != nil || tab.materialized {
-				t.Fatal("cancel must leave an unmaterialized draft without reopening")
+			if len(tab.dialogs) != 1 || d.message == "" {
+				t.Fatal("empty name bypassed setup")
+			}
+			d.editor.SetValue("Local")
+			press(m, tea.KeyEscape, 0, "")
+			if len(tab.dialogs) != 0 || m.projects[m.selectedProject].Name != "Local" || m.projects[m.selectedProject].Cwd != m.opts.Cwd || tab.client != nil {
+				t.Fatal("setup did not associate launch directory")
 			}
 		}
 	}
@@ -65,13 +92,23 @@ func TestProjectDeleteHoverAndConfirmation(t *testing.T) {
 			m.openProjectPicker(tab)
 		}
 		p := m.projectMenuLayout(tab.dialogs[0])
-		x, y := p.x+1+p.inner, p.y+1+2*(index-p.start)
+		x, y := p.x+p.inner, p.y+1+2*(index-p.start)
 		m.Update(tea.MouseMotionMsg{X: x + m.mainScreenX(), Y: y + 1})
-		if row := ansi.Strip(m.projectPickerRows(tab.dialogs[0], p)[y-p.y]); !strings.Contains(row, "删除 │") {
+		if row := ansi.Strip(m.projectPickerRows(tab.dialogs[0], p)[y-p.y]); !strings.Contains(row, "⋯  │") {
 			t.Fatalf("missing name-row Delete on hover: %q", row)
 		}
+		m.Update(tea.MouseMotionMsg{X: x + m.mainScreenX(), Y: y})
+		if strings.Contains(ansi.Strip(m.View().Content), "重命名") || p.onProjectMore(x+1, y) || p.onProjectMore(x-1, y) {
+			t.Fatal("hover opened menu or ellipsis padding is clickable")
+		}
 		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
-		if tab.dialogs[0].kind != "project-delete" {
+		if !strings.Contains(ansi.Strip(m.View().Content), "重命名") {
+			t.Fatal("missing menu")
+		}
+		m.Update(tea.MouseMotionMsg{X: x + m.mainScreenX(), Y: y + 1})
+		m.Update(tea.MouseMotionMsg{X: x + m.mainScreenX(), Y: y + 2})
+		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y + 3})
+		if d := tab.dialogs[0]; d.kind != "project-delete" || d.options[0].Label != "删除" || d.options[1].Label != "取消" || d.selected != 1 {
 			t.Fatal("missing confirmation")
 		}
 	}
@@ -81,7 +118,7 @@ func TestProjectDeleteHoverAndConfirmation(t *testing.T) {
 		t.Fatal("default confirmation removed project")
 	}
 	request(0)
-	press(m, tea.KeyDown, 0, "")
+	press(m, tea.KeyUp, 0, "")
 	press(m, tea.KeyEnter, 0, "")
 	if len(m.projects) != 1 || m.selectedProject != 0 || m.projects[0].Name != "Two" {
 		t.Fatal("lost selection after deletion")
@@ -90,12 +127,152 @@ func TestProjectDeleteHoverAndConfirmation(t *testing.T) {
 		t.Fatal("removed directory", err)
 	}
 	request(0)
-	press(m, tea.KeyDown, 0, "")
+	press(m, tea.KeyUp, 0, "")
 	press(m, tea.KeyEnter, 0, "")
 	saved, err := config.LoadProjects()
 	if err != nil || len(saved) != 0 || len(m.projects) != 0 || m.recentDirectory() != m.tabDirectory(tab) || tab.editor.Value() != "draft" {
 		t.Fatal("last project deletion corrupted state", err)
 	}
+}
+
+func TestProjectRenameFromActions(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	seedProject(t, m, config.Project{Name: "One", Cwd: t.TempDir()})
+	seedProject(t, m, config.Project{Name: "Two", Cwd: t.TempDir()})
+	original := append([]config.Project(nil), m.projects...)
+	tab := m.current()
+	m.openProjectPicker(tab)
+	p := m.projectMenuLayout(tab.dialogs[0])
+	x, y := p.x+p.inner, p.y+3 // second project's trigger
+	move := func(x, y int) { m.Update(tea.MouseMotionMsg{X: x + m.mainScreenX(), Y: y}) }
+	move(x, y)
+	move(p.x+2, p.y+1)
+	if tab.dialogs[0].moreProject >= 0 {
+		t.Fatal("leftover submenu after pointer left")
+	}
+	move(x, y)
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y})
+	move(x-2, y+2)
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x - 2, Y: y + 2})
+	d := tab.dialogs[0]
+	if d.project == nil || d.editor.Value() != "Two" || !strings.Contains(ansi.Strip(m.View().Content), "重命名项目") {
+		t.Fatal("missing prefilled rename form")
+	}
+	d.editor.SetValue("discard")
+	press(m, tea.KeyEscape, 0, "")
+	if !projectPickerOpen(tab) || m.projects[1] != original[1] {
+		t.Fatal("cancel changed the project")
+	}
+	press(m, tea.KeyDown, 0, "")
+	press(m, tea.KeyRight, 0, "")
+	press(m, tea.KeyDown, 0, "")
+	press(m, tea.KeyEnter, 0, "")
+	d = tab.dialogs[0]
+	d.editor.SetValue("  ")
+	press(m, tea.KeyEnter, 0, "")
+	if tab.dialogs[0] != d || d.message == "" {
+		t.Fatal("blank name accepted")
+	}
+	d.editor.SetValue("Updated")
+	press(m, tea.KeyEnter, 0, "")
+	original[1].Name = "Updated"
+	saved, err := config.LoadProjects()
+	if err != nil || len(saved) != 2 || saved[0] != original[0] || saved[1] != original[1] || m.projects[1] != saved[1] || m.selectedProject != 0 || !projectPickerOpen(tab) {
+		t.Fatal("rename changed selection/order/other metadata", saved, err)
+	}
+	seedProject(t, m, config.Project{Name: "Third", Cwd: t.TempDir()})
+	if _, err := config.RenameProject(1, saved, "stale"); err == nil {
+		t.Fatal("stale rename accepted")
+	}
+}
+
+func TestProjectActionsFitLastVisibleRow(t *testing.T) {
+	for _, w := range []int{8, 9, 10, 28} {
+		p := popupLayout{x: -30, y: 3, width: w + 4, inner: w, start: 5, count: 4, height: 12}
+		i := p.start + p.count - 1
+		x, y, width := p.moreRect(i)
+		if w < 10 {
+			if width != 0 || p.onProjectMore(p.x+w, p.y+7) {
+				t.Fatal("invisible actions are reachable")
+			}
+			continue
+		}
+		if x <= p.x || x+width >= p.x+p.width || y+len(projectActions) > p.y+p.height-1 {
+			t.Fatalf("actions outside picker: %+v", p)
+		}
+		for n := range projectActions {
+			if p.moreActionAt(i, x+width-1, y+n) != n {
+				t.Fatal("menu action missed")
+			}
+		}
+	}
+}
+
+func TestProjectPinActions(t *testing.T) {
+	m := testModel(t, "")
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 32})
+	for _, name := range []string{"A", "B", "C", "D"} {
+		seedProject(t, m, config.Project{Name: name, Cwd: t.TempDir()})
+	}
+	original := append([]config.Project(nil), m.projects...)
+	m.selectedProject = 1
+	tab := m.current()
+	m.openProjectPicker(tab)
+	d := tab.dialogs[0]
+	open := func(index int) {
+		t.Helper()
+		p := m.projectMenuLayout(d)
+		x, y := p.x+p.inner, p.y+1+2*(index-p.start)
+		move := func(x, y int) { m.Update(tea.MouseMotionMsg{X: x + m.mainScreenX(), Y: y}) }
+		click := func() { m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: y}) }
+		move(x, y)
+		if d.moreProject >= 0 {
+			t.Fatal("hover opened menu")
+		}
+		click()
+		click()
+		if d.moreProject >= 0 {
+			t.Fatal("second click did not toggle closed")
+		}
+		click()
+		move(p.x-1, p.y)
+		if d.moreProject != index {
+			t.Fatal("pointer movement dismissed menu")
+		}
+	}
+	pin := func(i int, wantNames, wantPinned string) {
+		t.Helper()
+		open(i)
+		if m.projects[i].Pinned && !strings.Contains(ansi.Strip(m.View().Content), "取消置顶") {
+			t.Fatal("missing unpin action")
+		}
+		press(m, tea.KeyEnter, 0, "")
+		loaded, err := config.LoadProjects()
+		if err != nil || len(loaded) != len(original) {
+			t.Fatal(loaded, err)
+		}
+		var names, pinned string
+		for j, p := range loaded {
+			names += p.Name
+			if p.Pinned {
+				pinned += p.Name
+			}
+			orig := original[p.Name[0]-'A']
+			if p != m.projects[j] || p.LastUsed != orig.LastUsed || p.Cwd != orig.Cwd {
+				t.Fatal("lost project metadata", p)
+			}
+		}
+		if names != wantNames || pinned != wantPinned || m.projects[m.selectedProject].Name != "B" {
+			t.Fatal(names, pinned, m.selectedProject)
+		}
+	}
+	pin(3, "DABC", "D")
+	if _, _, err := config.ToggleProjectPin(3, original); err == nil {
+		t.Fatal("accepted stale list")
+	}
+	pin(2, "DBAC", "DB")
+	pin(0, "BDAC", "B")
 }
 
 func TestProjectDeletionRejectsStaleSnapshot(t *testing.T) {

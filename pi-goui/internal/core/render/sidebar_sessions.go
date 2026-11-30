@@ -68,32 +68,33 @@ func cardGutter(width int, selected bool) (indent, marker string) {
 	return indent, indent
 }
 
-const ProjectDeleteLabel = "删除"
+const projectMoreLabel = "⋯"
 
-func ProjectDeleteWidth(width int, hovered bool) int {
-	if labelWidth := ansi.StringWidth(ProjectDeleteLabel); hovered && width >= labelWidth+5 {
+func ProjectMoreWidth(width int, hovered bool) int {
+	// Leave room for the menu gutter and its widest action (取消置顶).
+	if labelWidth := ansi.StringWidth(projectMoreLabel); hovered && width >= 10 {
 		return labelWidth
 	}
 	return 0
 }
 
 // ProjectCard renders the picker entry with the same highlights as session cards.
-func ProjectCard(name, path string, width int, active, focused, hovered, deleteHovered bool, theme config.Theme) []string {
+func ProjectCard(name, path string, width int, active, focused, hovered, moreHovered bool, theme config.Theme) []string {
 	nameWidth := max(0, width-2)
-	deleteWidth := ProjectDeleteWidth(width, hovered)
-	if deleteWidth > 0 {
-		nameWidth -= deleteWidth + 1
+	moreWidth := ProjectMoreWidth(width, hovered)
+	if moreWidth > 0 {
+		nameWidth -= moreWidth + 2
 	}
 	name = fit(oneLine(name), nameWidth)
 	path = fit(oneLine(path), max(0, width-2))
 	indent, marker := cardGutter(width, active)
 	heading := workbenchStyle(marker, workbenchAccent(theme), false) + workbenchStyle(name, workbenchText, active)
-	if deleteWidth > 0 {
+	if moreWidth > 0 {
 		color := workbenchMuted
-		if deleteHovered {
-			color = workbenchText
+		if moreHovered {
+			color = workbenchAccent(theme)
 		}
-		heading += strings.Repeat(" ", width-deleteWidth-ansi.StringWidth(heading)) + workbenchStyle(ProjectDeleteLabel, color, false)
+		heading += strings.Repeat(" ", width-moreWidth-1-ansi.StringWidth(heading)) + workbenchStyle(projectMoreLabel, color, false) + " "
 	}
 	return []string{
 		cardHighlight(heading, width, active, hovered || focused),
