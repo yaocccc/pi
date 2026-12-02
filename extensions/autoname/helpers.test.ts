@@ -39,9 +39,12 @@ test("parseNamingDecision accepts only strict decision objects", () => {
     });
     assert.equal(parseNamingDecision('{"action":"rename","name":"x","extra":true}'), undefined);
     assert.equal(parseNamingDecision('rename it'), undefined);
-    assert.equal(validateName("  Build   autoname extension  "), "Build autoname extension");
+});
+
+test("validateName normalizes whitespace without limiting title length", () => {
+    assert.equal(validateName("  修复   API 登录超时  "), "修复 API 登录超时");
     assert.equal(validateName("\nBad\tname"), "Bad name");
-    assert.equal(validateName("x"), undefined);
+    assert.equal(validateName(" "), undefined);
 });
 
 test("provenance is read from the active branch and protects manual names", () => {

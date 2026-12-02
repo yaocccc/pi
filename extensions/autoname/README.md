@@ -37,7 +37,7 @@ export default function (pi: ExtensionAPI) {
 ~~~
 
 - model="auto" 使用当前会话模型，也可指定已配置的 provider/model；未指定 provider 时尝试唯一同名模型。必须自行配置认证。
-- reasoning 可选 minimal/low/medium/high/xhigh/max；冷却从尝试开始计时，失败也消耗窗口。已有名称只在检测到话题切换时更新；请求期间的手动改名、分支/轮次变化和过期结果不会被覆盖。
+- reasoning 可选 minimal/low/medium/high/xhigh/max；冷却从尝试开始计时，失败也消耗窗口。模型自行决定是否改名，中文标题尽量不超过 10 个字。手动名称不会被覆盖，分支或轮次变化后会丢弃过期结果。
 - 命名会读取当前分支上下文、调用模型并可能额外计费。notify=false 仅关闭提示，不关闭命名；要停止请求使用 enabled=false。
 - 模型/认证不可用或命名失败不阻断普通对话。能力保存名称和尝试记录，不直接访问终端、toast 或编辑器。
 
@@ -50,7 +50,7 @@ export default function (pi: ExtensionAPI) {
 
 加载对应 UI 后，成功命名且 notify=true 时会收到：
 ~~~json
-{"type":"extension_ui_request","id":"notice-name-1","method":"notify","notifyType":"info","message":"pi-goui:event:v1:{\"name\":\"autoname.renamed\",\"data\":{\"name\":\"Review worker scheduling\",\"contextTokens\":2048,\"durationMs\":820}}"}
+{"type":"extension_ui_request","id":"notice-name-1","method":"notify","notifyType":"info","message":"pi-goui:event:v1:{\"name\":\"autoname.renamed\",\"data\":{\"name\":\"审查任务调度\",\"contextTokens\":2048,\"durationMs\":820}}"}
 ~~~
 
 只剥离精确 pi-goui:event:v1: 前缀并解析 JSON。name 是会话名，contextTokens 是本次命名请求的上下文 token，durationMs 是耗时；后两项不是主会话总用量。通知无需 extension_ui_response，仅更新所属后端/会话；恢复历史不重复 toast，缺失通知不代表命名失败，畸形/未知事件忽略。

@@ -112,11 +112,10 @@ export function parseNamingDecision(response: string): NamingDecision | undefine
     return undefined;
 }
 
-/** Keep display names single-line, readable, and deliberately short. */
+/** Keep display names single-line and readable. */
 export function validateName(value: string): string | undefined {
     const name = value.replace(/\s+/g, " ").trim();
-    if (name.length < 3 || name.length > 80) return undefined;
-    if (/[\u0000-\u001F\u007F]/.test(name)) return undefined;
+    if (!name || /[\u0000-\u001F\u007F]/.test(name)) return undefined;
     return name;
 }
 

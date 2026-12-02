@@ -49,6 +49,7 @@ test("autoname names a settled primary session even without a UI", { timeout: 5_
             complete: async (_model: any, request: any, options: any) => {
                 assert.ok(options.signal instanceof AbortSignal);
                 assert.match(request.systemPrompt, /保持不变/);
+                assert.match(request.systemPrompt, /尽量不超过 10 个字/);
                 assert.doesNotMatch(request.systemPrompt, /必须返回 rename/);
                 return { content: [{ type: "text", text: '{"action":"rename","name":"自动命名测试"}' }], usage: { input: 1, cacheRead: 0, cacheWrite: 0 }, stopReason: "stop" };
             },

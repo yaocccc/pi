@@ -23,12 +23,9 @@ type ProposedSessionName = {
 };
 
 const buildNamingSystemPrompt = (currentName: string | undefined): string => [
-    "请在内部总结所提供的对话，并判断当前会话名称是否仍然准确、具体地概括了对话。",
+    "根据对话判断是否需要改名。若改名，用简短中文概括主题，尽量不超过 10 个字；否则保持不变。",
     `当前会话名称：${currentName === undefined ? "null（尚未命名）" : JSON.stringify(currentName)}。`,
-    "只能依据所提供的对话和当前会话名称。如果尚未命名且内容仍然过于模糊，或者现有名称已经足够准确，请保持不变。",
-    "只有在尚未命名且已有足够信息，或现有名称明显不准确、过时、不够具体时，才返回最能概括当前对话的简洁中文标题。",
-    "仅返回以下两种 JSON 对象之一，不要使用 Markdown，也不要附加解释：{\"action\":\"keep\"} 或 {\"action\":\"rename\",\"name\":\"简洁的中文标题\"}。",
-    "名称必须具体、单行，并且不超过 80 个字符。",
+    '只返回 JSON：{"action":"keep"} 或 {"action":"rename","name":"新标题"}。',
 ].join("");
 
 const configuredModel = (ctx: ExtensionContext, modelId: string): NamingModel | undefined => {
