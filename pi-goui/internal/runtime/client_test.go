@@ -163,6 +163,17 @@ func TestEnvironmentIsolation(t *testing.T) {
 		t.Fatalf("environment: %s", raw)
 	}
 }
+func TestChildEnvironmentDropsParentNodeIPC(t *testing.T) {
+	t.Setenv("NODE_CHANNEL_FD", "3")
+	t.Setenv("NODE_CHANNEL_SERIALIZATION_MODE", "json")
+	for _, entry := range childEnvironment("") {
+		key, _, _ := strings.Cut(entry, "=")
+		if key == "NODE_CHANNEL_FD" || key == "NODE_CHANNEL_SERIALIZATION_MODE" {
+			t.Errorf("child inherited parent IPC variable %s", key)
+		}
+	}
+}
+
 func TestDeadlineAndConcurrentClose(t *testing.T) {
 	c := testClient(t, "blocked")
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)

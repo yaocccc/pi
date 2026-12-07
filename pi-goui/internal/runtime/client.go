@@ -225,6 +225,9 @@ func childEnvironment(agentDir string) []string {
 		switch key {
 		case "TMUX", "TMUX_PANE", "STY", "WINDOWID", "PI_SESSION_ID", "PI_SESSION_FILE", "PI_GOUI_ASK_QUESTION", "PI_GOUI_PROTOCOL", "PI_UI_PROTOCOL":
 			continue
+		case "NODE_CHANNEL_FD", "NODE_CHANNEL_SERIALIZATION_MODE":
+			// Parent IPC metadata (e.g. PM2) may point at the child's session lock FD.
+			continue
 		case "PI_CODING_AGENT_DIR":
 			if agentDir != "" {
 				continue
