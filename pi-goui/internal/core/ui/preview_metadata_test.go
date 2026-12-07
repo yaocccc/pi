@@ -49,6 +49,7 @@ func TestResumePreviewRestoresMetadataAndStartsQuotaWithoutPi(t *testing.T) {
 			owner := m.addTab(file)
 			owner.state.Model = session.ModelInfo{Provider: "other", ID: "wrong", ContextWindow: 999, BaseURL: "https://wrong.invalid"}
 			owner.setValue("retained draft")
+			m.pollQuota(time.Now()) // Scheduled by Init/tick independently of preview metadata.
 			preview := m.previewSession(owner)
 			if mode == "pending preload" {
 				if preview != nil {
@@ -67,18 +68,19 @@ func TestResumePreviewRestoresMetadataAndStartsQuotaWithoutPi(t *testing.T) {
 			if stats.Input != 100 || stats.Output != 20 || stats.CacheRead != 80 || !stats.HasCost || stats.Cost != .25 || stats.ContextTokens == nil || *stats.ContextTokens != 200 || stats.ContextPercent == nil || *stats.ContextPercent != 2 {
 				t.Fatalf("preview usage/context missing: %+v", stats)
 			}
-			if !m.quotaPending || m.quotaKey == "" || owner.client != nil || len(m.pool.clients) != 0 || owner.resume.authoritative || owner.editor.Value() != "retained draft" || owner.working.Present {
+			if !m.codexPoll.pending || owner.client != nil || len(m.pool.clients) != 0 || owner.resume.authoritative || owner.editor.Value() != "retained draft" || owner.working.Present {
 				t.Fatal("metadata did not trigger quota eligibility, or changed execution/draft authority")
 			}
 			// Eligibility uses the existing quota client; no auth exists in this
 			// isolated agent. Supply a result to exercise the actual UI receiver.
 			remaining, credits := 75.0, 12.5
-			m.Update(quotaMsg{key: m.quotaKey, generation: m.quotaGeneration, snapshot: codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining, Credits: &credits, ResetAt: time.Now().Add(time.Hour)}})
-			if quota := m.displayQuota(); quota.Credits == nil || *quota.Credits != credits || quota.RemainingPercent == nil || *quota.RemainingPercent != remaining {
+			m.Update(quotaMsg{generation: m.codexPoll.generation, snapshot: codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining, Credits: &credits, ResetAt: time.Now().Add(time.Hour)}})
+			if quota := m.displayQuota()[0]; quota.Credits == nil || *quota.Credits != credits || quota.RemainingPercent == nil || *quota.RemainingPercent != remaining {
 				t.Fatal("preview quota credits were not applied")
 			}
 			view := ansi.Strip(m.View().Content)
-			for _, label := range []string{"codex-preview", "high", "2.0% 200/10K", "Weekly", "75%"} {
+			// Plan usage is shown on the dashboard, not beside an open session.
+			for _, label := range []string{"codex-preview", "high", "2.0% 200/10K"} {
 				if !strings.Contains(view, label) {
 					t.Fatalf("metadata %q absent before backend startup: %s", label, view)
 				}
@@ -135,13 +137,12 @@ func TestPreviewModelConfigDoesNotInventLimitsOrTrustBrokenRegistry(t *testing.T
 	}
 }
 
-func TestResolvedUnknownPreviewClearsPreviousQuota(t *testing.T) {
+func TestResolvedUnknownPreviewKeepsLoginQuota(t *testing.T) {
 	m := testModel(t, "")
-	m.quotaKey = "old identity"
 	remaining := 75.0
 	m.quotaSnapshot = codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining}
 	m.Update(m.previewSession(m.current())())
-	if m.quotaKey != "" || m.displayQuota().RemainingPercent != nil {
-		t.Fatal("resolved unknown model kept another session's quota")
+	if rows := m.displayQuota(); len(rows) != 1 || rows[0].RemainingPercent != &remaining {
+		t.Fatal("unknown preview model cleared login quota")
 	}
 }

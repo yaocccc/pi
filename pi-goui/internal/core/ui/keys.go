@@ -40,15 +40,27 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	if len(t.dialogs) > 0 {
 		return m.dialogKey(t, k, chord)
 	}
-	if k.Code == tea.KeyEscape && (t.footerPinned || m.footerHoverKind(t) != "") {
-		m.dismissFooterPopup(t, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY)
+	if k.Code == tea.KeyEscape && t.footerPinned {
+		if _, open := m.settingMenu(t); open {
+			t.footerHover.settings.menu = 0
+			return nil
+		}
+		m.dismissFooterPopup(t)
 		return nil
 	}
-	if match("tui.input.tab") && m.footerHoverKind(t) == "model" {
+	if match("tui.input.tab") && m.footerPopupKind(t) == "model" {
 		return m.toggleFooterModels(t)
 	}
-	if t.footerPinned && m.footerHoverKind(t) == "model" {
+	if m.footerPopupKind(t) == "model" {
 		switch {
+		case match("tui.editor.cursorWordLeft") && pickerControl(t).PickerSetting != nil:
+			return m.stepFooterSetting(t, -1, true)
+		case match("tui.editor.cursorWordRight") && pickerControl(t).PickerSetting != nil:
+			return m.stepFooterSetting(t, 1, true)
+		case match("tui.editor.cursorLeft"):
+			return m.stepFooterSetting(t, -1, false)
+		case match("tui.editor.cursorRight"):
+			return m.stepFooterSetting(t, 1, false)
 		case match("tui.select.up"):
 			return m.footerModelKey(t, -1)
 		case match("tui.select.down"):
@@ -90,7 +102,8 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	// Keyboard editing/navigation ends a mouse gesture; copied text never replaces a draft.
 	t.selection = transcriptSelection{}
 	m.inspector.selection = transcriptSelection{}
-	if t.editor.Jumping() {
+	fullscreen := m.inspectorFullscreen()
+	if !fullscreen && t.editor.Jumping() {
 		return m.editDraft(t, "", k)
 	}
 	// Gate editor actions, including completion/history shortcuts, while leaving
@@ -98,6 +111,9 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	editing := k.Text != "" || match("app.clear") || match("app.editor.external") || match("app.clipboard.pasteImage") || match("app.message.followUp") || match("tui.input.submit") || match("tui.input.tab") || match("tui.input.newLine")
 	for _, action := range m.cfg.Keys.Actions() {
 		editing = editing || (strings.HasPrefix(action, "tui.editor.") && match(action))
+	}
+	if fullscreen && editing {
+		return nil // Only the detail is visible; never edit or send its backdrop.
 	}
 	if editing && m.searching == "" {
 		if blocked, cmd := m.gateSession(t); blocked {
@@ -119,10 +135,10 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		case match("tui.select.cancel"):
 			m.completionHidden = true
 			return nil
-		case match("tui.input.tab"):
+		case match("tui.input.tab") && m.completionIndex >= 0 && m.completionIndex < len(completions):
 			m.complete(t, completions)
 			return nil
-		case match("tui.input.submit"):
+		case match("tui.input.submit") && m.completionIndex >= 0 && m.completionIndex < len(completions):
 			return m.executeCompletion(t, completions)
 		}
 	}
@@ -272,6 +288,9 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 		m.resizeEditor(t)
 		m.completionIndex = 0
 		return cmd
+	}
+	if fullscreen {
+		return nil
 	}
 	before := t.editor.Value()
 	cmd = m.editDraft(t, "", k)
@@ -584,7 +603,10 @@ func (m *Model) slash(t *tab, text string) (tea.Cmd, bool) {
 			p = filepath.Join(m.tabDirectory(t), p)
 		}
 		id := t.id
-		return m.startImagePaste(t, func() tea.Msg { image, err := loadImage(p); return clipboardImageMsg{id: id, image: image, err: err} }, true), true
+		return m.startImagePaste(t, func() tea.Msg {
+			image, err := loadImage(p)
+			return clipboardImageMsg{id: id, image: image, err: err, file: true}
+		}, true), true
 	case "detach":
 		t.clearImages()
 		t.draftRevision++

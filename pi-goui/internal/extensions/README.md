@@ -18,7 +18,7 @@ type Extension interface {
 
 | 能力入口 | 职责 |
 | --- | --- |
-| `NewSession` | 同步、异步更新、侧栏、滚动、轮询、事件及 `ControlView` 控件 |
+| `NewSession` | 同步、异步更新、侧栏、滚动、轮询、事件及 模型选择窗的附加设置 |
 | `OpenDialog` | `DialogHandler` 管理输入、确认、取消；经 `DialogHost` 回调宿主 |
 | `NewInspector` / `NewInspectorContent` | `Inspector` 管理详情、交互、子页与内容版本 |
 | `NewUsage` | 每轮新建独占观察器，消费权威记录并返回不重复计数的输入/输出用量；不得依赖活跃查看器、UI 回调或共享可变容器 |
@@ -48,7 +48,7 @@ WebUI 在网页终端中直接运行同一 TUI，复用上述扩展实现；无�
 - 复合投影的计划取首个非空，隐藏策略取或，指标取首个可用值。历史成功验证后才提交快照；快照拒绝跨实例使用。Worker 回放在初始化/重置时建立独立投影。
 - 每个 Model 一个 Runtime，每个标签、弹窗和工作轮次经工厂创建独立可变状态；ToolViews 是实例级不可变组合，嵌套查看器与降级视图继承同一 Provider。
 - 私有状态改变详情行时，`Inspector.Version()` 必须变化；缓存区分 Provider 身份与版本。异步结果保留原后端、页面及 revision 归属。
-- `Sessions.Control(ctx)` 返回绑定拥有者的控件；点击后的请求只发给该拥有者，不因布局/可见性变化重新匹配。`Sessions.Poll` 才广播。
+- `Sessions.Control(model)` 返回绑定拥有者的 `PickerSetting`（有序选项、标签、页脚后缀、当前值与是否可编辑）；设置请求只发给该拥有者，不因布局/可见性变化重新匹配。`Sessions.Poll` 才广播。
 - 空 slice、缺能力、未知载荷或格式错误不能破坏普通 Pi、codemode 与通用回退。看似协议的用户文本不能被当作命令。
 
 ## RPC 与降级
@@ -60,7 +60,7 @@ WebUI 在网页终端中直接运行同一 TUI，复用上述扩展实现；无�
 | 适配 | 必须保持的边界 |
 | --- | --- |
 | 问卷 | 标准 `extension_ui_request/response` 按对话 ID 归属；取消为 `cancelled:true`，不伪造答案或默认同意。答案权威校验由后端完成。 |
-| Codex 档位 | 每个 TUI 启动仅从公开的 agent `codex-fast.json` 读取一次默认档位。`codex-fast.get/apply/set` 分别发现能力、恢复当前 writer 内存档位、显式保存。缺桥或能力时隐藏控件，不推断档位。 |
+| Codex 档位 | 每个 TUI 启动仅从公开的 agent `codex-fast.json` 读取一次默认档位。`codex-fast.get/apply/set` 分别发现能力、恢复当前 writer 内存档位、显式保存。侧栏不显示档位；未发送草稿中的选择只改实例内存档位，由下一个 writer 在准备阶段用 `set` 保存，保存失败则退回 `apply` 并留给之后的 writer 重试；适配器仅对 `openai-codex` 模型提供 `Fastmode` 选项行和非 x1 后缀。缺桥或能力时隐藏控件，不推断档位。 |
 | Worker | 仅 `worker.transcript`，参数为 `descriptor:{version,id}` 和可选不透明 `cursor`；消费记录及 `reset/more/partial`。路径、文件身份、偏移、限制和游标有效期均由后端验证。 |
 | Worker 展示 | 使用稳定 `phaseCode`，不解析翻译文案；回放只重建展示，不执行任务。不将 Activity 当作完整历史，缺失 end 不代表成功；缺记录回退已有结果，部分记录保留并标记不完整。完整历史和批量事件在后台独占 Replay/投影副本上准备，按原查看器、descriptor 与任务代际提交；坏 header/reset 保留旧正文，后续 completed 不能掩盖错误。 |
 

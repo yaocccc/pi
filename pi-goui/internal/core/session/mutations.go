@@ -49,6 +49,43 @@ func regularSessionPath(path string) (os.FileInfo, error) {
 	return os.Lstat(path)
 }
 
+// MutationIdentity is the on-disk file the user selected, captured before the
+// confirmation is shown. The zero value never matches a file.
+type MutationIdentity struct {
+	path string
+	info os.FileInfo
+}
+
+// CaptureMutationIdentity records which regular, non-symlinked file currently
+// occupies path. It reads only metadata and is safe to call when the selection
+// is made; the content is validated later by InspectSelectedMutationFile.
+func CaptureMutationIdentity(path string) (MutationIdentity, error) {
+	info, err := regularSessionPath(path)
+	if err != nil {
+		return MutationIdentity{}, err
+	}
+	return MutationIdentity{path: path, info: info}, nil
+}
+
+// InspectSelectedMutationFile is InspectMutationFile bound to the identity
+// captured at selection. Call it after acquiring the session lock: a file that
+// replaced the selected one, even a valid copy with the same session ID, is
+// rejected. Native history is append-only, so the owned writer may have grown
+// the selected file but can never have shrunk it.
+func InspectSelectedMutationFile(path, expectedID string, selected MutationIdentity) (*MutationFile, error) {
+	if selected.info == nil || selected.path != path {
+		return nil, errors.New("selected session file identity was not captured")
+	}
+	file, err := InspectMutationFile(path, expectedID)
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(selected.info, file.info) || file.info.Size() < selected.info.Size() {
+		return nil, errors.New("selected session file was replaced; select it again")
+	}
+	return file, nil
+}
+
 func InspectMutationFile(path, expectedID string) (*MutationFile, error) {
 	info, err := regularSessionPath(path)
 	if err != nil {

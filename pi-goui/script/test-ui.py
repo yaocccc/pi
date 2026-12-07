@@ -251,20 +251,19 @@ def acceptance(h):
     h.visible('+ New session'); h.visible('󰉖 cwd'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
     assert 'Ready' not in h.screen.text
-    sidebar_x, ctx_y = h.cell('CTX')
-    _, project_y = h.cell('󰉖 cwd')
-    assert project_y == ctx_y + 4, 'Project selector must follow sidebar stats'
+    sidebar_x, project_y = h.cell('󰉖 cwd')
     sidebar = '\n'.join(''.join(row[max(0,sidebar_x-2):]) for row in h.screen.cells)
-    sidebar_rows = sidebar.splitlines()
-    assert ctx_y == 1 and '─' in sidebar_rows[project_y - 1], 'Sidebar stats must precede the separator'
-    assert re.search(r'│\s+Weekly\s', sidebar_rows[ctx_y + 1]) and re.search(r'│\s+Mode\s', sidebar_rows[ctx_y + 2]), 'Sidebar Weekly/Mode rows missing'
+    assert project_y == 0, 'The project selector must lead the sidebar without padding'
+    assert not re.search(r'│\s+(CTX|Mode|Weekly|Codex|Claude)\s', sidebar), 'Context, Mode and plan usage must not be in the sidebar'
     assert not any(label in h.screen.text for label in ('FILES', 'GIT STATUS', 'THEMES', 'PLUGINS')), 'Unexpected sidebar section'
     assert not h.pids(), 'startup must not create a session'
-    h.visible('fixture-model'); h.visible('medium')
+    h.visible('fixture-model(medium)')
     h.send(b'\x1b[Z'); h.visible('high')  # Shift+Tab: local thinking cycle
 
+    # The picker has no key legend; its thinking row identifies it on screen.
+    picker = lambda: re.search(r'│ Thinking +\S', h.screen.text)
     def choose_second_model():
-        h.send(b'\x0c'); h.visible('Enter set · Tab list')
+        h.send(b'\x0c'); h.wait(picker, 'model picker opens')
         assert 'fixture-second' not in h.screen.text, 'enabledModels scope was ignored'
         h.send(b'\t'); h.visible('fixture-second')  # Full local list, not an RPC request.
         h.click('fixture-second'); h.send(b'\x1b')
@@ -314,20 +313,28 @@ def acceptance(h):
     h.click('⋯'); h.visible('置顶'); h.visible('重命名'); h.click('删除'); h.visible('删除项目？')
     h.send(b'\x1b[A'); h.send(b'\r'); h.visible('󰉖 cwd')
     assert [p['name'] for p in json.loads(project_file.read_text())] == ['cwd'] and (h.root / 'cwd').is_dir()
-    model_lookups = len(h.commands('get_available_models', first))
+    lookups = lambda: tuple(len(h.commands(op, first)) for op in ('get_available_models', 'get_available_thinking_levels'))
+    before = lookups()
     x,y=h.cell('fixture-second', last=True); h.send(f'\x1b[<35;{x+1};{y+1}M')
-    h.wait(lambda: len(h.commands('get_available_models', first)) > model_lookups, 'model hover requests options')
+    h.pump(.3)
+    assert not picker() and lookups() == before, 'Hover must not open or query the picker'
+    h.send(f'\x1b[<0;{x+1};{y+1}M\x1b[<0;{x+1};{y+1}m')
+    h.wait(lambda: lookups()[0] > before[0], 'click loads available models')
     h.visible('fixture-model'); h.click('fixture-model')
     h.wait(lambda: len(h.commands('set_model',first))==2, 'model popup selection reaches RPC')
     assert h.commands('set_model',first)[-1]['command']['modelId']=='fixture-model'
-    h.send('\x1b[<35;1;1M'); h.visible('Message pi')
-    thinking_lookups = len(h.commands('get_available_thinking_levels', first))
-    x,y=h.cell('low', last=True); h.send(f'\x1b[<35;{x+1};{y+1}M')
-    h.wait(lambda: len(h.commands('get_available_thinking_levels', first)) > thinking_lookups, 'thinking hover requests options')
-    h.visible('Click to set'); h.click('high')
-    h.wait(lambda: len(h.commands('set_thinking_level',first))==2, 'thinking popup selection reaches RPC')
-    assert h.commands('set_thinking_level',first)[-1]['command']['level']=='high'
-    h.send('\x1b[<35;1;1M')
+    h.send(b'\x1b'); h.visible('Message pi')
+    h.wait(lambda: re.search(r'0\.1% 200/200K · (\S+ \S+ · )?fixture-model\(low\)', h.screen.text), 'context usage precedes the branch and model in the footer')
+    h.click('fixture-model(low)')
+    h.wait(lambda: re.search(r'│ Thinking +low ▾ │', h.screen.text), 'live thinking setting is ready')
+    x,y=h.cell('Thinking')
+    h.send(f'\x1b[<65;{x+1};{y+1}M')  # wheel down over the row: next level
+    h.visible('fixture-model(medium)')
+    h.wait(lambda: re.search(r'│ Thinking +medium ▾ │', h.screen.text), 'wheel step applied')
+    h.click('Thinking'); h.wait(lambda: re.search(r'│ > medium │', h.screen.text), 'thinking dropdown opens on click')
+    h.click('  high '); h.visible('fixture-model(high)')
+    assert [c['command']['level'] for c in h.commands('set_thinking_level',first)] == ['low','medium','high']
+    h.send(b'\x1b'); h.send('\x1b[<35;1;1M')
     h.send(b'\x1b[1;5H'); h.visible('PRECOMPACTION_USER_MARKER'); h.visible('PRECOMPACTION_ASSISTANT_MARKER')
     h.send(b'\x1b[1;5F'); h.visible('POSTCOMPACTION_MARKER')
     assert 'TOOL_DEEP_LINE' not in h.screen.text, 'Tool output must begin collapsed'
@@ -347,12 +354,13 @@ def acceptance(h):
     h.send(b'\x14'); h.visible('THINKING_VISIBLE_MARKER')
     assert not h.commands('cycle_thinking_level'), 'Ctrl+T must toggle, not cycle'
     h.send(b'\x1b[Z'); h.wait(lambda: len(h.commands('cycle_thinking_level'))==1, 'Shift+Tab must cycle thinking')
-    h.send(b'\x0c'); h.visible('Enter set · Tab list'); h.send(b'\x1b')
-    h.wait(lambda: 'Enter set · Tab list' not in h.screen.text, 'model popup cancellation')
+    h.send(b'\x0c'); h.wait(picker, 'model picker opens'); h.send(b'\x1b')
+    h.wait(lambda: not picker(), 'model popup cancellation')
     h.send('line-one'); h.send(b'\x0a'); h.visible('line-one'); h.send('line-two'); h.visible('line-two')
     first_x,first_y=h.cell('line-one'); second_x,second_y=h.cell('line-two')
     assert second_y==first_y+1, 'Ctrl+J must add exactly one visible input row'
-    assert h.screen.cells[first_y][99]=='│' and h.screen.cells[second_y][99]=='│', 'Input must align with main-area right edge'
+    main_edge = sidebar_x - 3  # Project icon is two cells inside the sidebar.
+    assert h.screen.cells[first_y][main_edge]=='│' and h.screen.cells[second_y][main_edge]=='│', 'Input must align with main-area right edge'
     h.send(b'\x1b[13;2u'); h.send('line-three'); h.visible('line-one'); h.visible('line-three')
     assert len(h.commands('prompt')) == 1, 'Ctrl+J / Shift+Enter must not submit'
     h.send(b'\r'); h.wait(lambda: len(h.commands('prompt'))==2, 'Enter should submit fake prompt')

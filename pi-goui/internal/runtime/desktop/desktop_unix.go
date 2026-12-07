@@ -274,14 +274,20 @@ func ReadDesktopRecords(agentDir string) []Record {
 		return nil
 	}
 	defer dir.Close()
-	entries, _ := dir.ReadDir(1024) // Bound local discovery work and memory.
+	// The registry is shared by every agent and keeps entries of crashed
+	// hosts, so read it to the end; paging only bounds the memory per step.
 	var records []Record
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".json") {
-			if record, ok := recordFromRoot(root, agentDir, strings.TrimSuffix(entry.Name(), ".json")); ok {
-				records = append(records, record)
+	for {
+		entries, err := dir.ReadDir(256)
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".json") {
+				if record, ok := recordFromRoot(root, agentDir, strings.TrimSuffix(entry.Name(), ".json")); ok {
+					records = append(records, record)
+				}
 			}
 		}
+		if err != nil {
+			return records
+		}
 	}
-	return records
 }

@@ -148,7 +148,7 @@ func TestPanelResizeIndependentRuntimePreferences(t *testing.T) {
 		t.Fatal("fullscreen has resize handle")
 	}
 	fresh := inspectorFixture(t)
-	if fresh.sidebarWidth() != 32 {
+	if fresh.sidebarWidth() != 30 {
 		t.Fatal("preference persisted")
 	}
 	fresh.openInspector("write-1")

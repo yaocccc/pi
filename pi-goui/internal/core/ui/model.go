@@ -6,12 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"pi-goui/internal/core/claude"
 	"pi-goui/internal/core/codex"
 	"pi-goui/internal/core/config"
 	"pi-goui/internal/core/input"
@@ -28,7 +28,6 @@ type Options struct {
 }
 type tab struct {
 	footerPinned                                                                   bool
-	footerDismissed                                                                string
 	extensions                                                                     extensionSession
 	footerHover                                                                    footerHoverState
 	footerCatalog                                                                  *footerCatalog
@@ -86,8 +85,6 @@ type tab struct {
 }
 type command struct{ Name, Description string }
 type dialog struct {
-	liveModels                       []session.ModelInfo
-	availableScope, modelsLoading    bool
 	themeBefore                      *config.Theme
 	cwd                              *cwdCompletion
 	extension                        dialogExtension
@@ -113,6 +110,7 @@ type Model struct {
 	selectedProject               int
 	promptProjectOnInit           bool
 	sidebarHistory                sidebarHistoryState
+	usageHover                    usageHoverState
 	sidebarOpenOffset             int
 	resumePreload                 resumePreloadState
 	branchEpoch                   uint64
@@ -129,12 +127,9 @@ type Model struct {
 	git                           gitReader
 	quota                         *codex.Client
 	quotaSnapshot                 codex.Snapshot
-	quotaStartup                  codex.Identity
-	quotaStartupTab               int
-	quotaKey                      string
-	quotaGeneration               uint64
-	quotaPending                  bool
-	quotaChecked                  time.Time
+	claudeQuota                   *claude.Client
+	claudeSnapshot                claude.Snapshot
+	codexPoll, claudePoll         quotaPoll
 	gitInfo                       *render.GitStatus
 	gitCwd                        string
 	gitPending, gitWithLines      bool
@@ -149,7 +144,6 @@ type Model struct {
 	lastEscape, lastClear         time.Time
 	frame                         int
 	extensions                    *extensionRuntime
-	extensionControls             extensionControls
 }
 
 // The pool also owns clients created by a tea.Cmd that finishes during shutdown.
@@ -218,6 +212,7 @@ func New(opts Options, cfg config.Config) *Model {
 	m := &Model{opts: opts, cfg: cfg, width: 100, height: 30, pool: &clientPool{clients: map[*rpc.Client]bool{}}}
 	m.imagePreviews = &imagepreview.Store{}
 	m.quota = codex.New(cfg.AgentDir)
+	m.claudeQuota = claude.New(cfg.AgentDir)
 	m.updates.reader = newUpdateReader()
 	m.activity.ctx, m.activity.cancel = context.WithCancel(context.Background())
 	if !opts.NoSession {
@@ -238,7 +233,7 @@ func New(opts Options, cfg config.Config) *Model {
 		m.worktreeCwd = m.tabDirectory(m.current())
 		m.worktreeCache = loadWorktreeStatus(worktreeDiskPath(cfg.AgentDir, m.worktreeCwd), time.Now())
 	}
-	if (m.activity.cached || m.worktreeCache != nil || m.quotaSnapshot.RemainingPercent != nil) && m.showStartupInfo(m.current()) {
+	if (m.activity.cached || m.worktreeCache != nil || m.quotaSnapshot.RemainingPercent != nil || m.claudeSnapshot.Weekly.RemainingPercent != nil) && m.showStartupInfo(m.current()) {
 		m.document(m.current())
 	}
 	return m
@@ -251,6 +246,7 @@ func (m *Model) Close() error {
 	}
 	m.fileReader.close()
 	m.quota.Close()
+	m.claudeQuota.Close()
 	m.git.close()
 	return errors.Join(m.pool.close(), m.preferenceSaves.close(m.cfg.AgentDir))
 }
@@ -308,7 +304,7 @@ func (m *Model) activate(i int) tea.Cmd {
 	}
 	if t := m.current(); t != nil {
 		t.editor.Area.Blur()
-		// An unfinished drag must never consume another session's release.
+		t.footerHover.settings.menu = 0
 		if t.selection.dragging {
 			t.selection = transcriptSelection{}
 		}
@@ -391,7 +387,6 @@ type eventMsg struct {
 	closed bool
 }
 type replyMsg struct {
-	modelPicker   *dialog
 	client        *rpc.Client
 	generation    uint64
 	file          string
@@ -471,6 +466,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch v := msg.(type) {
 	case documentResult:
 		m.receiveDocument(v)
+	case levelsReply:
+		m.receiveLevels(v)
 	case footerReplyMsg:
 		cmds = append(cmds, m.footerReply(v))
 	case activityMsg:
@@ -494,10 +491,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case filesMsg:
 		m.receiveFiles(v)
 	case quotaMsg:
-		m.quotaPending = false
-		key, _ := m.quotaIdentity()
-		if v.generation == m.quotaGeneration && v.key == key && v.key == m.quotaKey {
+		if m.codexPoll.receive(v.generation) {
 			m.quotaSnapshot = v.snapshot
+			m.refreshDashboard()
+		}
+	case usageHoverMsg:
+		m.receiveUsageHover(v)
+	case claudeQuotaMsg:
+		if m.claudePoll.receive(v.generation) {
+			m.claudeSnapshot = v.snapshot
 			m.refreshDashboard()
 		}
 	case worktreePreviewMsg:
@@ -632,7 +634,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if v.err != nil {
 				t.status = v.err.Error()
-				if m.clipboardTarget == nil {
+				if v.file {
+					// An explicit path names its own source; pasting unrelated
+					// clipboard text into the draft would not recover it.
+					t.notify(v.err.Error())
+				} else if m.clipboardTarget == nil {
 					m.clipboardTarget = t
 					cmds = append(cmds, tea.ReadClipboard)
 				}
@@ -653,6 +659,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.key(v))
 	case tea.PasteMsg:
 		if t := m.current(); t != nil {
+			if m.inspectorFullscreen() && len(t.dialogs) == 0 {
+				break
+			}
 			if m.searching != "" && len(t.dialogs) == 0 {
 				m.search += render.Clean(v.Content)
 				m.find(t, 1)
@@ -672,20 +681,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseClickMsg:
 		v.X -= originX
 		hovered := -1
-		if m.sideContainsX(v.X, 2) {
+		if m.sideContentContainsX(v.X) {
 			hovered = m.sidebarSessionHoverIndex(m.sidebarLayout())
 		}
-		m.trackRecentTooltip(v.X, v.Y)
-		cmds = append(cmds, m.mouseWithHover(v.Mouse(), hovered))
+		if projectPickerOpen(m.current()) {
+			// The picker tests whether its action was painted before this press.
+			cmds = append(cmds, m.mouseWithHover(v.Mouse(), hovered))
+			m.trackRecentTooltip(v.X, v.Y)
+		} else {
+			m.trackRecentTooltip(v.X, v.Y)
+			cmds = append(cmds, m.mouseWithHover(v.Mouse(), hovered))
+		}
 	case tea.MouseMotionMsg:
 		v.X -= originX
 		m.trackRecentTooltip(v.X, v.Y)
-		m.extensionControls.Hover = m.extensionPopupVisible()
+		cmds = append(cmds, m.trackUsageHover(v.X, v.Y))
 		if t := m.current(); projectPickerOpen(t) {
 			m.trackProjectMore(t.dialogs[0], v.X, v.Y)
 		}
 		m.mouseMotion(v.Mouse())
-		cmds = append(cmds, m.hoverFooter())
 	case tea.MouseReleaseMsg:
 		v.X -= originX
 		m.trackRecentTooltip(v.X, v.Y)
@@ -705,16 +719,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.sidebarHistory.tooltip = nil
 		m.sidebarHistory.pointerKnown, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = true, v.X, v.Y
-		if m.extensionPopupVisible() {
-			break
-		}
-		if m.footerHoverKind(m.current()) != "" {
+		if m.footerPopupKind(m.current()) != "" {
 			delta := 0
 			if v.Button == tea.MouseWheelUp {
 				delta = -1
 			}
 			if v.Button == tea.MouseWheelDown {
 				delta = 1
+			}
+			if cmd, handled := m.wheelFooterSetting(m.current(), delta); handled {
+				cmds = append(cmds, cmd)
+				break
 			}
 			m.scrollFooterPopup(m.current(), delta)
 			break
@@ -746,7 +761,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				t.editor.Scroll(delta)
 				break
 			}
-			if m.sideContainsX(v.X, 0) {
+			if m.sideContainsX(v.X) {
 				layout := m.sidebarLayout()
 				if m.scrollExtensions(t, layout, v.Y, delta) {
 					// The adapter consumed the wheel event.
@@ -790,7 +805,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.sidebarHistory.pointerKnown {
 		m.sidebarHistory.pointerX += originX - m.mainScreenX()
 	}
-	cmds = append(cmds, m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
+	cmds = append(cmds, m.ensureFooterLevels(m.current()), m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
 	if t := m.current(); renderNow && t != nil && t.dirty {
 		if t.streamDirty {
 			if _, tick := msg.(tickMsg); tick {
@@ -905,7 +920,7 @@ func (m *Model) scroll(t *tab, delta int) {
 func (m *Model) editTarget(t *tab, action string, msg tea.Msg) tea.Cmd {
 	if len(t.dialogs) > 0 {
 		d := t.dialogs[0]
-		if d.kind == "help" || d.kind == "confirm" || d.kind == "close" || d.kind == "session-send-confirm" || !d.extension.FocusInput() {
+		if d.kind == "help" || d.kind == "confirm" || d.kind == "close" || d.kind == "session-send-confirm" || !d.extension.FocusInput() || m.popupGeometry(d).inputRows == 0 {
 			return nil
 		}
 		before := d.editor.Value()
@@ -960,12 +975,6 @@ func (m *Model) focus(t *tab) tea.Cmd {
 	return t.editor.Area.Focus()
 }
 func (m *Model) reply(t *tab, v replyMsg) tea.Cmd {
-	if d := v.modelPicker; d != nil {
-		d.modelsLoading = false
-		if !slices.Contains(t.dialogs, d) {
-			return nil
-		}
-	}
 	if v.op == "prompt" {
 		t.sending = false
 		if v.err != nil {
@@ -999,33 +1008,6 @@ func (m *Model) reply(t *tab, v replyMsg) tea.Cmd {
 		t.revision++
 	}
 	switch v.op {
-	case "get_available_models":
-		var data struct{ Models []session.ModelInfo }
-		if err := json.Unmarshal(v.data, &data); err != nil || data.Models == nil {
-			t.notify("Pi did not return an available model list")
-			return nil
-		}
-		d := v.modelPicker
-		if d == nil {
-			d = m.newDialog("model", "Choose model", "")
-			t.dialogs = append(t.dialogs, d)
-		}
-		d.liveModels = data.Models
-		m.showPickerModels(d, v.modelPicker != nil)
-	case "get_available_thinking_levels":
-		var data struct{ Levels []string }
-		if err := json.Unmarshal(v.data, &data); err != nil {
-			t.status = err.Error()
-			return nil
-		}
-		d := m.newDialog("thinking", "Thinking level", "Select a thinking intensity for this session")
-		for i, level := range data.Levels {
-			d.options = append(d.options, option{Label: level, Value: level})
-			if level == t.state.Thinking {
-				d.selected = i
-			}
-		}
-		t.dialogs = append(t.dialogs, d)
 	case "get_fork_messages":
 		var data struct {
 			Messages []struct{ EntryID, Text string }
@@ -1116,11 +1098,12 @@ func (m *Model) status(t *tab) string {
 	if t.readOnly() {
 		return t.ownershipStatus()
 	}
+	if t.resume.failed {
+		// Cleanup of the failed backend must not hide why the session is not connected.
+		return "● " + t.status
+	}
 	if t.cycle.phase == cycleClosing {
 		return "Finishing session…"
-	}
-	if t.resume.failed {
-		return "● " + t.status
 	}
 	if t.dead {
 		return "● stopped · " + t.status

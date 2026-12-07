@@ -3,6 +3,7 @@ package ui
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -14,7 +15,8 @@ func TestFooterModelsGroupedByProvider(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	tab := m.current()
-	tab.footerHover = footerHoverState{kind: "model", active: "model"}
+	tab.footerPinned = true
+	tab.footerHover = footerHoverState{kind: "model"}
 	m.footerReply(footerReplyMsg{kind: "model", reply: replyMsg{id: tab.id, data: json.RawMessage(`{"models":[{"id":"b1","provider":"beta"},{"id":"a1","provider":"alpha"},{"id":"b2","provider":"beta"}]}`)}})
 	want := []string{"alpha", "a1", "beta", "b1", "b2"}
 	if len(tab.footerHover.options) != len(want) {
@@ -34,28 +36,31 @@ func TestFooterModelsGroupedByProvider(t *testing.T) {
 	}
 }
 
-func TestFooterHoverClickSelection(t *testing.T) {
+// The picker names the setting on the left and its current value on the right.
+var thinkingRow = regexp.MustCompile(`Thinking +high`)
+
+func TestFooterPopupClickSelection(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	tab := m.current()
 	c, _ := fakeClient(t)
 	tab.client = c
 	tab.state.Thinking = "high"
-	tab.footerHover = footerHoverState{kind: "thinking", options: []option{{Label: "low", Value: "low"}, {Label: "high", Value: "high"}}}
-	rect := m.inputFooter(tab).thinking
-	m.Update(tea.MouseMotionMsg{X: rect.x, Y: rect.y})
-	if !strings.Contains(ansi.Strip(m.View().Content), "› high") {
-		t.Fatal("missing current option")
+	tab.footerHover = footerHoverState{kind: "model", options: []option{{Label: "fake", Value: "fake"}}, settings: footerSettings{ready: true, levels: []option{{Label: "low", Value: "low"}, {Label: "high", Value: "high"}}}}
+	rect := m.inputFooter(tab).model
+	m.Update(tea.MouseClickMsg{X: rect.x, Y: rect.y, Button: tea.MouseLeft})
+	if !thinkingRow.MatchString(ansi.Strip(m.View().Content)) {
+		t.Fatal("missing current thinking level")
 	}
 	m.Update(tea.MouseWheelMsg{X: rect.x, Y: rect.y, Button: tea.MouseWheelDown})
 	if tab.footerHover.setting || tab.state.Thinking != "high" {
 		t.Fatal("wheel changed setting")
 	}
 	m.Update(tea.MouseMotionMsg{X: rect.x, Y: rect.y + 1})
-	if !strings.Contains(ansi.Strip(m.View().Content), "Click to set") {
+	if m.footerPopupKind(tab) == "" || !thinkingRow.MatchString(ansi.Strip(m.View().Content)) {
 		t.Fatal("popup disappeared inside editor")
 	}
-	box, _, _ := m.footerPopup(tab, "thinking")
+	box, _, _ := m.footerPopup(tab, "model")
 	if box.y+box.height != rect.y || box.y+box.height <= m.editorTop(tab) {
 		t.Fatal("popup should extend into editor and anchor above footer")
 	}
@@ -64,30 +69,40 @@ func TestFooterHoverClickSelection(t *testing.T) {
 	if m.View().Content == beforeHover {
 		t.Fatal("hover did not highlight option")
 	}
-	if m.footerHoverKind(tab) != "thinking" {
+	if m.footerPopupKind(tab) != "model" {
 		t.Fatal("popup disappeared on entry")
 	}
 	m.Update(tea.MouseWheelMsg{X: box.x + 2, Y: box.y + 1, Button: tea.MouseWheelDown})
 	if tab.footerHover.setting {
 		t.Fatal("popup wheel changed setting")
 	}
-	cmd := m.mouse(tea.Mouse{X: box.x + 2, Y: box.y + 1, Button: tea.MouseLeft})
-	if cmd == nil {
-		t.Fatal("option not clickable")
+	row := m.settingRect(tab, false)
+	if cmd := m.mouse(tea.Mouse{X: row.x, Y: row.y, Button: tea.MouseLeft}); cmd != nil || tab.footerHover.setting {
+		t.Fatal("opening the dropdown should not set")
 	}
-	if m.footerHoverKind(tab) != "" {
-		t.Fatal("popup remained open after selection")
+	menu, open := m.settingMenu(tab)
+	if !open {
+		t.Fatal("setting row did not open its dropdown")
+	}
+	m.Update(tea.MouseMotionMsg{X: box.x - 5, Y: box.y - 10})
+	if _, open = m.settingMenu(tab); !open || m.footerPopupKind(tab) != "model" || tab.selection.dragging || m.panelResize.dragging {
+		t.Fatal("pointer leaving closed the dropdown")
+	}
+	cmd := m.mouse(tea.Mouse{X: menu.x + 2, Y: menu.y + 1, Button: tea.MouseLeft})
+	if cmd == nil || !tab.footerPinned {
+		t.Fatal("choice did not apply and keep the picker open")
 	}
 	reply := commandResult(cmd).(footerReplyMsg)
 	if reply.reply.op != "set_thinking_level" || reply.selected.Value != "low" {
 		t.Fatalf("wrong selection: %+v", reply)
 	}
+	m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
 	m.Update(tea.MouseMotionMsg{X: box.x - 1, Y: rect.y + 1})
-	if strings.Contains(ansi.Strip(m.View().Content), "Click to set") {
+	if m.footerPopupKind(tab) != "" {
 		t.Fatal("popup remained after moving left within editor")
 	}
 	m.Update(tea.MouseMotionMsg{X: rect.x, Y: rect.y + 1})
-	if m.footerHoverKind(tab) != "" {
+	if m.footerPopupKind(tab) != "" {
 		t.Fatal("closed popup reopened without hovering a label")
 	}
 }
@@ -101,18 +116,11 @@ func TestIdleFooterBrowsingIsLocal(t *testing.T) {
 			footer := m.inputFooter(owner)
 			rect := footer.model
 			if kind == "thinking" {
-				rect = footer.thinking
+				rect.x += rect.width - 1
 			}
 			m.Update(tea.MouseMotionMsg{X: rect.x, Y: rect.y})
-			box, _, _ := m.footerPopup(owner, kind)
-			m.Update(tea.MouseMotionMsg{X: box.x + 1, Y: box.y + 1})
-			view := ansi.Strip(m.View().Content)
-			hint := "Click label to open"
-			if kind == "model" {
-				hint = "Local · Tab: all"
-			}
-			if !strings.Contains(view, hint) || strings.Contains(view, "Loading…") || len(owner.footerHover.options) != 0 {
-				t.Fatal("new, disconnected tab should offer to open a menu, not invent or load options")
+			if owner.footerPinned || owner.footerHover.kind != "" || strings.Contains(ansi.Strip(m.View().Content), "No local model preview") {
+				t.Fatal("motion opened the picker or loaded local options")
 			}
 			if owner.cycle.phase != cycleIdle || owner.cycle.intent != nil || owner.client != nil || owner.cycle.inflight != 0 {
 				t.Fatal("footer hover started Pi")
@@ -121,12 +129,8 @@ func TestIdleFooterBrowsingIsLocal(t *testing.T) {
 			if !owner.draftOnly() || owner.cycle.intent != nil {
 				t.Fatal("opening the local picker started a session")
 			}
-			if kind == "model" {
-				if !owner.footerPinned || len(owner.dialogs) != 0 {
-					t.Fatal("clicking the model label should pin its popup")
-				}
-			} else if len(owner.dialogs) != 1 || owner.dialogs[0].kind != kind {
-				t.Fatal("opening the local picker must not start or list a session")
+			if !owner.footerPinned || len(owner.dialogs) != 0 || len(owner.footerHover.options) != 0 || !strings.Contains(ansi.Strip(m.View().Content), "No local model preview") {
+				t.Fatal("either end of label must pin the same picker")
 			}
 		})
 	}
@@ -167,38 +171,50 @@ func TestPinnedModelOutsideClickDismisses(t *testing.T) {
 	if !owner.footerPinned {
 		t.Fatal("clicking inside closed popup")
 	}
+	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	if !owner.footerPinned {
+		t.Fatal("moving outside closed the popup")
+	}
+	click(0, 0)
+	if owner.footerPinned {
+		t.Fatal("outside click failed to dismiss popup")
+	}
 	click(label.x, label.y)
-	if owner.footerPinned || m.footerHoverKind(owner) != "" {
+	click(label.x, label.y)
+	if owner.footerPinned || m.footerPopupKind(owner) != "" {
 		t.Fatal("outside click failed to dismiss popup")
 	}
 }
 
-func TestEscapeDismissesFooterHoverUntilReentry(t *testing.T) {
+func TestEscapeDismissesPickerAndHoverDoesNotReopen(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	owner := m.current()
+	owner.client, _ = fakeClient(t)
 	r := m.inputFooter(owner).model
 	hover := tea.MouseMotionMsg{X: r.x, Y: r.y}
 	m.Update(hover)
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	m.Update(hover)
-	if m.footerHoverKind(owner) != "" {
-		t.Fatal("dismissed hover reopened under stationary pointer")
+	if owner.cycle.inflight != 0 || owner.footerPinned || owner.footerHover.kind != "" {
+		t.Fatal("hover opened the picker or queried Pi")
 	}
+	m.Update(tea.MouseClickMsg{X: r.x, Y: r.y, Button: tea.MouseLeft})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	inflight := owner.cycle.inflight
+	m.Update(hover)
 	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
 	m.Update(hover)
-	if m.footerHoverKind(owner) != "model" {
-		t.Fatal("reentering the model label should reopen hover")
+	if owner.footerPinned || owner.cycle.inflight != inflight {
+		t.Fatal("moving back over the label reopened the picker or queried Pi")
 	}
 }
 
-func TestMaterializedBlankHoverTabLoadsAndKeepsAvailableList(t *testing.T) {
+func TestMaterializedBlankPickerTabLoadsAndKeepsAvailableList(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	owner := m.current()
 	owner.materialized = true
 	r := m.inputFooter(owner).model
-	m.Update(tea.MouseMotionMsg{X: r.x, Y: r.y})
+	m.Update(tea.MouseClickMsg{X: r.x, Y: r.y, Button: tea.MouseLeft})
 	owner.footerHover = footerHoverState{} // Idle release; pointer hasn't moved.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if owner.cycle.intent == nil || !owner.footerHover.loading {
@@ -207,24 +223,33 @@ func TestMaterializedBlankHoverTabLoadsAndKeepsAvailableList(t *testing.T) {
 	owner.client, _ = fakeClient(t)
 	owner.cycle.phase, owner.cycle.primed = cycleActive, true
 	owner.resume.pending, owner.resume.authoritative = false, true
-	m.Update(commandResult(m.runCycleIntent(owner)))
+	_, next := m.Update(commandResult(m.runCycleIntent(owner)))
+	if msg, ok := commandResult(next).(levelsReply); ok {
+		m.Update(msg)
+	} else {
+		t.Fatal("missing live level lookup")
+	}
 	if !owner.footerHover.available || len(owner.footerHover.options) == 0 || m.releaseReady(owner) {
 		t.Fatal("available list not retained on idle blank session")
 	}
 	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
+	if m.releaseReady(owner) {
+		t.Fatal("moving away should keep the picker and its client")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
 	if !m.releaseReady(owner) {
-		t.Fatal("leaving the popup should allow idle release")
+		t.Fatal("closing the popup should allow idle release")
 	}
 }
 
-func TestHoverTabTogglesLiveModelScope(t *testing.T) {
+func TestPickerTabTogglesLiveModelScope(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	owner := m.current()
 	owner.client, _ = fakeClient(t)
 	m.cfg.Settings["enabledModels"] = []any{"fake/one", "fake/missing"}
 	r := m.inputFooter(owner).model
-	m.Update(tea.MouseMotionMsg{X: r.x, Y: r.y})
+	m.Update(tea.MouseClickMsg{X: r.x, Y: r.y, Button: tea.MouseLeft})
 	m.footerReply(footerReplyMsg{kind: "model", reply: replyMsg{id: owner.id, client: owner.client, data: json.RawMessage(`{"models":[{"provider":"fake","id":"one"},{"provider":"fake","id":"two"}]}`)}})
 	for i, want := range []int{2, 3, 2} { // Includes provider heading.
 		if i > 0 {
@@ -242,28 +267,31 @@ func TestFooterLookupSwitchAndRetry(t *testing.T) {
 	tab := m.current()
 	tab.client, _ = fakeClient(t)
 	footer := m.inputFooter(tab)
-	m.Update(tea.MouseMotionMsg{X: footer.model.x, Y: footer.model.y})
-	m.Update(tea.MouseMotionMsg{X: footer.thinking.x, Y: footer.thinking.y})
+	click := func() { m.Update(tea.MouseClickMsg{X: footer.model.x, Y: footer.model.y, Button: tea.MouseLeft}) }
+	click()
+	m.Update(tea.MouseMotionMsg{X: footer.model.x + footer.model.width - 1, Y: footer.model.y})
 	if tab.cycle.inflight != 1 || !strings.Contains(ansi.Strip(m.View().Content), "Loading…") {
 		t.Fatal("loading must correspond to one pending lookup")
 	}
 	reply := footerReplyMsg{kind: "model", reply: replyMsg{id: tab.id, client: tab.client, err: errors.New("offline")}}
-	cmd := m.footerReply(reply)
-	if cmd == nil || !tab.footerHover.loading || tab.footerHover.kind != "thinking" || tab.cycle.inflight != 1 {
-		t.Fatal("failed model lookup did not service current thinking control")
+	if m.footerReply(reply) != nil || tab.cycle.inflight != 0 || !strings.Contains(ansi.Strip(m.View().Content), "Options unavailable") {
+		t.Fatal("failed lookup did not offer retry")
 	}
-	reply = cmd().(footerReplyMsg)
-	reply.reply.data = json.RawMessage(`{`)
-	if m.footerReply(reply) != nil || m.hoverFooter() != nil || tab.cycle.inflight != 0 || !strings.Contains(ansi.Strip(m.View().Content), "Re-hover to retry") {
-		t.Fatal("invalid payload should offer a retry without repeatedly fetching during hover")
-	}
-	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
-	m.Update(tea.MouseMotionMsg{X: footer.thinking.x, Y: footer.thinking.y})
+	click()
+	click()
 	if !tab.footerHover.loading || tab.cycle.inflight != 1 {
-		t.Fatal("returning to the control did not retry the failed lookup")
+		t.Fatal("reopening did not retry")
 	}
-	reply.reply.data = json.RawMessage(`{"levels":["high"]}`)
-	if m.footerReply(reply) != nil || tab.cycle.inflight != 0 || len(tab.footerHover.options) != 1 || tab.footerHover.options[0].Value != "high" {
+	reply.reply.err = nil
+	reply.reply.data = json.RawMessage(`{`)
+	if m.footerReply(reply) != nil || tab.cycle.inflight != 0 {
+		t.Fatal("invalid payload retried during hover")
+	}
+	click()
+	click()
+	reply.reply.data = json.RawMessage(`{"models":[{"provider":"fake","id":"one"}]}`)
+	m.footerReply(reply)
+	if tab.cycle.inflight != 0 || len(tab.footerHover.options) != 2 {
 		t.Fatal("retry did not display backend options")
 	}
 
@@ -271,7 +299,7 @@ func TestFooterLookupSwitchAndRetry(t *testing.T) {
 	// including when an old reply arrives while the pointer is stationary.
 	m.cycleClosed(cycleClosedMsg{id: tab.id, client: tab.client, generation: tab.cycle.generation})
 	m.footerReply(reply)
-	if tab.footerHover.loading || len(tab.footerHover.options) != 0 || !strings.Contains(ansi.Strip(m.View().Content), "Click label to open") {
+	if tab.footerHover.loading || len(tab.footerHover.options) != 0 || !strings.Contains(ansi.Strip(m.View().Content), "No local model preview") {
 		t.Fatal("backend handoff leaked stale options or left a spinner")
 	}
 }

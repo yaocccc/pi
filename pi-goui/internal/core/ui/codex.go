@@ -1,89 +1,71 @@
 package ui
 
 import (
-	"time"
-
 	tea "charm.land/bubbletea/v2"
+	"pi-goui/internal/core/claude"
 	"pi-goui/internal/core/codex"
+	"time"
 )
 
 type quotaMsg struct {
-	key        string
 	generation uint64
 	snapshot   codex.Snapshot
 }
+type claudeQuotaMsg struct {
+	generation uint64
+	snapshot   claude.Snapshot
+}
 
-// Hydrate only a fresh draft. With forwarded Pi overrides, wait for the actual
-// model identity rather than guessing which provider is selected.
+// Quotas belong to logins, not the selected tab. Read the local cache before
+// the first frame; subsequent configuration and credential reads run off-loop.
 func (m *Model) loadStartupQuota() {
-	t := m.current()
-	if t == nil || !t.draftOnly() || len(m.opts.PiArgs) > 0 {
-		return
+	if id, ok := m.quota.StartupIdentity("", ""); ok {
+		m.quotaSnapshot, _ = m.quota.LoadCached(id)
 	}
-	provider, _ := m.cfg.Settings["defaultProvider"].(string)
-	model, _ := m.cfg.Settings["defaultModel"].(string)
-	id, ok := m.quota.StartupIdentity(provider, model)
-	if !ok {
-		return
-	}
-	s, hit := m.quota.LoadCached(id)
-	if !hit && provider != id.Provider {
-		return
-	}
-	m.quotaStartupTab, m.quotaStartup = t.id, id
-	m.quotaKey, m.quotaSnapshot = id.Provider+"\n"+id.BaseURL, s
+	m.claudeSnapshot = m.claudeQuota.LoadCached()
 }
 
-func (m *Model) quotaIdentity() (string, codex.Identity) {
-	t := m.current()
-	if t != nil && t.id == m.quotaStartupTab && t.draftOnly() && t.state.Model.Provider == "" && !t.resume.preview && !t.resume.authoritative {
-		id := m.quotaStartup
-		return id.Provider + "\n" + id.BaseURL, id
-	}
-	if t == nil || t.state.Model.Provider != "openai-codex" {
-		return "", codex.Identity{}
-	}
-	id := codex.Identity{Provider: t.state.Model.Provider, BaseURL: t.state.Model.BaseURL}
-	return id.Provider + "\n" + id.BaseURL, id
+type quotaPoll struct {
+	pending    bool
+	checked    time.Time
+	generation uint64
 }
-func (m *Model) pollQuota(now time.Time) tea.Cmd {
-	key, id := m.quotaIdentity()
-	if t := m.current(); t == nil || (key == "" && t.state.Model.Provider == "" && !t.resume.preview && !t.resume.authoritative) {
-		return nil // Session initialization must not invalidate cached quota.
-	}
-	if key != m.quotaKey {
-		m.quotaGeneration++
-		m.quotaKey = key
-		m.quotaChecked = time.Time{}
-		m.quotaSnapshot = codex.Snapshot{}
-		if key != "" {
-			m.quotaSnapshot, _ = m.quota.LoadCached(id)
-		}
-		m.refreshDashboard()
-		m.quota.Cancel()
-	}
-	if key == "" || m.quotaPending || (!m.quotaChecked.IsZero() && now.Sub(m.quotaChecked) < time.Minute) {
+
+func (p *quotaPoll) start(now time.Time, fetch func(uint64) tea.Msg) tea.Cmd {
+	if p.pending || (!p.checked.IsZero() && now.Sub(p.checked) < time.Minute) {
 		return nil
 	}
-	m.quotaPending = true
-	m.quotaChecked = now
-	generation, client := m.quotaGeneration, m.quota
-	t := m.current()
-	startup := t.id == m.quotaStartupTab && t.state.Model.Provider == ""
-	provider, _ := m.cfg.Settings["defaultProvider"].(string)
-	model, _ := m.cfg.Settings["defaultModel"].(string)
-	return func() tea.Msg {
-		// Model overrides may have changed since the first frame. Never use a
-		// stale startup origin to authorize a new network request.
-		if startup {
-			if current, ok := client.StartupIdentity(provider, model); !ok || current != id {
-				return quotaMsg{key: key, generation: generation}
+	p.generation++
+	g := p.generation
+	p.pending = true
+	p.checked = now
+	return func() tea.Msg { return fetch(g) }
+}
+func (p *quotaPoll) receive(g uint64) bool {
+	if !p.pending || p.generation != g {
+		return false
+	}
+	p.pending = false
+	return true
+}
+func (m *Model) pollQuota(now time.Time) tea.Cmd {
+	cod, ant := m.quota, m.claudeQuota
+	return tea.Batch(m.codexPoll.start(now, func(g uint64) tea.Msg {
+		var s codex.Snapshot
+		// Check every configured Codex override, including model-specific origins.
+		if id, ok := cod.StartupIdentity("", ""); ok {
+			var err error
+			s, err = cod.Fetch(id)
+			if err != nil {
+				s, _ = cod.LoadCached(id)
 			}
 		}
-		snapshot, err := client.Fetch(id)
+		return quotaMsg{g, s}
+	}), m.claudePoll.start(now, func(g uint64) tea.Msg {
+		s, err := ant.Fetch()
 		if err != nil {
-			snapshot, _ = client.LoadCached(id)
+			s = ant.LoadCached()
 		}
-		return quotaMsg{key: key, generation: generation, snapshot: snapshot}
-	}
+		return claudeQuotaMsg{g, s}
+	}))
 }

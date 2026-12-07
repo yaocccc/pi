@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,15 +12,20 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 )
+
+// The HTTP server's header timeout does not cover a stalled request body.
+var bodyReadTimeout = 10 * time.Second
 
 // Server owns its root TUI and any independently created browser instances.
 // lifecycle serializes start/restart/close, never terminal output or HTTP auth.
 type Server struct {
 	cfg       Config
 	token     string
+	sessions  *browserSessions // shared with child instances, like the token
 	ctx       context.Context
 	cancel    context.CancelFunc
 	handler   http.Handler
@@ -67,6 +73,7 @@ func New(cfg Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{cfg: cfg, token: cfg.Token, ctx: ctx, cancel: cancel}
 	s.instances = make(map[string]*Server)
+	s.sessions = &browserSessions{expiry: make(map[[sha256.Size]byte]time.Time)}
 	mux := http.NewServeMux()
 	mux.Handle("GET /api/instances", s.secure(http.HandlerFunc(s.listInstances)))
 	mux.Handle("POST /api/instances", s.secure(http.HandlerFunc(s.createInstance)))
@@ -246,6 +253,10 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
 		return errors.New("Content-Type must be application/json")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	// Bound this read only; WebSockets and proxied streams never come here.
+	// Recorders and other writers without deadline support are left as is.
+	rc := http.NewResponseController(w)
+	bounded := rc.SetReadDeadline(time.Now().Add(bodyReadTimeout)) == nil
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
@@ -254,6 +265,11 @@ func decodeBody(w http.ResponseWriter, r *http.Request, v any) error {
 	var extra any
 	if err := d.Decode(&extra); err != io.EOF {
 		return errors.New("expected one JSON object")
+	}
+	// The body reached EOF, so the handler's own work is no longer a body
+	// read. A failed read keeps the deadline for the server's final drain.
+	if bounded {
+		_ = rc.SetReadDeadline(time.Time{})
 	}
 	return nil
 }

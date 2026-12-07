@@ -195,10 +195,31 @@ func readRecord(r *bufio.Reader) ([]byte, error) {
 func readRecordInto(r *bufio.Reader, out []byte) ([]byte, error) {
 	for {
 		part, err := r.ReadSlice('\n')
-		if len(out)+len(part) > 64*1024*1024 {
+		if len(out)+len(part) > recordLimit {
 			return nil, fmt.Errorf("session JSONL record exceeds 64 MiB")
 		}
 		out = append(out, part...)
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return out, err
+		}
+	}
+}
+
+const recordLimit = 64 * 1024 * 1024
+
+// readScanRecord serves cross-session scans (listing, activity). One oversized
+// record must not hide every other session: it is consumed through its newline
+// and returned empty, which no scan can decode, so the scan resumes at the next
+// record. Loading or mutating a single session keeps the strict reader above.
+func readScanRecord(r *bufio.Reader, out []byte) ([]byte, error) {
+	oversized := false
+	for {
+		part, err := r.ReadSlice('\n')
+		if oversized || len(out)+len(part) > recordLimit {
+			oversized, out = true, nil
+		} else {
+			out = append(out, part...)
+		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			return out, err
 		}
@@ -324,7 +345,7 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo, cache
 		return cached.summary, nil
 	}
 	r := bufio.NewReaderSize(f, 32*1024)
-	raw, err := readRecord(r)
+	raw, err := readScanRecord(r, nil)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return Summary{}, err
 	}
@@ -338,7 +359,7 @@ func readSessionSummary(f io.Reader, path, cwd string, opened os.FileInfo, cache
 	normalizeOrigin(&header)
 	v := Summary{ID: header.ID, Path: path, Cwd: header.Cwd, Modified: opened.ModTime().UnixMilli(), ParentSession: header.ParentSession, Fork: header.Fork}
 	for !errors.Is(err, io.EOF) {
-		raw, err = readRecordInto(r, raw[:0])
+		raw, err = readScanRecord(r, raw[:0])
 		if err != nil && !errors.Is(err, io.EOF) {
 			return Summary{}, err
 		}

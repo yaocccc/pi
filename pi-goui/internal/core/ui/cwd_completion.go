@@ -88,7 +88,7 @@ func (m *Model) completeCwd(d *dialog) tea.Cmd {
 // Only inspect one directory, with bounded entries/time and no file contents.
 func scanCwdChoices(ctx context.Context, base, query string) ([]option, error) {
 	_, dir, _, needle, _ := fileRequest(base, fileMention{query: strings.TrimSpace(query)})
-	f, err := os.Open(dir)
+	f, err := openCompletionDirectory(dir)
 	if err != nil {
 		return nil, err
 	}

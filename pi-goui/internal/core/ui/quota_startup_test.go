@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"pi-goui/internal/core/codex"
 )
@@ -38,8 +39,9 @@ func TestQuotaCachedFirstFrameAndSilentRefresh(t *testing.T) {
 	}
 	warm := New(base.opts, base.cfg)
 	defer warm.Close()
-	view := ansi.Strip(warm.View().Content)
-	for _, want := range []string{"Weekly", "64%", "2d1h"} {
+	// The cached snapshot is on the dashboard before any refresh completes.
+	view := ansi.Strip(warm.dashboardDocument(warm.current()).FullText())
+	for _, want := range []string{"PLAN USAGE", "Codex", "64%", "2d1h"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("first frame missing %s: %s", want, view)
 		}
@@ -53,9 +55,11 @@ func TestQuotaCachedFirstFrameAndSilentRefresh(t *testing.T) {
 	if err := os.Remove(auth); err != nil {
 		t.Fatal(err)
 	}
-	warm.Update(cmd())
-	view = ansi.Strip(warm.View().Content)
-	if strings.Contains(view, "◔ USAGE") || strings.Contains(view, "Weekly quota unavailable") || len(warm.current().dialogs) != 0 {
+	for _, fetch := range cmd().(tea.BatchMsg) {
+		warm.Update(fetch())
+	}
+	view = ansi.Strip(warm.View().Content) + ansi.Strip(warm.dashboardDocument(warm.current()).FullText())
+	if len(warm.displayQuota()) != 0 || strings.Contains(view, "64%") || strings.Contains(view, "2d1h") || strings.Contains(view, "Weekly quota unavailable") || len(warm.current().dialogs) != 0 {
 		t.Fatalf("quota unavailable not silent: %s", view)
 	}
 }

@@ -2,9 +2,11 @@
 package render
 
 import (
+	"html"
 	"maps"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/glamour/v2"
 	gansi "charm.land/glamour/v2/ansi"
@@ -56,19 +58,126 @@ type Block = extensionapi.Block
 // Clean removes all terminal commands and control characters from untrusted
 // records before Markdown parsing. Renderer-generated SGR is never fed into it.
 func Clean(s string) string {
-	s = ansi.Strip(s)
-	return strings.Map(func(r rune) rune {
-		if r == '\n' {
-			return r
-		}
-		if r == '\t' {
-			return ' '
-		}
-		if unicode.IsControl(r) || r == '\u202e' || r == '\u202d' || (r >= '\u2066' && r <= '\u2069') {
-			return -1
-		}
+	return strings.Map(cleanRune, ansi.Strip(s))
+}
+
+// cleanRune is Clean's per-rune policy; a negative result drops the rune.
+func cleanRune(r rune) rune {
+	if r == '\n' {
 		return r
-	}, s)
+	}
+	if r == '\t' {
+		return ' '
+	}
+	if unicode.IsControl(r) || r == '\u202e' || r == '\u202d' || (r >= '\u2066' && r <= '\u2069') {
+		return -1
+	}
+	return r
+}
+
+// entityMark stands in for the '&' of a character reference that decodes to
+// a control. The Markdown renderer unescapes entities after Clean has run, so
+// such a reference must stay literal; cleanRendered restores the '&'. A
+// noncharacter cannot collide with legitimate text.
+const entityMark = '\ufdd0'
+
+func guardEntities(s string) string {
+	if !strings.ContainsRune(s, '&') && !strings.ContainsRune(s, entityMark) {
+		return s
+	}
+	s = strings.ReplaceAll(s, string(entityMark), "")
+	var out strings.Builder
+	for {
+		i := strings.IndexByte(s, '&')
+		if i < 0 {
+			break
+		}
+		// A superset of what html.UnescapeString consumes for one reference.
+		end := i + 1
+		for end < len(s) && (s[end] == '#' || s[end] >= '0' && s[end] <= '9' || s[end]|0x20 >= 'a' && s[end]|0x20 <= 'z') {
+			end++
+		}
+		if end < len(s) && s[end] == ';' {
+			end++
+		}
+		out.WriteString(s[:i])
+		if strings.IndexFunc(html.UnescapeString(s[i:end]), func(r rune) bool { return r != '\t' && cleanRune(r) != r }) >= 0 {
+			out.WriteRune(entityMark)
+		} else {
+			out.WriteByte('&')
+		}
+		s = s[i+1:]
+	}
+	out.WriteString(s)
+	return out.String()
+}
+
+// cleanRendered applies Clean's policy to Markdown output, where decoded
+// entities may have reintroduced controls. Only the renderer's own SGR and
+// OSC 8 sequences keep their ESC; anything else becomes inert text.
+func cleanRendered(s string) string {
+	var out strings.Builder
+	last := 0
+	for i := 0; i < len(s); {
+		if s[i] == '\n' || s[i] >= ' ' && s[i] < 0x7f {
+			i++
+			continue
+		}
+		if s[i] == '\x1b' {
+			if n := rendererSequence(s[i:]); n > 0 {
+				if strings.ContainsRune(s[i:i+n], entityMark) { // link destination
+					out.WriteString(s[last:i])
+					out.WriteString(strings.ReplaceAll(s[i:i+n], string(entityMark), "&"))
+					last = i + n
+				}
+				i += n
+				continue
+			}
+		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		keep := cleanRune(r)
+		if r == entityMark {
+			keep = '&'
+		}
+		if keep != r || (r == utf8.RuneError && n == 1) {
+			out.WriteString(s[last:i])
+			if keep >= 0 {
+				out.WriteRune(keep)
+			}
+			last = i + n
+		}
+		i += n
+	}
+	if last == 0 {
+		return s
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+// rendererSequence returns the length of a leading SGR or OSC 8 sequence.
+func rendererSequence(s string) int {
+	if strings.HasPrefix(s, "\x1b[") {
+		i := 2
+		for i < len(s) && s[i] >= '0' && s[i] <= ';' {
+			i++
+		}
+		if i < len(s) && s[i] == 'm' {
+			return i + 1
+		}
+	} else if rest, ok := strings.CutPrefix(s, "\x1b]8;"); ok {
+		end := strings.IndexAny(rest, "\a\x1b\n")
+		if end < 0 || strings.IndexFunc(rest[:end], func(r rune) bool { return cleanRune(r) != r }) >= 0 {
+			return 0
+		}
+		if rest[end] == '\a' {
+			return 4 + end + 1
+		}
+		if strings.HasPrefix(rest[end:], "\x1b\\") {
+			return 4 + end + 2
+		}
+	}
+	return 0
 }
 func paint(s, color string) string {
 	if color == "" {
@@ -147,14 +256,14 @@ func (r *markdownRenderer) render(text string) []string {
 			return visualWrap(text, r.width)
 		}
 	}
-	rendered, err := r.term.Render(text)
+	rendered, err := r.term.Render(guardEntities(text))
 	if err != nil {
 		r.term = nil // Don't reuse partially rendered parser state.
 		return visualWrap(text, r.width)
 	}
 	// A second, ANSI-aware hard wrap handles unbroken code, URLs, wide tables,
 	// and graphemes that the Markdown renderer cannot soft-wrap.
-	return visualWrap(strings.Trim(rendered, "\n"), r.width)
+	return visualWrap(cleanRendered(strings.Trim(rendered, "\n")), r.width)
 }
 
 // compactBubble removes only end-of-row layout padding (not leading/code
@@ -432,7 +541,11 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 						thinking = it.Text
 					}
 					if opts.ShowThinking && thinking != "" {
-						rows = append(rows, paint("thinking", theme.Thinking))
+						// Every row is wrapped here: block and link offsets below are
+						// fixed before framing, which must not split rows again.
+						for _, r := range wrap("thinking", inner) {
+							rows = append(rows, paint(r, theme.Thinking))
+						}
 						for _, r := range wrap(Clean(thinking), inner) {
 							rows = append(rows, paint(r, theme.Thinking))
 						}
@@ -450,7 +563,9 @@ func transcript(items []session.Item, theme config.Theme, opts Options, renderMa
 						rows = append(rows, md...)
 					}
 					if it.Error {
-						rows = append(rows, paint("Response ended with an error", theme.Error))
+						for _, r := range wrap("Response ended with an error", inner) {
+							rows = append(rows, paint(r, theme.Error))
+						}
 					}
 				}
 				if len(rows) == 0 {

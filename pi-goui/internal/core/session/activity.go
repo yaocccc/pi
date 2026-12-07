@@ -282,7 +282,7 @@ func (r activityReader) Read(p []byte) (int, error) {
 func readActivityFile(ctx context.Context, r io.Reader, zone *time.Location, start, today int, toolActivity ToolActivityReader) (activityFile, error) {
 	data := activityFile{futureDay: math.MaxInt}
 	reader := bufio.NewReaderSize(activityReader{ctx: ctx, r: r}, 32*1024)
-	raw, err := readRecord(reader)
+	raw, err := readScanRecord(reader, nil)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return data, err
 	}
@@ -296,7 +296,7 @@ func readActivityFile(ctx context.Context, r io.Reader, zone *time.Location, sta
 		if err := ctx.Err(); err != nil {
 			return data, err
 		}
-		raw, err = readRecordInto(reader, raw[:0])
+		raw, err = readScanRecord(reader, raw[:0])
 		if err != nil && !errors.Is(err, io.EOF) {
 			return data, err
 		}

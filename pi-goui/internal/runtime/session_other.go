@@ -24,6 +24,7 @@ func (l *SessionLease) attach(cmd *exec.Cmd) error {
 }
 func (l *SessionLease) started(pid int) error                  { return nil }
 func (l *SessionLease) finish(clean bool, reason string) error { return nil }
+func (l *SessionLease) retryFinish() (bool, error)             { return false, nil }
 
 func (l *SessionLease) prepareFile() error {
 	return errors.New("persistent sessions require Unix file locking")

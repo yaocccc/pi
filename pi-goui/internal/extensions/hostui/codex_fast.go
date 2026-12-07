@@ -5,16 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/charmbracelet/x/ansi"
-	"pi-goui/internal/core/config"
 	"pi-goui/internal/core/extension"
-	"pi-goui/internal/core/render"
+	"pi-goui/internal/core/session"
 	"pi-goui/internal/extensions/codexfast"
 	"pi-goui/internal/extensions/internal/protocol"
 	"pi-goui/internal/extensions/toolrender/cards"
 	rpc "pi-goui/internal/runtime"
 	"reflect"
-	"strings"
 	"time"
 )
 
@@ -85,6 +82,10 @@ func (c *CodexState) Mode(dead bool) string {
 func (c *CodexState) Request(id int, client extension.Client, dead bool, level string, now time.Time) tea.Cmd {
 	// Managed writers discover and restore their mode during Prepare. A second
 	// polling get could otherwise occupy Pending and swallow the first save.
+	if client == nil && !dead && level != "" {
+		c.choose(level)
+		return nil
+	}
 	if client == nil || dead || (level == "" && c.instance != nil) {
 		return nil
 	}
@@ -173,84 +174,24 @@ func (c *CodexState) Event(message string, notify func(string)) bool {
 	return true
 }
 
-// CodexView contains only layout inputs and display state from the host.
-type CodexView struct {
-	State                                                               codexfast.State
-	Blocked, PointerKnown, Hover                                        bool
-	SidebarWidth, MainWidth, Width, Height, ModeRow, PointerX, PointerY int
-	Theme                                                               config.Theme
-}
-
-func (v CodexView) Geometry() (Rect, Rect, bool) {
-	if v.Blocked || !v.State.Available() || v.SidebarWidth < 12 {
-		return Rect{}, Rect{}, false
+func (s *Session) Picker(model session.ModelInfo) *extension.PickerSetting {
+	if model.Provider != "openai-codex" {
+		return nil
 	}
-	y := v.ModeRow
-	if y < 0 || y >= v.Height-1 {
-		return Rect{}, Rect{}, false
+	state := s.Codex.displayState()
+	if !state.Available() {
+		return nil
 	}
-	value, offset := render.SidebarModeValue(cards.CodexModeLabel(v.State.Level), v.SidebarWidth-4)
-	target := Rect{X: v.MainWidth + 2 + offset, Y: y, Width: ansi.StringWidth(value)}
-	width := min(24, v.SidebarWidth-4)
-	height := len(v.State.Levels) + 4
-	top := y - height
-	if top < 0 {
-		top = y + 1
-	}
-	if target.Width == 0 || width < 19 || top+height > v.Height {
-		return Rect{}, Rect{}, false
-	}
-	return target, Rect{X: target.X + target.Width - width, Y: top, Width: width, Height: height}, true
-}
-func (v CodexView) Visible() bool {
-	target, box, ok := v.Geometry()
-	if !ok || !v.PointerKnown {
-		return false
-	}
-	return target.Contains(v.PointerX, v.PointerY) || v.Hover && box.Contains(v.PointerX, v.PointerY)
-}
-func (v CodexView) Click(x, y int) (bool, string) {
-	if !v.Visible() {
-		return false, ""
-	}
-	target, box, _ := v.Geometry()
-	if target.Contains(x, y) {
-		return true, ""
-	}
-	if !box.Contains(x, y) {
-		return false, ""
-	}
-	row := y - box.Y - 1
-	if row < 0 || row >= len(v.State.Levels) {
-		return true, ""
-	}
-	return true, v.State.Levels[row]
-}
-func (v CodexView) Overlay(view string, backdrop func(string, int, int) string) string {
-	if !v.Visible() {
-		return view
-	}
-	_, box, _ := v.Geometry()
-	rows := make([]string, 0, len(v.State.Levels))
-	for _, level := range v.State.Levels {
-		prefix := "  "
-		if level == v.State.Level {
-			prefix = "› "
+	setting := &extension.PickerSetting{Label: "Fastmode", Value: state.Level, Editable: !s.Codex.Pending}
+	for _, level := range state.Levels {
+		suffix := cards.CodexMultiplier(level)
+		if suffix == "" {
+			return nil
 		}
-		rows = append(rows, prefix+cards.CodexModeLabel(level))
-	}
-	framed := render.SidebarDetailFrame(rows, []string{"Click to set"}, box.Width, v.Theme)
-	hover := v.PointerY - box.Y - 1
-	if box.Contains(v.PointerX, v.PointerY) && hover >= 0 && hover < len(rows) {
-		line := framed[hover+1]
-		framed[hover+1] = ansi.Cut(line, 0, 1) + render.SidebarHoverText(ansi.Cut(line, 1, box.Width-1), v.Theme) + ansi.Cut(line, box.Width-1, box.Width)
-	}
-	lines := strings.Split(view, "\n")
-	for i, line := range framed {
-		y := box.Y + i
-		if y >= 0 && y < len(lines) {
-			lines[y] = backdrop(lines[y], 0, box.X) + line + backdrop(lines[y], box.X+box.Width, v.Width)
+		if level == "normal" {
+			suffix = ""
 		}
+		setting.Options = append(setting.Options, extension.PickerOption{Value: level, Label: cards.CodexModeLabel(level), Suffix: suffix})
 	}
-	return strings.Join(lines, "\n")
+	return setting
 }

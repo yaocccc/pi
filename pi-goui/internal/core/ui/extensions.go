@@ -48,44 +48,11 @@ func (m *Model) extensionDialog(t *tab, d *dialog) (extension.DialogHost, *exten
 	return h, v, commit
 }
 
-func (m *Model) extensionControlView() extension.Control {
-	t := m.current()
+func pickerControl(t *tab) extension.Control {
 	if t == nil {
-		return extension.Sessions(nil).Control(extension.ControlContext{})
+		return extension.Control{}
 	}
-	// Render and hit-test extension controls on the sidebar canvas itself.
-	return t.extensions.Control(extension.ControlContext{Blocked: t.dead || t.readOnly() || t.cycle.phase == cycleClosing || m.sidebarWidth() == 0 || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "", PointerKnown: m.sidebarHistory.pointerKnown, Hover: m.extensionControls.Hover, SidebarWidth: m.sidebarWidth(), Width: m.sidebarWidth(), Height: m.height, ModeRow: m.sidebarLayout().ModeRow, PointerX: m.sidebarHistory.pointerX - m.sideX(), PointerY: m.sidebarHistory.pointerY, Theme: m.cfg.Theme})
-}
-func (m *Model) extensionPopupGeometry() (hitRect, footerPopupRect, bool) {
-	t, b, ok := m.extensionControlView().Geometry()
-	return hitRect{x: m.sideX() + t.X, y: t.Y, width: t.Width}, footerPopupRect{x: m.sideX() + b.X, y: b.Y, width: b.Width, height: b.Height}, ok
-}
-func (m *Model) extensionPopupVisible() bool { return m.extensionControlView().Visible() }
-func (m *Model) extensionClickCommand(x, y int) (tea.Cmd, bool) {
-	control := m.extensionControlView()
-	handled, choice := control.Click(x-m.sideX(), y)
-	if choice != "" {
-		m.extensionControls.Hover = false
-	}
-	if !handled || choice == "" {
-		return nil, handled
-	}
-	t := m.current()
-	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing {
-		return nil, true
-	}
-	if t.client == nil || t.dead || t.resume.pending {
-		if t.draftOnly() {
-			t.notify("Send a message to start this session first.")
-			return nil, true
-		}
-		return m.beginCycle(t, &writeIntent{run: func() tea.Cmd { return control.Request(t.id, t.client, t.dead, choice, time.Now()) }}), true
-	}
-	var client extension.Client = t.client
-	return control.Request(t.id, client, t.dead, choice, time.Now()), true
-}
-func (m *Model) overlayExtensions(view string) string {
-	return m.extensionControlView().Overlay(view, popupBackdropSlice)
+	return t.extensions.Control(t.state.Model)
 }
 
 func (m *Model) openExtensionInspector(t *tab, itemID, key string) tea.Cmd {
@@ -104,8 +71,7 @@ func (m *Model) openExtensionInspector(t *tab, itemID, key string) tea.Cmd {
 		}
 		m.finishPanelResize()
 		m.inspector = toolInspector{tabID: t.id, itemID: itemID, content: content}
-		t.footerHover.active = ""
-		m.extensionControls.Hover = false
+		m.dismissFooterPopup(t)
 		m.resizeEditor(t)
 		m.reflowDocument(t)
 		return m.pollExtensionInspectors(time.Now())
@@ -226,7 +192,6 @@ func (m *Model) extensionOption(t *tab, d *dialog, value string) (tea.Cmd, bool)
 
 type option = extension.Option
 type extensionSession = extension.Sessions
-type extensionControls = extension.Controls
 type extensionUsage = extension.Usages
 
 func (t *tab) syncExtensions() tea.Cmd { return t.extensions.Sync(t.id, t.state) }

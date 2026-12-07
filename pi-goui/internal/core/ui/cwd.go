@@ -90,6 +90,16 @@ func (m *Model) finishCwd(t *tab, d *dialog) tea.Cmd {
 		replacement.images = t.images
 		replacement.draftRevision = t.draftRevision
 		replacement.imageGeneration = t.imageGeneration
+		// Explicit choices belong to the draft as well. The asynchronous
+		// preview of the new directory re-applies them over its defaults.
+		replacement.explicitNew = t.explicitNew
+		replacement.draftSettings = t.draftSettings
+		if model := t.draftSettings.model; model.ID != "" {
+			replacement.state.Model = model
+		}
+		if level := t.draftSettings.thinking; level != "" {
+			replacement.state.Thinking = level
+		}
 		m.resizeEditor(replacement)
 	}
 	return tea.Batch(cmd, m.focus(replacement), m.requestGit(time.Now()))

@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"pi-goui/cmd/internal/startup"
 	"pi-goui/internal/core/config"
+	"pi-goui/internal/core/render"
 	"pi-goui/internal/core/session"
 	"pi-goui/internal/core/ui"
 	rpc "pi-goui/internal/runtime"
@@ -144,9 +145,7 @@ func run() error {
 		if err = s.LoadEntries(entries); err != nil {
 			return err
 		}
-		var raw map[string]any
-		_ = json.Unmarshal(data, &raw)
-		fmt.Printf("RPC OK · model=%s/%s · thinking=%s · streaming=%v · full-history=yes\n", s.Model.Provider, s.Model.ID, s.Thinking, raw["isStreaming"])
+		fmt.Println(checkSummary(&s, data))
 		return nil
 	}
 	if sharing {
@@ -158,6 +157,20 @@ func run() error {
 	_, err = tea.NewProgram(model).Run()
 	return err
 }
+
+// Backend fields are untrusted: print them only as sanitized single lines.
+func checkSummary(s *session.State, state json.RawMessage) string {
+	line := func(v string) string { return strings.Join(strings.Fields(render.Clean(v)), " ") }
+	streaming := "unknown"
+	var v struct {
+		IsStreaming *bool `json:"isStreaming"`
+	}
+	if json.Unmarshal(state, &v) == nil && v.IsStreaming != nil {
+		streaming = fmt.Sprint(*v.IsStreaming)
+	}
+	return fmt.Sprintf("RPC OK · model=%s/%s · thinking=%s · streaming=%s · full-history=yes", line(s.Model.Provider), line(s.Model.ID), line(s.Thinking), streaming)
+}
+
 func main() {
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "pi-goui:", err)

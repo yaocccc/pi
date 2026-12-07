@@ -31,7 +31,7 @@ func (m *Model) trackRecentTooltip(x, y int) {
 		return
 	}
 	h.tooltip = nil
-	if m.sideContainsX(x, 2) {
+	if m.sideContentContainsX(x) {
 		if box, ok := m.sidebarHistoryTooltip(m.current()); ok {
 			h.tooltip = &box
 		}

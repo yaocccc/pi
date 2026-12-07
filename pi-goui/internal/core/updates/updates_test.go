@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -164,6 +165,29 @@ func TestUnsupportedChecksRequireManualUpdates(t *testing.T) {
 			version: "1.2.3",
 		},
 		{
+			name: "supported npm basename at a custom path",
+			setup: func(t *testing.T, f *fixture) {
+				wrapper := filepath.Join(t.TempDir(), "npm")
+				put(t, wrapper, "#!/bin/sh\nexit 99\n")
+				put(t, filepath.Join(f.cfg.AgentDir, "settings.json"), `{"packages":["npm:example"],"npmCommand":[`+strconv.Quote(wrapper)+`]}`)
+			},
+			unsupported: "Custom npm command wrappers require manual update checks.",
+		},
+		{
+			name: "relative npm path",
+			setup: func(t *testing.T, f *fixture) {
+				put(t, filepath.Join(f.cfg.AgentDir, "settings.json"), `{"packages":["npm:example"],"npmCommand":["./bin/pnpm"]}`)
+			},
+			unsupported: "Custom npm command wrappers require manual update checks.",
+		},
+		{
+			name: "windows style npm path",
+			setup: func(t *testing.T, f *fixture) {
+				put(t, filepath.Join(f.cfg.AgentDir, "settings.json"), `{"packages":["npm:example"],"npmCommand":["C:\\tools\\npm.cmd"]}`)
+			},
+			unsupported: "Custom npm command wrappers require manual update checks.",
+		},
+		{
 			name: "custom npm wrappers",
 			setup: func(t *testing.T, f *fixture) {
 				put(t, filepath.Join(f.cfg.AgentDir, "settings.json"), `{"packages":["npm:example"],"npmCommand":["npm","install"]}`)
@@ -186,6 +210,38 @@ func TestUnsupportedChecksRequireManualUpdates(t *testing.T) {
 			}
 			noUpdatesRun(t, f)
 		})
+	}
+}
+
+func TestSupportedBareNpmCommandsStillCheck(t *testing.T) {
+	for _, command := range []string{"npm", "pnpm", "bun", "npm.cmd"} {
+		t.Run(command, func(t *testing.T) {
+			f := newFixture(t)
+			put(t, filepath.Join(f.cfg.AgentDir, "settings.json"), `{"packages":["npm:example"],"npmCommand":[`+strconv.Quote(command)+`]}`)
+			r := check(t, f)
+			if r.Unsupported != "" || !r.HasUpdates() {
+				t.Fatal(r)
+			}
+			noUpdatesRun(t, f)
+		})
+	}
+}
+
+func TestBoundedOutputCapsPipedCopy(t *testing.T) {
+	if _, err := exec.LookPath("head"); err != nil {
+		t.Skip("head required")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	output := &boundedOutput{cancel: cancel}
+	cmd := exec.CommandContext(ctx, "head", "-c", strconv.Itoa(8*maxOutput), "/dev/zero")
+	cmd.Stdout = output
+	_ = cmd.Run()
+	if !output.exceeded || ctx.Err() == nil {
+		t.Fatalf("exceeded=%v canceled=%v", output.exceeded, ctx.Err() != nil)
+	}
+	if n := len(output.Bytes()); n > maxOutput {
+		t.Fatalf("buffered %d bytes beyond %d", n, maxOutput)
 	}
 }
 

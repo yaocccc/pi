@@ -47,9 +47,7 @@ func (m *Model) refreshDraftFooter(t *tab) {
 	}
 	if h.kind == "model" {
 		m.updateFooterModels(t)
-	} else if h.kind == "thinking" {
-		h.options, h.width = t.footerCatalog.options(h.kind, &t.state, nil)
-		h.offset = 0
+		m.ensureFooterLevels(t)
 	}
 }
 

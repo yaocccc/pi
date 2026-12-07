@@ -9,13 +9,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"pi-goui/internal/extensions/toolrender/cards"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"pi-goui/internal/core/session"
 	"pi-goui/internal/extensions/codexfast"
 	rpc "pi-goui/internal/runtime"
 )
@@ -57,7 +57,7 @@ func TestCodexExtensionProcess(t *testing.T) {
 			} else if mode == "readonly" && call.Method == "codex-fast.set" {
 				response["error"] = map[string]string{"code": "save-failed", "message": "disk readonly"}
 			} else {
-				if call.Method == "codex-fast.set" {
+				if call.Method == "codex-fast.set" || call.Method == "codex-fast.apply" {
 					level = call.Params.Level
 				}
 				response["result"] = map[string]any{"level": level, "levels": hostui.CodexFastLevels}
@@ -90,6 +90,14 @@ func codexClient(t *testing.T, mode string) (*rpc.Client, string) {
 func codexState(level string) codexfast.State {
 	return codexfast.State{Level: level, Levels: append([]string{}, hostui.CodexFastLevels...)}
 }
+
+// The level the picker offers for a Codex model; empty when it is hidden.
+func codexLevel(m *Model) string {
+	if s := m.current().extensions[0].(*hostui.Session).Picker(session.ModelInfo{Provider: "openai-codex"}); s != nil {
+		return s.Value
+	}
+	return ""
+}
 func loadCodexState(t *testing.T, m *Model) {
 	t.Helper()
 	tab := m.current()
@@ -120,7 +128,7 @@ func TestCodexFastAbsentAndIndependentUserDirectory(t *testing.T) {
 			}
 			client, wire := codexClient(t, mode)
 			m.current().client = client
-			if m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead) != "" || m.sidebarLayout().ModeRow < 0 || m.sidebarContext().Mode != "normal x1" {
+			if m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead) != "" || codexLevel(m) != "normal" {
 				t.Fatal("missing default mode before discovery")
 			}
 			loadCodexState(t, m)
@@ -131,12 +139,12 @@ func TestCodexFastAbsentAndIndependentUserDirectory(t *testing.T) {
 			if m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead) != expected {
 				t.Fatalf("mode = %q", m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead))
 			}
-			label := "—"
-			if mode == "normal" {
-				label = "normal x1"
-			}
-			if m.sidebarLayout().ModeRow < 0 || m.sidebarContext().Mode != label {
+			if codexLevel(m) != expected {
 				t.Fatal("missing default mode after discovery")
+			}
+			m.current().state.Model.Provider = "openai-codex"
+			if (pickerControl(m.current()).PickerSetting != nil) != (mode == "normal") {
+				t.Fatal("picker did not follow capability discovery")
 			}
 			if mode != "normal" && m.current().extensions[0].(*hostui.Session).Codex.State.Available() {
 				t.Fatal("default label enabled absent capability")
@@ -168,51 +176,112 @@ func TestCodexModeDoesNotAnnotateModelName(t *testing.T) {
 	}
 }
 
-func TestCodexFastPopupSelectionWaitsForBackend(t *testing.T) {
-	m := testModel(t, "")
+func TestCodexPickerSpeed(t *testing.T) {
+	m := testModel(t, `{"tui.editor.cursorWordRight":["ctrl+y"],"tui.editor.cursorWordLeft":[]}`)
 	m.cfg.AgentDir = t.TempDir()
-	client, _ := codexClient(t, "normal")
-	m.current().client = client
+	tab := m.current()
+	tab.state.Model.Provider, tab.state.Model.ID = "openai-codex", "fixture"
+	tab.state.Thinking = "high"
+	client, wire := codexClient(t, "normal")
+	tab.client = client
 	loadCodexState(t, m)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	target, box, ok := m.extensionPopupGeometry()
-	if !ok || target.y != m.sidebarLayout().ModeRow || box.y != target.y+1 || box.y+box.height > m.height || box.x < m.mainWidth() || box.x+box.width > m.width {
-		t.Fatal("invalid popup geometry")
+	tab.footerPinned = true
+	tab.footerHover = footerHoverState{kind: "model", options: []option{{Label: "fixture", Value: "fixture"}}, settings: footerSettings{ready: true, model: footerModelID(tab), levels: []option{{Value: "low", Label: "low"}, {Value: "high", Label: "high"}}}}
+	row := m.settingRect(tab, true)
+	if row.y != m.settingRect(tab, false).y+pickerExtraRows || row.width <= 2 {
+		t.Fatal("missing extra row")
 	}
-	for _, x := range []int{m.mainWidth() + 2, target.x - 1, target.x + target.width} {
-		m.Update(tea.MouseMotionMsg{X: x, Y: target.y})
-		if m.extensionPopupVisible() {
-			t.Fatal("padding opened popup")
+	if got := ansi.Strip(m.inputFooter(tab).text); !strings.HasSuffix(got, "fixture(high)") {
+		t.Fatal(got)
+	}
+	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyRight, Mod: tea.ModAlt}); cmd != nil {
+		t.Fatal("physical key ignored remapping")
+	}
+	cmd := m.key(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+	if cmd == nil {
+		t.Fatal("remapped step did not set")
+	}
+	if next := m.stepFooterSetting(tab, 1, true); next != nil || pickerControl(tab).Editable {
+		t.Fatal("pending save accepted another step")
+	}
+	if !strings.HasSuffix(ansi.Strip(m.inputFooter(tab).text), "fixture(high)") {
+		t.Fatal("optimistic change")
+	}
+	m.Update(cmd())
+	if !strings.HasSuffix(ansi.Strip(m.inputFooter(tab).text), "fixture(high x2.5)") {
+		t.Fatal("missing fast footer")
+	}
+	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyLeft, Mod: tea.ModAlt}); cmd != nil {
+		t.Fatal("disabled left consumed")
+	}
+	// The dropdown lists every level; choosing one saves it.
+	click(m, row.x, row.y)
+	menu, open := m.settingMenu(tab)
+	if !open || !menu.extra || menu.count != 3 {
+		t.Fatalf("speed dropdown %+v", menu)
+	}
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if got := ansi.Cut(lines[row.y], row.x, row.x+row.width); !strings.HasPrefix(got, "Fastmode") || !strings.HasSuffix(got, "fast x2.5 ▾") {
+		t.Fatal(got)
+	}
+	for i, label := range []string{"normal x1", "> fast x2.5", "ultrafast x8"} {
+		if !strings.Contains(ansi.Cut(lines[menu.y+1+i], menu.x, menu.x+menu.width), label) {
+			t.Fatal(lines[menu.y+1+i])
 		}
 	}
-	for i, level := range hostui.CodexFastLevels {
-		target, _, _ = m.extensionPopupGeometry()
-		m.Update(tea.MouseMotionMsg{X: target.x, Y: target.y})
-		m.Update(tea.MouseMotionMsg{X: box.x + 2, Y: box.y + 1 + i})
-		before := m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead)
-		cmd, handled := m.extensionClickCommand(box.x+2, box.y+1+i)
-		if !handled || cmd == nil {
-			t.Fatal("no RPC action")
-		}
-		if m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead) != before {
-			t.Fatal("optimistic display before commit")
-		}
-		m.Update(cmd())
-		if m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead) != level {
-			t.Fatalf("backend level not displayed: %s", level)
-		}
-		_, newBox, _ := m.extensionPopupGeometry()
-		if box != newBox {
-			t.Fatal("popup moved")
-		}
-		line := strings.Split(ansi.Strip(m.View().Content), "\n")[m.sidebarLayout().ModeRow]
-		if !strings.Contains(line, cards.CodexModeLabel(level)) {
-			t.Fatal("missing mode label")
-		}
+	if cmd = click(m, menu.x+2, menu.y+3); cmd == nil {
+		t.Fatal("missing speed save")
+	}
+	m.Update(cmd())
+	click(m, row.x, row.y)
+	if click(m, menu.x+2, menu.y+3) != nil {
+		t.Fatal("unchanged choice saved")
+	}
+	// The wheel over the row steps one level at a time.
+	m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = row.x, row.y
+	if cmd, _ = m.wheelFooterSetting(tab, 1); cmd != nil {
+		t.Fatal("wheel stepped past the last level")
+	}
+	if cmd, _ = m.wheelFooterSetting(tab, -1); cmd == nil {
+		t.Fatal("wheel did not step")
+	}
+	m.Update(cmd())
+	if got := ansi.Strip(m.inputFooter(tab).text); !strings.HasSuffix(got, "fixture(high x2.5)") {
+		t.Fatal(got)
+	}
+	if cmd, _ = m.wheelFooterSetting(tab, 1); cmd == nil {
+		t.Fatal("wheel did not step back")
+	}
+	m.Update(cmd())
+	raw, _ := os.ReadFile(wire)
+	if n := strings.Count(string(raw), "codex-fast.set"); n != 4 {
+		t.Fatalf("%d saves, want keyboard, dropdown and two wheel steps", n)
+	}
+	if got := ansi.Strip(m.inputFooter(tab).text); !strings.HasSuffix(got, "fixture(high x8)") {
+		t.Fatal(got)
+	}
+	box, _, _ := m.footerPopup(tab, "model")
+	for _, line := range strings.Split(ansi.Strip(m.View().Content), "\n")[box.y : box.y+box.height] {
+		t.Log(ansi.Cut(line, box.x, box.x+box.width))
+	}
+	tab.state.Thinking = ""
+	if got := ansi.Strip(m.inputFooter(tab).text); !strings.HasSuffix(got, "fixture(— x8)") {
+		t.Fatal(got)
+	}
+	m.Update(tea.WindowSizeMsg{Width: 22, Height: 36})
+	f := m.inputFooter(tab)
+	if f.model.x+f.model.width > m.width || ansi.StringWidth(f.text) > m.width {
+		t.Fatal("narrow footer overflow")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	tab.state.Model.Provider = "other"
+	if pickerControl(tab).PickerSetting != nil || m.settingRect(tab, true).width != 0 || strings.Contains(ansi.Strip(m.inputFooter(tab).text), "x8") {
+		t.Fatal("non-Codex model displayed speed")
 	}
 	files, _ := os.ReadDir(m.cfg.AgentDir)
 	if len(files) != 0 {
-		t.Fatal("frontend persisted extension config")
+		t.Fatal("frontend persisted config")
 	}
 }
 func TestCodexFastFailedSaveAndSharedTabDisplay(t *testing.T) {
@@ -221,7 +290,8 @@ func TestCodexFastFailedSaveAndSharedTabDisplay(t *testing.T) {
 	first := m.current()
 	first.client = client
 	loadCodexState(t, m)
-	cmd := m.extensionControlView().Request(first.id, first.client, first.dead, "fast", time.Now())
+	first.state.Model.Provider = "openai-codex"
+	cmd := pickerControl(first).Request(first.id, first.client, first.dead, "fast", time.Now())
 	m.Update(cmd())
 	if first.extensions[0].(*hostui.Session).Codex.State.Level != "normal" || !strings.Contains(first.toast.text, "failed") {
 		t.Fatal("failed save changed state")
@@ -237,8 +307,61 @@ func TestCodexFastFailedSaveAndSharedTabDisplay(t *testing.T) {
 	if m.current() == first || m.current().extensions[0].(*hostui.Session).Codex.Mode(m.current().dead) != "" || first.extensions[0].(*hostui.Session).Codex.State.Level != "ultrafast" {
 		t.Fatal("response applied to wrong writer")
 	}
-	if got := m.sidebarContext().Mode; got != "ultrafast x8" {
-		t.Fatalf("cold tab did not display the instance's saved mode: %q", got)
+	cold := m.current()
+	cold.state.Model.Provider, cold.state.Model.ID = "openai-codex", "cold"
+	cold.footerPinned = true
+	if !strings.HasSuffix(ansi.Strip(m.inputFooter(cold).text), "cold(— x8)") {
+		t.Fatal("cold tab did not follow the instance speed")
+	}
+	// An unsent draft changes this TUI's speed in memory and starts no writer.
+	if !cold.draftOnly() || m.stepFooterSetting(cold, -1, true) != nil || cold.client != nil || cold.cycle.intent != nil || cold.cycle.phase != cycleIdle {
+		t.Fatal("unsent draft started a writer to change speed")
+	}
+	if got := ansi.Strip(m.inputFooter(cold).text); !strings.HasSuffix(got, "cold(— x2.5)") {
+		t.Fatalf("draft speed choice not shown: %q", got)
+	}
+	// A saved session without a writer starts one for the explicit choice,
+	// as the sidebar menu did; nothing changes before the backend confirms.
+	saved := m.addTab(actionFile(t, "saved"))
+	saved.state.Model.Provider, saved.state.Model.ID = "openai-codex", "cold"
+	saved.footerPinned = true
+	if saved != m.current() || saved.client != nil || saved.draftOnly() {
+		t.Fatal("fixture is not a saved session without a writer")
+	}
+	if m.stepFooterSetting(saved, -1, true) == nil || saved.cycle.intent == nil || saved.cycle.intent.run == nil {
+		t.Fatal("saved cold session could not change speed")
+	}
+	if got := codexLevel(m); got != "fast" {
+		t.Fatalf("speed changed before the backend confirmed it: %q", got)
+	}
+	// Writers run at the chosen speed. A failed save does not block them; the
+	// next writer saves once, and later writers only restore.
+	sets := func(mode string) (int, int) {
+		t.Helper()
+		client, wire := codexClient(t, mode)
+		prepare := cold.extensions.Prepare(client)
+		if prepare == nil {
+			t.Fatal("writer skipped the draft's speed choice")
+		}
+		commit, err := prepare(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		commit()
+		if got := cold.extensions[0].(*hostui.Session).Codex.State.Level; got != "fast" {
+			t.Fatalf("%s writer runs at %q", mode, got)
+		}
+		raw, _ := os.ReadFile(wire)
+		return strings.Count(string(raw), "codex-fast.set"), strings.Count(string(raw), "codex-fast.apply")
+	}
+	if set, apply := sets("readonly"); set != 1 || apply != 1 {
+		t.Fatalf("failed save: %d set, %d apply", set, apply)
+	}
+	if set, apply := sets("normal"); set != 1 || apply != 0 {
+		t.Fatalf("pending save: %d set, %d apply", set, apply)
+	}
+	if set, apply := sets("normal"); set != 0 || apply != 1 {
+		t.Fatalf("after save: %d set, %d apply", set, apply)
 	}
 }
 

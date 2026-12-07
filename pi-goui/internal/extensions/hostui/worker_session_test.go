@@ -198,3 +198,26 @@ func BenchmarkWorkerPreparedReplayStages(b *testing.B) {
 		}
 	})
 }
+
+func TestWorkerEmptyResetKeepsVisibleRecordingUntilHeader(t *testing.T) {
+	w, item, client := replayViewer(replayResponse(true, `{"type":"worker_transcript_header","entries":[]}`, `{"type":"message_end","message":{"role":"user","content":"keep readable","timestamp":1}}`))
+	if _, reason := w.Receive(readReplay(t, w, item), &item); reason != "" || len(w.Visible) != 1 {
+		t.Fatalf("fixture not visible: %s", reason)
+	}
+	revision := w.Revision
+	// The backend rebuilt its recording; the first header line is half-written.
+	client.raw = json.RawMessage(`{"cursor":"` + replayTestID + `","reset":true,"partial":true,"records":[]}`)
+	if _, reason := w.Receive(readReplay(t, w, item), &item); reason != "" {
+		t.Fatal(reason)
+	}
+	if len(w.Visible) != 1 || w.Visible[0].Text != "keep readable" || w.Revision != revision {
+		t.Fatalf("empty reset replaced visible content: %+v", w.Visible)
+	}
+	client.raw = replayResponse(false, `{"type":"worker_transcript_header","entries":[]}`, `{"type":"message_end","message":{"role":"user","content":"replacement","timestamp":2}}`)
+	if _, reason := w.Receive(readReplay(t, w, item), &item); reason != "" {
+		t.Fatal(reason)
+	}
+	if len(w.Visible) != 1 || w.Visible[0].Text != "replacement" {
+		t.Fatalf("validated replacement not shown: %+v", w.Visible)
+	}
+}

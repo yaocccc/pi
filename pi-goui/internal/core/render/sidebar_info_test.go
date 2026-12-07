@@ -8,26 +8,27 @@ import (
 	"pi-goui/internal/core/session"
 )
 
-func TestSidebarModeGeometry(t *testing.T) {
-	// Labels are already formatted by adapters; the host treats them as text.
-	for _, mode := range []string{"normal x1", "fast x2.5", "ultrafast x8", "中文 mode"} {
-		ctx := SidebarContext{Mode: mode, Quota: &SidebarQuota{}, History: []string{"recent"}}
-		layout := SidebarGeometry(40, ctx)
-		rows := strings.Split(ansi.Strip(Sidebar(session.State{}, nil, testTheme(), 36, 40, ctx)), "\n")
-		if layout.ModeRow != layout.QuotaRow+1 || !strings.Contains(rows[layout.ModeRow], "Mode") || !strings.Contains(rows[layout.ModeRow], mode) {
-			t.Fatal("Mode row not aligned")
-		}
-		if layout.ProjectRow != 5 || layout.ContextRow != 1 || layout.QuotaRow != 2 || layout.ModeRow != 3 || !strings.Contains(rows[layout.QuotaRow], "Weekly") || !strings.Contains(rows[layout.ProjectRow-1], "─") {
-			t.Fatal("stats must precede the separator and project selector")
-		}
-		if strings.Contains(rows[layout.HistoryRow], "RECENTS") || !strings.Contains(rows[layout.NewRow], "+ New") {
-			t.Fatal("Mode shifted history/action geometry incorrectly")
+func TestSidebarStartsAtProjectSelector(t *testing.T) {
+	// Context usage and the Codex mode live in the editor footer, plan usage
+	// on the dashboard: nothing precedes the project selector.
+	ctx := SidebarContext{History: []string{"recent"}}
+	layout := SidebarGeometry(40, ctx)
+	rows := strings.Split(ansi.Strip(Sidebar(session.State{}, nil, testTheme(), 36, 40, ctx)), "\n")
+	if layout.ProjectRow != 0 || !strings.Contains(rows[0], "Select") || !strings.Contains(rows[layout.NewRow], "+ New") || layout.NewRow != SidebarNewRow+SidebarHistoryRows {
+		t.Fatalf("header left a stray row: %+v %q", layout, rows[:4])
+	}
+	if strings.Contains(rows[layout.HistoryRow], "RECENTS") {
+		t.Fatal("history/action geometry shifted")
+	}
+	for _, absent := range []string{"Mode", "CTX", "Codex", "Claude", "%"} {
+		if strings.Contains(strings.Join(rows, "\n"), absent) {
+			t.Fatalf("unexpected %s", absent)
 		}
 	}
 }
 
 func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
-	ctx := SidebarContext{Mode: "ultrafast x8", Quota: &SidebarQuota{}, History: []string{"first", "second", "third", "fourth", "fifth"}, Todo: make([]session.PlanStep, 12), OpenCount: 30, OpenOffset: 22, HistoryOffset: 2}
+	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth"}, Todo: make([]session.PlanStep, 12), OpenCount: 30, OpenOffset: 22, HistoryOffset: 2}
 	sessions := make([]SessionRow, 30)
 	for i := range sessions {
 		sessions[i] = SessionRow{ID: "1", Name: "Open session"}
@@ -41,16 +42,9 @@ func TestSidebarStatsFitAtEveryHeight(t *testing.T) {
 				t.Fatalf("height %d: got %d rows", height, len(rows))
 			}
 			checkWidth(t, raw, width)
-			if layout.ModeRow >= 0 && layout.ModeRow < height-1 {
-				if layout.ModeRow != layout.QuotaRow+1 || (width >= 9 && !strings.Contains(rows[layout.ModeRow], "Mode")) {
-					t.Fatalf("missing Mode below Weekly at %dx%d", width, height)
-				}
-				if layout.ModeRow >= layout.ProjectRow || layout.ContextRow != 1 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height-1 || layout.NewRow >= height-1 || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height-1 || layout.TodoCount > 0 && layout.TodoStart+layout.TodoCount != height-1 {
-					t.Fatalf("navigation overflows or stats moved: %+v", layout)
-				}
-				value, offset := SidebarModeValue(ctx.Mode, width-4)
-				if value != "" && ansi.Cut(rows[layout.ModeRow], 2+offset, 2+offset+ansi.StringWidth(value)) != value {
-					t.Fatal("mode value geometry differs from rendered row")
+			{
+				if layout.ProjectRow != 0 || layout.HistoryCount > 0 && layout.HistoryStart+layout.HistoryCount > height || layout.NewRow >= height || layout.OpenCount > 0 && layout.OpenStart+layout.OpenCount*SidebarSessionRows > height || layout.TodoCount > 0 && layout.TodoStart+layout.TodoCount != height {
+					t.Fatalf("navigation overflows or moved: %+v", layout)
 				}
 			}
 		}
@@ -70,11 +64,11 @@ func TestSidebarInformationGeometryAndAlignment(t *testing.T) {
 		if strings.Contains(ansi.Strip(raw), state.Name) || strings.Contains(ansi.Strip(raw), state.Cwd) || layout.HistoryRow != layout.ProjectRow+1 {
 			t.Fatal("session heading or CWD remains, or RECENTS is misplaced")
 		}
-		if strings.Contains(ansi.Strip(raw), "main") || layout.ContextRow != 1 {
+		if strings.Contains(ansi.Strip(raw), "main") || layout.ProjectRow != 0 {
 			t.Fatal("git information must not affect the sidebar")
 		}
-		if !strings.Contains(rows[layout.ContextRow], "CTX ") || !strings.Contains(rows[layout.ContextRow], "12.4% 124.2K/1M") {
-			t.Fatal("missing context usage")
+		if strings.Contains(ansi.Strip(raw), "CTX") || strings.Contains(ansi.Strip(raw), "12.4%") || ContextLabel(state) != "12.4% 124.2K/1M" {
+			t.Fatal("context usage belongs to the editor footer, not the sidebar")
 		}
 		plain := strings.Join(rows, "\n")
 		for _, absent := range []string{"gpt-6-astra", "high", "TOTAL", "SESSIONS", "Weekly"} {
@@ -86,7 +80,7 @@ func TestSidebarInformationGeometryAndAlignment(t *testing.T) {
 			t.Fatal("optional git row shifted actions incorrectly")
 		}
 		for i, row := range strings.Split(raw, "\n") {
-			hasBG := strings.Contains(row, "\x1b[48;2;82;85;88m")
+			hasBG := strings.Contains(row, "\x1b[48;2;57;64;66m")
 			if hasBG {
 				t.Fatalf("selection background at wrong row %d", i)
 			}
@@ -94,8 +88,8 @@ func TestSidebarInformationGeometryAndAlignment(t *testing.T) {
 	}
 	state.Stats.ContextTokens = nil
 	state.Stats.ContextPercent = nil
-	if got := ansi.Strip(progressRow(state, testTheme(), 28)); !strings.Contains(got, "—%") || strings.Contains(got, "0.0%") {
-		t.Fatalf("unknown context presented as zero: %q", got)
+	if got := ContextLabel(state); got != "" {
+		t.Fatalf("unknown context presented as a value: %q", got)
 	}
 	if number(1300000) != "1.3M" || number(123000) != "123K" || number(2400000) != "2.4M" {
 		t.Fatal("incorrect compact numbers")

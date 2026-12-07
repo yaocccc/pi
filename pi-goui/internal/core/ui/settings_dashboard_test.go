@@ -25,7 +25,7 @@ func openDashboardSettingsForTest(t *testing.T, m *Model) *dialog {
 		t.Fatal("Dashboard menu not reachable")
 	}
 	d := tab.dialogs[0]
-	if len(d.options) != 10 || popupFilter(d) {
+	if len(d.options) != 11 || popupFilter(d) {
 		t.Fatal("incomplete Widget list or unwanted filter")
 	}
 	return d

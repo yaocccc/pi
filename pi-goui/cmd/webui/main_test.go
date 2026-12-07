@@ -260,3 +260,21 @@ func TestListenFailure(t *testing.T) {
 type startupOutput chan string
 
 func (w startupOutput) Write(p []byte) (int, error) { w <- string(p); return len(p), nil }
+
+func TestHelpAndUsageErrorsHideEnvironmentToken(t *testing.T) {
+	const secret = "environment-secret-6b1f"
+	t.Setenv("PI_WEBUI_TOKEN", secret)
+	for _, args := range [][]string{{"--help"}, {"--no-such-flag"}, {"--key"}} {
+		var out bytes.Buffer
+		if _, err := parseOptions(args, &out); err == nil {
+			t.Fatalf("%v: expected a parse error", args)
+		}
+		if out.Len() == 0 || strings.Contains(out.String(), secret) {
+			t.Fatalf("%v: usage output leaked the token or was empty: %q", args, out.String())
+		}
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"--help"}, &out, &out); err != nil || strings.Contains(out.String(), secret) {
+		t.Fatalf("run --help leaked the token: %v %q", err, out.String())
+	}
+}

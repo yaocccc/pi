@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -112,11 +113,21 @@ func sessionProcessGroupGone(pgid int, birth string) error {
 }
 
 // Capture before closing stdin: a wrapper may otherwise exit and reparent its
-// Pi/tools. PID birth identities keep cleanup from targeting recycled PIDs.
-func captureDescendants(pid int) (map[int]string, error) {
+// Pi/tools. PID birth identities keep cleanup from targeting recycled PIDs,
+// including the launcher's own: once it is reaped, its PID can name an
+// unrelated process whose children must never become cleanup targets.
+func captureDescendants(pid int, birth string) (map[int]string, error) {
 	raw, err := exec.Command("/bin/ps", "-eo", "pid=,ppid=").Output()
 	if err != nil {
 		return nil, fmt.Errorf("inspect Pi descendants: %w", err)
+	}
+	// Verified after the snapshot, so the tree read above was this launcher's.
+	current := processBirth(pid)
+	if !processLive(pid) {
+		return nil, errLauncherExited
+	}
+	if birth == "" || current != birth {
+		return nil, errors.New("Pi launcher identity could not be verified; its descendants were not signalled")
 	}
 	parents := map[int]int{}
 	for _, line := range strings.Split(string(raw), "\n") {

@@ -77,6 +77,7 @@ type clipboardImageMsg struct {
 	anchor     *imagePasteAnchor
 	generation uint64
 	pending    bool
+	file       bool // Read from an explicit path, not from the clipboard.
 }
 
 func imageData(data []byte, mimeType string) (map[string]any, error) {

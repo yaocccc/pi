@@ -244,8 +244,14 @@ func TestResumePreloadBoundAndFailures(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	if m.requestResumePreload(huge) != nil || m.resumePreload.job != nil {
+	// The size is read by the bounded background job, not on the event loop;
+	// an oversized file is still neither parsed nor cached, nor retried.
+	bounded := m.requestResumePreload(huge)().(resumePreloadMsg)
+	if bounded.entry.prepared != nil || bounded.entry.err != nil || bounded.entry.stamp.info != nil {
 		t.Fatal("speculative file size bound ignored")
+	}
+	if m.receiveResumePreload(bounded) != nil || m.resumePreload.cached != nil || m.resumePreload.job != nil || m.requestResumePreload(huge) != nil {
+		t.Fatal("oversized candidate was cached or examined again")
 	}
 	file := previewHistory(t)
 	if err = os.WriteFile(file, []byte("broken history\n"), 0600); err != nil {
@@ -297,5 +303,71 @@ func TestResumePreloadCandidatesMatchSidebarAndSelector(t *testing.T) {
 	m.opts.NoSession = true
 	if m.ensureResumePreload() != nil {
 		t.Fatal("no-session mode speculatively read history")
+	}
+}
+
+// The request runs after every Update, so it must decide from memory alone;
+// only the single background job, and a consumer about to use the result,
+// may touch the file system.
+func TestResumePreloadRequestStaysOffTheFileSystem(t *testing.T) {
+	m := testModel(t, "")
+	missing := filepath.Join(t.TempDir(), "missing.jsonl")
+	probe := m.requestResumePreload(missing)
+	if probe == nil || m.resumePreload.job == nil {
+		t.Fatal("candidate was examined on the event loop instead of by a job")
+	}
+	for i := 0; i < 100; i++ {
+		if m.requestResumePreload(missing) != nil {
+			t.Fatal("in-flight candidate was examined again")
+		}
+	}
+	result := probe().(resumePreloadMsg)
+	if m.receiveResumePreload(result) != nil || m.resumePreload.cached != nil || m.resumePreload.job != nil || m.requestResumePreload(missing) != nil {
+		t.Fatal("unreadable candidate was cached or examined again")
+	}
+
+	file := previewHistory(t)
+	cached := warmResume(t, m, file)
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.WriteString(`{"type":"message","id":"u2","parentId":"u1","message":{"role":"user","content":[{"type":"text","text":"APPENDED-LATER"}]}}` + "\n")
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 100; i++ {
+		if m.requestResumePreload(file) != nil || m.resumePreload.job != nil {
+			t.Fatal("settled candidate was examined again from the event loop")
+		}
+	}
+	// Staleness is caught where the entry would be used, not by polling.
+	tab := m.addTab(file)
+	fresh := m.previewSession(tab)().(resumePreviewMsg)
+	if fresh.err != nil || fresh.prepared == cached.prepared {
+		t.Fatalf("stale speculative entry was used: %v", fresh.err)
+	}
+	m.receiveResumePreview(fresh)
+	if len(tab.state.Items) != 2 || tab.state.Items[1].Text != "APPENDED-LATER" {
+		t.Fatalf("preview missed the appended record: %+v", tab.state.Items)
+	}
+	// Another candidate is examined once, and returning to the first is too.
+	other := previewHistory(t)
+	if cmd := m.requestResumePreload(other); cmd == nil || m.receiveResumePreload(cmd().(resumePreloadMsg)) != nil || m.resumePreload.cached.file != other {
+		t.Fatal("new candidate was not preloaded exactly once")
+	}
+	back := m.requestResumePreload(file)
+	if back == nil {
+		t.Fatal("returning to a replaced candidate did not refresh it")
+	}
+	// A result that arrives after the pointer left was dropped, not settled:
+	// the same candidate must be loadable when the pointer returns.
+	m.requestResumePreload("")
+	if m.receiveResumePreload(back().(resumePreloadMsg)) != nil || m.resumePreload.cached != nil {
+		t.Fatal("abandoned candidate was cached")
+	}
+	if cmd := m.requestResumePreload(file); cmd == nil || m.receiveResumePreload(cmd().(resumePreloadMsg)) != nil || m.resumePreload.cached == nil || m.resumePreload.cached.file != file {
+		t.Fatal("dropped result left its candidate permanently cold")
 	}
 }

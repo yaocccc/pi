@@ -9,9 +9,55 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 )
 
 const cookieName = "pi_webui"
+const sessionLifetime = 12 * time.Hour
+const sessionLimit = 256
+
+// browserSessions maps hashed cookie values to their expiry. The cookie never
+// carries the login token: browsers send cookies to every port of a host, and
+// a session, unlike the token, expires and is revoked by logout.
+type browserSessions struct {
+	mu     sync.Mutex
+	expiry map[[sha256.Size]byte]time.Time
+}
+
+func (b *browserSessions) create() (string, error) {
+	id, err := randomID()
+	if err != nil {
+		return "", err
+	}
+	now := time.Now()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var oldest [sha256.Size]byte
+	for key, expires := range b.expiry {
+		if !now.Before(expires) {
+			delete(b.expiry, key)
+		} else if at, ok := b.expiry[oldest]; !ok || expires.Before(at) {
+			oldest = key
+		}
+	}
+	if len(b.expiry) >= sessionLimit {
+		delete(b.expiry, oldest)
+	}
+	b.expiry[sha256.Sum256([]byte(id))] = now.Add(sessionLifetime)
+	return id, nil
+}
+func (b *browserSessions) valid(id string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	expires, ok := b.expiry[sha256.Sum256([]byte(id))]
+	return ok && time.Now().Before(expires)
+}
+func (b *browserSessions) revoke(id string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.expiry, sha256.Sum256([]byte(id)))
+}
 
 func randomID() (string, error) {
 	var value [32]byte
@@ -19,13 +65,11 @@ func randomID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(value[:]), err
 }
 func (s *Server) authenticated(r *http.Request) bool {
-	value := ""
 	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		value = strings.TrimPrefix(h, "Bearer ")
-	} else if c, err := r.Cookie(cookieName); err == nil {
-		value = c.Value
+		return s.validToken(strings.TrimPrefix(h, "Bearer "))
 	}
-	return s.validToken(value)
+	c, err := r.Cookie(cookieName)
+	return err == nil && s.sessions.valid(c.Value)
 }
 func (s *Server) validToken(value string) bool {
 	a, b := sha256.Sum256([]byte(value)), sha256.Sum256([]byte(s.token))
@@ -99,10 +143,18 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 401, errors.New("invalid token"))
 		return
 	}
-	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: s.token, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: 12 * 60 * 60})
+	id, err := s.sessions.create()
+	if err != nil {
+		writeError(w, 500, err)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: id, Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: int(sessionLifetime / time.Second)})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(cookieName); err == nil {
+		s.sessions.revoke(c.Value)
+	}
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: "", Path: "/", HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode, MaxAge: -1})
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

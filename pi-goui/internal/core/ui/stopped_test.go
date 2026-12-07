@@ -148,3 +148,45 @@ func TestOpenedFailureDoesNotRetainPreviousEventError(t *testing.T) {
 		t.Fatalf("startup failure changed or inherited previous error: %q", tab.status)
 	}
 }
+
+// Cleaning up the backend whose first snapshot failed is progress, not a new
+// state: the reason must still be there once the tab is idle again.
+func TestResumeSnapshotFailureSurvivesCleanup(t *testing.T) {
+	m, tab := previewModel(t)
+	client, _ := fakeClient(t)
+	tab.client = client
+	tab.cycle = sessionCycle{phase: cycleActive, generation: 1}
+	tab.resume.pending = true
+	tab.setValue("keep draft")
+	const reason = "get_entries timed out"
+	want := "连接会话失败：" + reason + "；历史和未发送内容已保留"
+	_, cmd := m.Update(snapshotMsg{id: tab.id, revision: tab.revision, err: errors.New(reason)})
+	if tab.cycle.phase != cycleClosing || !tab.resume.failed || tab.status != want || !strings.Contains(m.status(tab), reason) {
+		t.Fatalf("closing replaced the failure: %q / %q", tab.status, m.status(tab))
+	}
+	var closed *cycleClosedMsg
+	for _, message := range resumeCommandMessages(cmd) {
+		if v, ok := message.(cycleClosedMsg); ok {
+			closed = &v
+		}
+	}
+	if closed == nil || closed.err != nil {
+		t.Fatalf("failed resume did not close its backend: %+v", closed)
+	}
+	m.Update(*closed)
+	if tab.client != nil || tab.cycle.phase != cycleIdle || tab.readOnly() {
+		t.Fatal("cleanup did not return a usable idle tab")
+	}
+	if tab.status != want || !strings.Contains(m.status(tab), reason) || tab.editor.Value() != "keep draft" {
+		t.Fatalf("clean exit hid the failure: %q / %q", tab.status, m.status(tab))
+	}
+	// A later ownership poll is not a user operation either.
+	m.Update(sessionPresenceMsg{owner: tab, file: tab.state.File, generation: tab.cycle.generation, sequence: tab.cycle.probeSequence})
+	if tab.status != want {
+		t.Fatalf("presence poll hid the failure: %q", tab.status)
+	}
+	// Only the next operation replaces it.
+	if m.beginCycle(tab, nil) == nil || tab.resume.failed || strings.Contains(m.status(tab), reason) {
+		t.Fatal("next operation kept a stale failure")
+	}
+}

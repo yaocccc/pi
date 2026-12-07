@@ -117,6 +117,7 @@ func (s *Server) createInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	child.cwd, child.projectID = cwd, projectID
+	child.sessions = s.sessions // routeInstance re-authenticates against the child
 	child.recent = []string{cwd}
 	s.instances[id] = child
 	s.lifecycle.Lock()

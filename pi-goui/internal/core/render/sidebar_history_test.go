@@ -37,11 +37,11 @@ func TestSidebarHistoryViewport(t *testing.T) {
 	}
 	ctx := SidebarContext{History: []string{"first", "second", "third", "fourth", "fifth", "sixth long session name"}, HistoryOffset: 99, HistoryHovered: []bool{false, false, false, false, false, true}}
 	for _, width := range []int{1, 4, 12, 32} {
-		layout := SidebarGeometry(13, ctx)
+		layout := SidebarGeometry(9, ctx)
 		if layout.HistoryOffset != 1 || layout.HistoryCount != 5 {
 			t.Fatal("offset not clamped")
 		}
-		raw := Sidebar(session.State{}, nil, theme, width, 13, ctx)
+		raw := Sidebar(session.State{}, nil, theme, width, 9, ctx)
 		rows := strings.Split(ansi.Strip(raw), "\n")
 		for _, row := range rows {
 			if ansi.StringWidth(row) != width {

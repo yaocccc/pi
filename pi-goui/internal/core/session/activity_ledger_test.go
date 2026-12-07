@@ -223,3 +223,127 @@ func TestActivityLedgerLegacyCountsAndLateDiscovery(t *testing.T) {
 		t.Fatal("legacy floor added to recovered counts or late events skipped")
 	}
 }
+
+func TestActivityLedgerMergesEveryCopyWhenLegacyParentArrivesLate(t *testing.T) {
+	root, now := t.TempDir(), time.Date(2026, 4, 18, 12, 0, 0, 0, time.UTC)
+	prompt := activityEntry("", now.Format(time.RFC3339Nano), "user", "private prompt")
+	assistant := dashboardAssistant("", now, "model", `{"input":5,"output":0,"cacheRead":0,"cacheWrite":0}`)
+	scan := func(ledger string) ActivityWindow {
+		t.Helper()
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	check := func(stage string, w ActivityWindow, n int) {
+		t.Helper()
+		s := w.Stats
+		if w.Counts[w.TodayIndex] != n || s.TodayTurns != n || s.TodayTools != 2*n || s.Input != int64(5*n) || len(s.Models) != 1 || s.Models[0].Count != n {
+			t.Fatalf("%s: want %d event(s), got turns=%d stats=%+v", stage, n, w.Counts[w.TodayIndex], s)
+		}
+	}
+	// Migrated copies get new entry IDs. Their ID-less parent is not on disk yet.
+	parent := filepath.Join(root, "sessions", "parent", "s.jsonl.jsonl") // activityFixture's spelling
+	for _, name := range []string{"a", "b", "c"} {
+		activityFixture(t, root, "fork-"+name, "s", parent,
+			strings.Replace(prompt, `"id":""`, `"id":"prompt-`+name+`"`, 1), strings.Replace(assistant, `"id":""`, `"id":"reply-`+name+`"`, 1))
+	}
+	ledger := t.TempDir()
+	check("copies without a known parent stay independent", scan(ledger), 3)
+	if got := activityFixture(t, root, "parent", "s", "", prompt, assistant); got != parent {
+		t.Fatalf("fixture path %s, want %s", got, parent)
+	}
+	// Only the parent is replayed: the copies are already receipted.
+	check("late parent", scan(ledger), 1)
+	check("replay", scan(ledger), 1)
+	check("rebuilt ledger", scan(t.TempDir()), 1)
+	shard, _, err := loadShard(filepath.Join(ledger, strconv.Itoa(activityDay(now))+".json"))
+	if err != nil || len(shard.Events) != 2 || len(shard.Awaiting) != 0 || len(shard.AwaitingMore) != 0 {
+		t.Fatalf("merged shard: events=%d awaiting=%d more=%d err=%v", len(shard.Events), len(shard.Awaiting), len(shard.AwaitingMore), err)
+	}
+}
+
+// A shard written before copies were tracked keeps the extra copy's event. It
+// is folded into the parent's event the next time that copy is replayed.
+func TestActivityLedgerFoldsStoredCopyOnReplay(t *testing.T) {
+	stamp := time.Date(2026, 4, 18, 12, 0, 0, 0, time.UTC)
+	usage := func(input int64, known TokenFields) *dashboardUsage {
+		return &dashboardUsage{Values: [4]int64{input}, Known: known}
+	}
+	kept := observedEvent{Stamp: stamp, Session: "first", Assistant: true}
+	shard := activityShard{
+		Events:  map[string]observedEvent{"first": kept, "copy": {Stamp: stamp, Session: "second", Assistant: true, Calls: 2, Usage: usage(5, TokenInput)}},
+		Aliases: map[string]string{"parent": "first"},
+	}
+	replay := observation{key: "copy", parentAlias: "parent", e: shard.Events["copy"]}
+	if !shard.merge(replay) {
+		t.Fatal("fold did not mark the shard dirty")
+	}
+	got, exists := shard.Events["first"]
+	if _, orphan := shard.Events["copy"]; orphan || !exists || len(shard.Events) != 1 {
+		t.Fatalf("copy still stored separately: %+v", shard.Events)
+	}
+	if got.Session != "first" || got.Calls != 2 || got.Usage == nil || got.Usage.Values[0] != 5 || shard.Aliases["copy"] != "first" {
+		t.Fatalf("folded event: %+v aliases=%v", got, shard.Aliases)
+	}
+	if shard.merge(replay) || len(shard.Events) != 1 || shard.Events["first"].Calls != 2 {
+		t.Fatal("second replay changed the merged event")
+	}
+}
+
+func TestActivityLedgerToolCallsFollowTimezoneChange(t *testing.T) {
+	// 23:30 is yesterday for the first scan and today two hours further east.
+	for _, tc := range []struct{ name, first, second string }{
+		{"receipts reused", "Local", "Local"}, // time.Local keeps its name across a system timezone change
+		{"sources replayed", "before", "after"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, ledger := t.TempDir(), t.TempDir()
+			now := time.Date(2026, 4, 18, 1, 0, 0, 0, time.FixedZone(tc.first, 0))
+			moved := now.In(time.FixedZone(tc.second, 2*3600))
+			activityFixture(t, root, "p", "s", "", dashboardAssistant("reply", now.Add(-90*time.Minute), "model", `{"input":1}`))
+			scan := func(dir string, at time.Time) *DashboardStats {
+				t.Helper()
+				w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, dir, at, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return w.Stats
+			}
+			if s := scan(ledger, now); s.TodayTools != 0 || s.TodaySessions != 0 {
+				t.Fatalf("yesterday's calls counted today: %+v", s)
+			}
+			rebuilt := scan(t.TempDir(), moved)
+			if got := scan(ledger, moved); got.TodayTools != 2 || got.TodayTools != rebuilt.TodayTools || got.TodaySessions != rebuilt.TodaySessions {
+				t.Fatalf("persistent ledger: %+v, rebuilt: %+v", got, rebuilt)
+			}
+		})
+	}
+	// A shard stored by a reader that skipped the count is repaired on replay.
+	root, ledger := t.TempDir(), t.TempDir()
+	now := time.Date(2026, 4, 18, 1, 0, 0, 0, time.FixedZone("before", 0))
+	activityFixture(t, root, "p", "s", "", dashboardAssistant("reply", now.Add(-90*time.Minute), "model", `{"input":1}`))
+	if _, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, now, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(ledger, strconv.Itoa(activityDay(now.Add(-90*time.Minute)))+".json")
+	shard, _, err := loadShard(path)
+	if err != nil || len(shard.Events) != 1 {
+		t.Fatalf("shard: %+v, %v", shard, err)
+	}
+	for key, event := range shard.Events {
+		event.Calls = 0
+		shard.Events[key] = event
+	}
+	if err = saveLedgerJSON(path, shard); err != nil {
+		t.Fatal(err)
+	}
+	moved := now.In(time.FixedZone("after", 2*3600))
+	for i := 0; i < 2; i++ {
+		w, _, err := (ActivityCache{}).RefreshDashboard(context.Background(), root, ledger, moved, nil, nil)
+		if err != nil || w.Stats.TodayTools != 2 {
+			t.Fatalf("repair pass %d: %+v, %v", i, w.Stats, err)
+		}
+	}
+}

@@ -49,13 +49,13 @@ func (m *modalFixture) ConfirmOption(h DialogHost, value string) (tea.Cmd, bool)
 
 type controlSession struct {
 	Session
-	view     ControlView
-	width    int
+	view     *PickerSetting
+	provider string
 	requests []string
 }
 
-func (s *controlSession) Control(ctx ControlContext) ControlView {
-	if s.width != 0 && s.width != ctx.Width {
+func (s *controlSession) Picker(model session.ModelInfo) *PickerSetting {
+	if s.provider != "" && s.provider != model.Provider {
 		return nil
 	}
 	return s.view
@@ -66,12 +66,13 @@ func (s *controlSession) Request(_ int, _ Client, _ bool, choice string, _ time.
 }
 
 func TestSessionPollingBroadcastsButChoicesStayWithControlOwner(t *testing.T) {
-	first, second, third := &controlSession{}, &controlSession{view: emptyControl{}, width: 80}, &controlSession{view: emptyControl{}}
+	setting := &PickerSetting{Editable: true, Options: []PickerOption{{Value: "chosen"}}}
+	first, second, third := &controlSession{}, &controlSession{view: setting, provider: "fixture"}, &controlSession{view: setting}
 	sessions := Sessions{first, second, third}
 	sessions.Poll(1, nil, false, time.Time{})
-	control := sessions.Control(ControlContext{Width: 80})
+	control := sessions.Control(session.ModelInfo{Provider: "fixture"})
 	second.view = nil // The clicked provider remains the owner after a layout change.
-	control.Request(1, nil, false, "chosen", time.Time{})
+	control.Request(1, struct{ Client }{}, false, "chosen", time.Time{})
 	if !reflect.DeepEqual(first.requests, []string{""}) || !reflect.DeepEqual(second.requests, []string{"", "chosen"}) || !reflect.DeepEqual(third.requests, []string{""}) {
 		t.Fatal("polling or chosen control ownership changed")
 	}
@@ -104,7 +105,7 @@ func TestEmptyRuntimeRetainsNativeFallback(t *testing.T) {
 	if _, ok := d.HandleKey(DialogHost{}, tea.KeyPressMsg{}); ok {
 		t.Fatal("native key consumed")
 	}
-	if view := r.NewSessions().Control(ControlContext{}); view.Visible() || view.Overlay("native", nil) != "native" {
+	if view := r.NewSessions().Control(session.ModelInfo{}); view.PickerSetting != nil {
 		t.Fatal("native control replaced")
 	}
 	// Core renderers still produce native and generic documents without hooks.

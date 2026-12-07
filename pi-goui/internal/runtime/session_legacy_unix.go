@@ -9,6 +9,12 @@ import (
 	"path/filepath"
 )
 
+// Only a comparable, different identity proves PID reuse. A live PID whose
+// identity is unknown or cannot be compared may still be the old writer.
+func legacyProcessLive(pid int, birth string) bool {
+	return processLive(pid) && !sessionProcessGone(pid, birth)
+}
+
 // This is migration protection only. It cannot attach to or launch an old
 // broker. Old registries are read-only, and uncertain startup records fail
 // closed even when their original TUI has died.
@@ -99,10 +105,10 @@ func probeLegacySessions(agent, session string) (SessionStatus, error) {
 			if record.PID <= 0 {
 				return SessionStatus{}, errors.New("invalid legacy ownership record")
 			}
-			busy := record.Starting || sameProcess(record.PID, record.Birth)
+			busy := record.Starting || legacyProcessLive(record.PID, record.Birth)
 			backend := 0
 			for _, pid := range record.Backends {
-				if sameProcess(pid, record.BackendBirth[pid]) {
+				if legacyProcessLive(pid, record.BackendBirth[pid]) {
 					busy = true
 					backend = pid
 				}

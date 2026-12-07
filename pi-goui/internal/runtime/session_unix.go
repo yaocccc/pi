@@ -39,6 +39,13 @@ type SessionLease struct {
 	claim            sessionClaim
 	closed           bool
 	created, spawned bool
+	pending          *leaseVerdict
+}
+
+// leaseVerdict is the first shutdown outcome that could not be made durable.
+type leaseVerdict struct {
+	clean  bool
+	reason string
 }
 
 func sessionHash(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
@@ -454,27 +461,31 @@ func (l *SessionLease) prepareFile() error {
 		return err
 	}
 	defer guard.Close()
-	fd, err := unix.Open(l.claim.Path, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
-	if err == nil {
-		f := os.NewFile(uintptr(fd), l.claim.Path)
-		l.claim.Identity, err = openFileIdentity(f)
-		err = errors.Join(err, f.Close())
+	if l.claim.Identity.Inode != 0 {
+		// History claimed at acquisition must still be that file. Recreating a
+		// path that vanished would start an empty session in its place.
+		identity, err := sessionIdentity(l.claim.Path)
 		if err != nil {
 			return err
 		}
-		l.created = true
-	} else if errors.Is(err, unix.EEXIST) {
-		identity, e := sessionIdentity(l.claim.Path)
-		if e != nil {
-			return e
-		}
-		if l.claim.Identity.Inode == 0 || !sameIdentity(identity, l.claim.Identity) {
+		if !sameIdentity(identity, l.claim.Identity) {
 			return errors.New("session file changed before Pi startup")
 		}
-		l.claim.Identity = identity
-	} else {
+		return publishSessionClaim(l.root, l.key, l.claim)
+	}
+	fd, err := unix.Open(l.claim.Path, unix.O_CREAT|unix.O_EXCL|unix.O_WRONLY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0600)
+	if errors.Is(err, unix.EEXIST) {
+		return errors.New("session file changed before Pi startup")
+	}
+	if err != nil {
 		return err
 	}
+	f := os.NewFile(uintptr(fd), l.claim.Path)
+	l.claim.Identity, err = openFileIdentity(f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	l.created = true
 	return publishSessionClaim(l.root, l.key, l.claim)
 }
 func (l *SessionLease) abortStart() error {
@@ -532,19 +543,36 @@ func (l *SessionLease) finish(clean bool, reason string) error {
 	defer l.mu.Unlock()
 	return l.finishLocked(clean, reason)
 }
+
+// retryFinish completes a shutdown whose verdict the registry could not yet
+// record. It reports false when nothing is waiting.
+func (l *SessionLease) retryFinish() (bool, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.pending == nil {
+		return false, nil
+	}
+	return true, l.finishLocked(l.pending.clean, l.pending.reason)
+}
 func (l *SessionLease) finishLocked(clean bool, reason string) error {
 	if l.closed {
 		return nil
 	}
-	l.closed = true
+	// A retry must never upgrade an unsafe first verdict.
+	if p := l.pending; p != nil && !p.clean {
+		clean, reason = false, p.reason
+	}
+	// Until the verdict is durable, keep the flock and stay retryable. Releasing
+	// it beside a reasonless claim would let recovery take over an unsafe session.
+	l.pending = &leaseVerdict{clean, reason}
 	guard, err := registryGuard(l.root)
 	if err != nil {
-		l.file.Close()
 		return err
 	}
 	defer guard.Close()
 	var observed sessionClaim
 	if err = readSessionJSON(filepath.Join(l.root, "claims", l.key+".json"), &observed); err != nil || observed.Token != l.claim.Token {
+		l.closed, l.pending = true, nil
 		l.file.Close()
 		if err != nil {
 			return err
@@ -554,10 +582,10 @@ func (l *SessionLease) finishLocked(clean bool, reason string) error {
 	if !clean {
 		l.claim.Unclean, l.claim.Reason = true, reason
 		if err = publishSessionClaim(l.root, l.key, l.claim); err != nil {
-			l.file.Close()
 			return err
 		}
 	}
+	l.closed, l.pending = true, nil
 	// No LOCK_UN: a surviving child shares this open file description.
 	if err = l.file.Close(); err != nil {
 		return err

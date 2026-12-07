@@ -53,3 +53,23 @@ func TestThinkingSaveHonorsNativeLock(t *testing.T) {
 		t.Fatal("wrong mode", err)
 	}
 }
+
+func TestThinkingSaveAcceptsSettingsBOM(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "settings.json")
+	put(t, path, "\ufeff{\"native\":9007199254740993,\"nested\":{\"keep\":true}}")
+	if err := SaveDefaultThinkingLevel(dir, "low"); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := readJSON(path, &fields); err != nil {
+		t.Fatal(err)
+	}
+	var nested struct{ Keep bool }
+	if err := json.Unmarshal(fields["nested"], &nested); err != nil || !nested.Keep {
+		t.Fatal(fields, err)
+	}
+	if string(fields["native"]) != "9007199254740993" || string(fields["defaultThinkingLevel"]) != `"low"` {
+		t.Fatal(fields)
+	}
+}

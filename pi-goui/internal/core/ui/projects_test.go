@@ -395,13 +395,12 @@ func TestProjectCwdOpensPickerAndRowsHover(t *testing.T) {
 				for y := p.y + 1; y <= p.y+4; y++ {
 					row := rows[y]
 					selected := y <= p.y+2
-					if strings.Contains(row, "\x1b[48;2;82;85;88m") != selected ||
-						strings.Contains(row, "\x1b[48;2;57;64;66m") != (!selected && want) {
+					if strings.Contains(row, "\x1b[48;2;57;64;66m") != (selected || want) {
 						t.Fatalf("unexpected card background at row %d: %q", y, row)
 					}
 					x := p.x + m.mainScreenX()
-					if strings.Contains(ansi.Cut(ansi.Strip(row), x, x+p.width), "›") != (y == p.y+1) {
-						t.Fatal("only the selected project heading should have the marker")
+					if strings.Contains(ansi.Cut(ansi.Strip(row), x, x+p.width), "▎") != selected {
+						t.Fatal("only the selected project should have a guide on both rows")
 					}
 				}
 			}
@@ -583,7 +582,8 @@ func TestProjectDialogPaneAndCursor(t *testing.T) {
 
 func TestSidebarProjectCreation(t *testing.T) {
 	home := t.TempDir()
-	m := testModel(t, "")
+	// This flow uses both chords to navigate between fields.
+	m := testModel(t, `{"tui.input.tab":["tab","shift+tab"]}`)
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
@@ -614,7 +614,7 @@ func TestSidebarProjectCreation(t *testing.T) {
 	d := tab.dialogs[0]
 	enter := func() { press(m, tea.KeyEnter, 0, "") }
 	view := ansi.Strip(m.View().Content)
-	for _, text := range []string{"Name", "Path", "┌──", "~", "+ Add", "Close", "Tab: next · Esc: close"} {
+	for _, text := range []string{"Name", "Path", "┌──", "~", "+ Add", "Close", "Tab next · Esc close"} {
 		if !strings.Contains(view, text) {
 			t.Fatalf("missing %q in project form: %s", text, view)
 		}

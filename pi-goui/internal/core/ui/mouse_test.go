@@ -282,7 +282,7 @@ func TestTransparentNormalViewAndModal(t *testing.T) {
 func assertNoBackground(t *testing.T, text string) {
 	t.Helper()
 	// Only the selected session row may paint the workbench background.
-	selected := "\x1b[48;2;82;85;88m"
+	selected := "\x1b[48;2;57;64;66m"
 	if strings.Count(text, selected) > 1 {
 		t.Fatal("selected-session background escaped its row")
 	}

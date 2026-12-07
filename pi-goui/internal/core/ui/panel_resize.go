@@ -39,7 +39,6 @@ func (m *Model) beginPanelResize(v tea.Mouse) bool {
 	m.panelResize.tab = m.current()
 	m.current().selection = transcriptSelection{}
 	m.inspector.selection = transcriptSelection{}
-	m.extensionControls.Hover = false
 	return true
 }
 

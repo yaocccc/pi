@@ -286,3 +286,56 @@ func benchmarkJSONRoundTripTextDelta(state *State, raw json.RawMessage) {
 	r.projection = nil
 	state.project()
 }
+
+func TestStreamedToolArgumentsUseAccumulatedDeltas(t *testing.T) {
+	var state State
+	event := func(fields map[string]any) {
+		raw, _ := json.Marshal(map[string]any{"type": "message_update", "assistantMessageEvent": fields})
+		state.Apply(raw)
+	}
+	arguments := func() string {
+		t.Helper()
+		if len(state.Items) != 1 || state.Items[0].ToolID != "r" || state.Items[0].ToolName != "read" {
+			t.Fatalf("items: %+v", state.Items)
+		}
+		return string(state.Items[0].Arguments)
+	}
+	apply(&state, `{"type":"agent_start"}`)
+	event(map[string]any{"type": "toolcall_start", "contentIndex": 0, "id": "r", "toolName": "read"})
+	event(map[string]any{"type": "toolcall_delta", "contentIndex": 0, "delta": `{"path":"a`})
+	if got := arguments(); got != "null" {
+		t.Fatalf("incomplete deltas projected as arguments: %s", got)
+	}
+	event(map[string]any{"type": "toolcall_delta", "contentIndex": 0, "delta": `.go"}`})
+	if got := arguments(); got != `{"path":"a.go"}` {
+		t.Fatalf("complete delta-only arguments not projected: %s", got)
+	}
+	// The same block after a JSON round trip must project identically.
+	raw, err := json.Marshal(state.live[0].msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded message
+	if err = json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	wire := record{id: state.live[0].id, msg: decoded}
+	if !reflect.DeepEqual(wire.project(), state.live[0].projection) {
+		t.Fatal("streamed and wire projections differ")
+	}
+	event(map[string]any{"type": "toolcall_end", "contentIndex": 0, "toolCall": map[string]any{"type": "toolCall", "id": "r", "name": "read", "arguments": map[string]any{"path": "final.go"}}})
+	if got := arguments(); got != `{"path":"final.go"}` {
+		t.Fatalf("final arguments are not authoritative: %s", got)
+	}
+
+	// Explicit arguments in a snapshot are not replaced by accumulated text,
+	// and an explicit null without any delta stays null.
+	explicit := record{id: "m", msg: message{Role: "assistant", stream: []content{
+		{Type: "toolCall", ID: "x", Name: "read", Arguments: json.RawMessage(`{"path":"explicit.go"}`), Data: `{"path":"delta.go"}`},
+		{Type: "toolCall", ID: "y", Name: "read", Arguments: json.RawMessage(`null`)},
+	}}}
+	p := explicit.project()
+	if len(p.blocks) != 2 || string(p.blocks[0].item.Arguments) != `{"path":"explicit.go"}` || string(p.blocks[1].item.Arguments) != `null` {
+		t.Fatalf("explicit arguments changed: %+v", p.blocks)
+	}
+}

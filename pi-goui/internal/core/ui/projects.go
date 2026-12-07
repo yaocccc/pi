@@ -21,7 +21,7 @@ type projectForm struct {
 }
 
 func (m *Model) projectTriggerAt(x, y int, layout render.SidebarLayout) bool {
-	if y >= m.height-1 || !m.sideContainsX(x, 2) {
+	if y >= m.height || !m.sideContentContainsX(x) {
 		return false
 	}
 	if y == layout.ProjectRow {
@@ -128,6 +128,9 @@ func (m *Model) projectRows(d *dialog, p popupLayout) []string {
 	hint := d.message
 	if hint == "" {
 		hint = "Tab: next · Esc: close"
+		if ansi.StringWidth(hint) > p.projectContentWidth() {
+			hint = "Tab next · Esc close"
+		}
 		if p.renameProject {
 			hint = "Enter: 保存 · Esc: 取消"
 		}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/coder/websocket"
+	"golang.org/x/sys/unix"
 )
 
 func terminalServer(t *testing.T, args ...string) (*Server, *httptest.Server, string) {
@@ -289,7 +290,7 @@ func TestTerminalProtocolRejectsCrossOriginAndInvalidMessages(t *testing.T) {
 	for _, header := range []http.Header{
 		{"Authorization": []string{"Bearer " + s.Token()}, "Origin": []string{"http://evil.test"}},
 		{"Origin": []string{h.URL}},
-		{"Cookie": []string{cookieName + "=" + s.Token()}},
+		{"Cookie": []string{cookieName + "=" + loginCookie(t, s).Value}},
 	} {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		c, res, err := websocket.Dial(ctx, strings.Replace(h.URL, "http", "ws", 1)+"/api/terminal?cols=80&rows=24&projectId="+s.projectID, &websocket.DialOptions{HTTPHeader: header})
@@ -627,5 +628,90 @@ func TestExplicitCommandFailureDoesNotFallback(t *testing.T) {
 	out := readUntil(t, c, `"type":"exit"`)
 	if !strings.Contains(out, "missing-tui") {
 		t.Fatal(out)
+	}
+}
+
+// connect attaches under the lifecycle lock but redraws after releasing it. A
+// newer connection or user activity in between keeps the shared grid.
+func TestDelayedRedrawKeepsNewerSizeOwner(t *testing.T) {
+	s, h, _ := terminalServer(t)
+	c := dialTerminal(t, s, h)
+	readUntil(t, c, "PID:")
+	term, active := heartbeatPeer(t, s)
+	drain := func(p *peer) (sizes []string) {
+		for {
+			select {
+			case f := <-p.output:
+				if f.kind == websocket.MessageText {
+					sizes = append(sizes, string(f.data))
+				}
+			default:
+				return sizes
+			}
+		}
+	}
+	check := func(owner *peer, cols, rows int) {
+		t.Helper()
+		term.mu.Lock()
+		defer term.mu.Unlock()
+		if term.sizeOwner != owner || term.cols != cols || term.rows != rows {
+			t.Fatalf("delayed redraw reclaimed the grid: owner=%v %dx%d, want %dx%d", term.sizeOwner == owner, term.cols, term.rows, cols, rows)
+		}
+	}
+	early, late := newPeer(nil), newPeer(nil)
+	term.attach(early)
+	term.attach(late)
+	if err := term.resize(late, 90, 28, true); err != nil {
+		t.Fatal(err)
+	}
+	drain(early)
+	if err := term.resize(early, 100, 30, true); err != nil {
+		t.Fatal(err)
+	}
+	check(late, 90, 28)
+	// The replayed peer still gets its repaint, on the owner's grid.
+	if sizes := strings.Join(drain(early), ""); !strings.Contains(sizes, string(sizeControl("size", 91, 28))) || !strings.HasSuffix(sizes, string(sizeControl("size", 90, 28))) {
+		t.Fatalf("non-owner redraw did not repaint on the owner's grid: %s", sizes)
+	}
+	// Its cached geometry is the fallback once the owner leaves.
+	term.detach(late)
+	check(early, 100, 30)
+
+	// Activity of an existing viewer between attach and the delayed redraw.
+	third := newPeer(nil)
+	term.attach(third)
+	if err := term.activate(active, 110, 35); err != nil {
+		t.Fatal(err)
+	}
+	if err := term.resize(third, 120, 40, true); err != nil {
+		t.Fatal(err)
+	}
+	check(active, 110, 35)
+	// A lone or still-owning connection keeps selecting its own geometry.
+	fourth := newPeer(nil)
+	term.attach(fourth)
+	if err := term.resize(fourth, 96, 33, true); err != nil {
+		t.Fatal(err)
+	}
+	check(fourth, 96, 33)
+}
+
+func TestPTYMasterIsCloseOnExecAndNonblocking(t *testing.T) {
+	s, h, _ := terminalServer(t)
+	readUntil(t, dialTerminal(t, s, h), "PID:")
+	raw, err := s.terminal.pty.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fdFlags, statusFlags int
+	var fdErr, statusErr error
+	if err = raw.Control(func(fd uintptr) {
+		fdFlags, fdErr = unix.FcntlInt(fd, unix.F_GETFD, 0)
+		statusFlags, statusErr = unix.FcntlInt(fd, unix.F_GETFL, 0)
+	}); err != nil || fdErr != nil || statusErr != nil {
+		t.Fatal(err, fdErr, statusErr)
+	}
+	if fdFlags&unix.FD_CLOEXEC == 0 || statusFlags&unix.O_NONBLOCK == 0 {
+		t.Fatalf("PTY master flags: fd=%#x status=%#x", fdFlags, statusFlags)
 	}
 }

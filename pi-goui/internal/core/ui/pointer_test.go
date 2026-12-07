@@ -10,14 +10,14 @@ func TestPointerCoversPopup(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
 	tab := m.current()
-	tab.footerHover = footerHoverState{kind: "model", active: "model"}
+	tab.footerPinned = true
 	box, _, _ := m.footerPopup(tab, "model")
 	for _, point := range [][2]int{{box.x, box.y}, {box.x + 1, box.y + 1}, {box.x + box.width - 1, box.y + box.height - 1}} {
 		if got := m.pointerShapeAt(point[0], point[1]); got != "pointer" {
 			t.Fatalf("footer popup at %v: %s", point, got)
 		}
 	}
-	tab.footerHover = footerHoverState{}
+	tab.footerPinned = false
 	d := &dialog{kind: "input", title: "Name", editor: input.New()}
 	tab.dialogs = []*dialog{d}
 	m.resizeDialog(d)

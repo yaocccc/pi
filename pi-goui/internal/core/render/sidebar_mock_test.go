@@ -10,10 +10,10 @@ import (
 	"pi-goui/internal/core/session"
 )
 
-func mockQuota() *SidebarQuota {
+func mockQuota() *PlanQuota {
 	remaining, credits := 80.2, 82334.0
 	now := time.Date(2026, 11, 9, 12, 0, 0, 0, time.UTC)
-	return &SidebarQuota{RemainingPercent: &remaining, ResetAt: now.Add(49 * time.Hour), Credits: &credits, Now: now}
+	return &PlanQuota{RemainingPercent: &remaining, ResetAt: now.Add(49 * time.Hour), Credits: &credits, Now: now}
 }
 func TestMockSidebarOptionalSectionsAndHitGeometry(t *testing.T) {
 	for _, withGit := range []bool{false, true} {
@@ -32,8 +32,13 @@ func TestMockSidebarOptionalSectionsAndHitGeometry(t *testing.T) {
 				t.Fatalf("row %d wrong width: %q", i, row)
 			}
 		}
-		if !strings.HasPrefix(plain[0], "┌") || !strings.HasSuffix(plain[0], "┐") || !strings.HasPrefix(plain[35], "└") || !strings.HasSuffix(plain[35], "┘") {
-			t.Fatal("incorrect outer frame")
+		for _, row := range plain {
+			if !strings.HasPrefix(row, "│") || !strings.HasSuffix(row, " ") {
+				t.Fatalf("unexpected sidebar edges: %q", row)
+			}
+		}
+		if strings.ContainsAny(plain[0]+plain[len(plain)-1], "┌┐└┘╭╮╰╯") || layout.ProjectRow != 0 {
+			t.Fatal("sidebar must not have a top or bottom border or padding")
 		}
 		if !strings.Contains(plain[layout.ProjectRow], "⌄") || strings.Contains(plain[layout.HistoryRow], "RECENTS") {
 			t.Fatal("missing project selector or RECENTS header")
@@ -53,7 +58,7 @@ func TestMockSidebarOptionalSectionsAndHitGeometry(t *testing.T) {
 		}
 	}
 }
-func TestMockSidebarQuotaUnknownAndFormatting(t *testing.T) {
+func TestMockPlanQuotaUnknownAndFormatting(t *testing.T) {
 	q := mockQuota()
 	for _, tc := range []struct {
 		duration time.Duration
@@ -125,7 +130,7 @@ func TestMockSidebarWidthsClippingAndStatsColumns(t *testing.T) {
 	ctx = SidebarContext{}
 	rows := strings.Split(ansi.Strip(Sidebar(state, nil, testTheme(), 36, 30, ctx)), "\n")
 	layout := SidebarGeometry(30, ctx)
-	if !strings.Contains(rows[layout.ContextRow], "—% —/—") {
-		t.Fatal("missing unknown context placeholders")
+	if layout.ProjectRow != 0 || !strings.Contains(rows[layout.ProjectRow], "Select") || ContextLabel(state) != "" {
+		t.Fatal("an empty sidebar header or unknown context left a placeholder row")
 	}
 }

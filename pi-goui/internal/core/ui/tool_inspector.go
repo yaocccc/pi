@@ -127,8 +127,7 @@ func (m *Model) openInspector(id string) {
 	}
 	m.inspector = toolInspector{tabID: t.id, itemID: id}
 	t.selection = transcriptSelection{}
-	t.footerHover.active = ""
-	m.extensionControls.Hover = false
+	m.dismissFooterPopup(t)
 	m.resizeEditor(t)
 	m.reflowDocument(t)
 }
@@ -390,15 +389,9 @@ func (m *Model) toolInspectBlock(x, y int) (render.Block, hitRect, bool) {
 	if box, ok := m.toastBox(t, time.Now()); ok && box.contains(x, y) {
 		return render.Block{}, hitRect{}, false
 	}
-	if t.footerHover.active != "" {
-		box, _, _ := m.footerPopup(t, t.footerHover.active)
+	if m.footerPopupKind(t) != "" {
+		box, _, _ := m.footerPopup(t, "model")
 		if box.contains(x, y) {
-			return render.Block{}, hitRect{}, false
-		}
-	}
-	if m.extensionPopupVisible() {
-		target, box, _ := m.extensionPopupGeometry()
-		if target.contains(x, y) || box.contains(x, y) {
 			return render.Block{}, hitRect{}, false
 		}
 	}

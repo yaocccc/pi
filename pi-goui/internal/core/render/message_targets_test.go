@@ -64,3 +64,41 @@ func TestMessageTargetDisallowsTerminalCommands(t *testing.T) {
 		t.Fatal("unsafe or source-provided OSC link survived")
 	}
 }
+
+// Framing must not split rows after block and link offsets are fixed.
+func TestNarrowNoticeRowsKeepHitGeometry(t *testing.T) {
+	const path = "docs/guide.md"
+	items := []session.Item{
+		{ID: "t", Role: "thinking", Text: "why"},
+		{ID: "a", Role: "assistant", Thinking: "more", Text: "see " + path, Error: true},
+		{ID: "b", Role: "assistant", Text: "tail"},
+	}
+	for width := 8; width <= 34; width++ {
+		d := Transcript(items, testTheme(), Options{Width: width, ShowThinking: true})
+		rows := strings.Split(ansi.Strip(d.FullText()), "\n")
+		displayed := ""
+		for _, hit := range d.messageTargets {
+			displayed += ansi.Cut(rows[hit.row], hit.start, hit.end)
+		}
+		if displayed != path {
+			t.Errorf("width %d: target covers %q, want %q", width, displayed, path)
+		}
+		if len(d.Blocks) != 3 || d.Blocks[0].Start != 1 || d.Blocks[2].End != len(rows)-1 {
+			t.Fatalf("width %d: blocks %+v do not fill the %d-row bubble", width, d.Blocks, len(rows))
+		}
+		for i, want := range []string{"thinkingwhy", "thinkingmoresee" + path + "Responseendedwithanerror", "tail"} {
+			b := d.Blocks[i]
+			if i > 0 && b.Start != d.Blocks[i-1].End {
+				t.Errorf("width %d: block %s starts at %d after %d", width, b.ID, b.Start, d.Blocks[i-1].End)
+			}
+			got := ""
+			for y := b.Start; y < b.End; y++ {
+				span, _ := d.Span(y)
+				got += strings.Join(strings.Fields(ansi.Cut(rows[y], span.Start, span.End)), "")
+			}
+			if got != want {
+				t.Errorf("width %d: block %s covers %q, want %q", width, b.ID, got, want)
+			}
+		}
+	}
+}

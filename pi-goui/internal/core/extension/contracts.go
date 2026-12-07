@@ -61,22 +61,15 @@ func (r Rect) Contains(x, y int) bool {
 	return x >= r.X && x < r.X+r.Width && y >= r.Y && y < r.Y+h
 }
 
-type Controls struct {
-	Hover bool
+// PickerSetting describes one optional model-scoped setting. The host owns
+// row and dropdown geometry; the extension owns eligibility, labels and persistence.
+type PickerSetting struct {
+	Label    string // Short setting name shown on its picker row.
+	Value    string
+	Options  []PickerOption
+	Editable bool
 }
-type ControlContext struct {
-	Blocked, PointerKnown, Hover                                        bool
-	SidebarWidth, MainWidth, Width, Height, ModeRow, PointerX, PointerY int
-	Theme                                                               config.Theme
-}
-
-// ControlView exposes only geometry and interaction, not provider settings.
-type ControlView interface {
-	Geometry() (target Rect, popup Rect, available bool)
-	Visible() bool
-	Click(x, y int) (handled bool, choice string)
-	Overlay(view string, backdrop func(string, int, int) string) string
-}
+type PickerOption struct{ Value, Label, Suffix string }
 
 // Session owns one tab's optional presentation. Sync/Update/Sidebar receive
 // ordered broadcasts; ignore unrelated messages and preserve other providers'
@@ -87,9 +80,11 @@ type Session interface {
 	Sidebar(ctx *render.SidebarContext, state session.State, dead bool)
 	Scroll(state session.State, layout render.SidebarLayout, y, delta int) (handled bool)
 	// An empty choice polls; a nonempty choice comes only from this session's control.
+	// A choice with a nil client comes from an unsent draft: record it for the
+	// next writer without starting one.
 	Request(tabID int, client Client, dead bool, choice string, now time.Time) tea.Cmd
 	// Return nil when no control is available for this context.
-	Control(ctx ControlContext) ControlView
+	Picker(model session.ModelInfo) *PickerSetting
 	Event(message string, notify func(string)) (handled bool)
 }
 

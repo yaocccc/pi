@@ -270,8 +270,9 @@ func TestSidebarToolbarNewHitbox(t *testing.T) {
 	m := testModel(t, "")
 	m.width, m.height = 120, 36
 	layout := m.sidebarLayout()
-	start, width := render.SidebarNewButton(m.sidebarWidth() - 4)
-	x := m.mainWidth() + 2 + start
+	contentX, contentWidth := m.sidebarContentBounds()
+	start, width := render.SidebarNewButton(contentWidth)
+	x := contentX + start
 	before := len(m.tabs)
 	for _, outside := range []int{x - 1, x + width} {
 		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: outside, Y: layout.NewRow})
@@ -361,7 +362,7 @@ func TestSidebarHistoryScrollingAndRefresh(t *testing.T) {
 	if m.sidebarOpenOffset != 3 || m.sidebarHistory.offset != 2 {
 		t.Fatal("open-tab wheel changed history")
 	}
-	for wheel.Y = before.ContextRow; wheel.Y < before.ProjectRow; wheel.Y++ {
+	for wheel.Y = 1; wheel.Y < before.ProjectRow; wheel.Y++ {
 		m.Update(wheel)
 	}
 	if m.sidebarOpenOffset != 3 || m.sidebarHistory.offset != 2 {

@@ -62,17 +62,18 @@ type resumePreloadEntry struct {
 	err      error
 }
 type resumePreloadJob struct {
-	file  string
-	stamp resumePreviewStamp
+	file string
 }
 type resumePreloadMsg struct {
 	job   *resumePreloadJob
 	entry resumePreloadEntry
 }
 type resumePreloadState struct {
-	cached  *resumePreloadEntry
-	job     *resumePreloadJob
-	wanted  string
+	cached *resumePreloadEntry
+	job    *resumePreloadJob
+	wanted string
+	// The still-wanted candidate whose examination last finished, whatever its outcome.
+	settled string
 	waiters []resumePreviewMsg
 }
 
@@ -80,26 +81,25 @@ func (m *Model) requestResumePreload(file string) tea.Cmd {
 	p := &m.resumePreload
 	file = resumePreviewPath(file)
 	p.wanted = file
-	if file == "" || m.opts.NoSession {
-		return nil
-	}
-	stamp, err := previewStamp(file)
-	if err != nil || stamp.info.Size() > resumePreloadLimit {
-		return nil
-	}
-	if p.cached != nil && p.cached.file == file && p.cached.stamp.matches(stamp) {
-		return nil
-	}
-	if p.job != nil {
+	// This runs after every Update. Decide from memory alone: one job at a
+	// time, and one examination per candidate. A consumer still verifies the
+	// stamp before it uses the entry, so a stale result is merely a cold miss.
+	if file == "" || m.opts.NoSession || p.job != nil || p.settled == file {
 		return nil
 	}
 	// Drop the old entry before allocating its replacement.
 	p.cached = nil
-	job := &resumePreloadJob{file: file, stamp: stamp}
+	job := &resumePreloadJob{file: file}
 	p.job = job
 	return func() tea.Msg {
+		// Even metadata can stall on a slow mount; keep it off the event loop.
+		entry := resumePreloadEntry{file: file}
+		stamp, err := previewStamp(file)
+		if err != nil || stamp.info.Size() > resumePreloadLimit {
+			return resumePreloadMsg{job: job, entry: entry} // No stamp: never cached.
+		}
+		entry.stamp = stamp
 		var empty session.State
-		entry := resumePreloadEntry{file: file, stamp: stamp}
 		entry.header, entry.prepared, entry.err = empty.SnapshotPreparation().PrepareFile(file)
 		if entry.err == nil && !stamp.current(file) {
 			entry.prepared = nil
@@ -117,8 +117,14 @@ func (m *Model) receiveResumePreload(v resumePreloadMsg) tea.Cmd {
 	waiters := p.waiters
 	p.job, p.waiters = nil, nil
 	valid := v.entry.stamp.current(v.entry.file)
-	if valid && p.wanted == v.entry.file {
-		p.cached = &v.entry
+	if p.wanted == v.entry.file {
+		// Settled even if unusable: a file that keeps changing is retried by
+		// the foreground path, not by a speculative parse loop. A result that
+		// arrived for an abandoned candidate was dropped and settles nothing.
+		p.settled = v.entry.file
+		if valid {
+			p.cached = &v.entry
+		}
 	}
 	var cmds []tea.Cmd
 	for _, waiter := range waiters {
@@ -160,13 +166,13 @@ func (m *Model) resumePreloadCandidate() string {
 		}
 		return options[d.selected].Value
 	}
-	if m.extensionPopupVisible() || m.sidebarWidth() == 0 || m.sidebarHistory.cwd != m.recentDirectory() {
+	if m.sidebarWidth() == 0 || m.sidebarHistory.cwd != m.recentDirectory() {
 		return ""
 	}
 	layout := m.sidebarLayout()
 	index := layout.HistoryOffset
 	h := m.sidebarHistory
-	if h.pointerKnown && m.sideContainsX(h.pointerX, 2) {
+	if h.pointerKnown && m.sideContentContainsX(h.pointerX) {
 		row := h.pointerY - layout.HistoryStart
 		if row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
 			index += row / render.SidebarHistoryRows

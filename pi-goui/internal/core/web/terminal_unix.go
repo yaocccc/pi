@@ -24,9 +24,10 @@ func startPTY(cmd *exec.Cmd, cols, rows int) (*os.File, error) {
 	}
 	// Rewrap a nonblocking duplicate so Go's poller can interrupt reads/writes
 	// on Close and enforce write deadlines even if pty used File.Fd internally.
-	fd, err := unix.Dup(int(f.Fd()))
+	// Duplicate with close-on-exec atomically: another instance may fork its
+	// own TUI between a plain dup and a later flag update.
+	fd, err := unix.FcntlInt(f.Fd(), unix.F_DUPFD_CLOEXEC, 0)
 	if err == nil {
-		unix.CloseOnExec(fd)
 		err = unix.SetNonblock(fd, true)
 	}
 	_ = f.Close()

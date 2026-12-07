@@ -53,11 +53,11 @@ func slashParts(value string) (query, args string, ok bool) {
 	return value, "", true
 }
 func (m *Model) completion(t *tab) []command {
-	if m.completionHidden || t == nil {
+	if m.completionHidden || t == nil || m.height < 8 || m.inspectorFullscreen() {
 		return nil
 	}
 	if mention, ok := mentionAt(t.editor.Value(), t.editor.CursorOffset()); ok {
-		return m.fileChoices(mention)
+		return m.displayCompletions(t, m.fileChoices(mention))
 	}
 	query, _, ok := slashParts(t.editor.Value())
 	if !ok {
@@ -89,8 +89,19 @@ func (m *Model) completion(t *tab) []command {
 	for _, c := range found[:min(len(found), 64)] {
 		out = append(out, c.command)
 	}
-	return out
+	return m.displayCompletions(t, out)
 }
+
+// View reserves at least one transcript row above the editor. If fewer than
+// four suggestion rows fit, present only that many to both View and key().
+func (m *Model) displayCompletions(t *tab, choices []command) []command {
+	room := m.transcriptHeightFor(t, 0) - 1
+	if room < 4 && len(choices) > room {
+		return choices[:room]
+	}
+	return choices
+}
+
 func (m *Model) completionLabel(t *tab, c command) string {
 	if c.Description == "parent directory" {
 		return "../"

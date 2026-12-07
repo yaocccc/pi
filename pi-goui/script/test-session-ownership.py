@@ -208,9 +208,18 @@ class Suite:
     def run_mode(self):
         config = self.root / 'agent/codex-fast.json'
         config.write_text(json.dumps({'level': 'fast'}))
+        # Speed is offered in the model picker only for a Codex model; the saved
+        # history supplies one without a backend.
+        with self.session.open('a') as history:
+            history.write(json.dumps({'type': 'message', 'id': 'codex', 'parentId': 'seed', 'message': {
+                'role': 'assistant', 'content': [{'type': 'text', 'text': 'CODEX-REPLY'}], 'provider': 'openai-codex',
+                'model': 'mode-fixture', 'timestamp': 1700000001000, 'stopReason': 'stop'}}) + '\n')
+        # The footer is the only place that shows the instance's speed.
+        shows = lambda terminal, speed: self.wait(lambda: re.search(r'mode-fixture\([^)]* ' + re.escape(speed) + r'\)', terminal.text),
+                                                 f'{terminal.name}: footer shows {speed}')
         a, b = Terminal(self, 'mode-a'), Terminal(self, 'mode-b')
         for terminal in (a, b):
-            terminal.visible('fast x2.5')
+            shows(terminal, 'x2.5')
         assert not self.wire('start'), 'cold Mode display started a writer'
 
         def mouse(terminal, label, button):
@@ -221,13 +230,17 @@ class Suite:
                         return
             raise AssertionError(label + ' missing from ' + terminal.text)
 
-        mouse(a, 'fast x2.5', 35)  # hover, then choose from the cold sidebar
-        a.visible('ultrafast x8')
-        mouse(a, 'ultrafast x8', 0)
+        assert not re.search(r'│\s+Mode\s', a.text), 'sidebar still shows a Mode row'
+        click = lambda label: (mouse(a, label, 0), a.send(b'\x1b[<0;1;1m'))
+        click('mode-fixture(')  # open the cold model picker, then its speed dropdown
+        self.wait(lambda: re.search(r'│ Fastmode +fast x2\.5 ▾ │', a.text), 'cold picker shows the speed setting')
+        click('Fastmode')
+        self.wait(lambda: re.search(r'│ > fast x2\.5 +│', a.text) and 'ultrafast x8' in a.text, 'speed dropdown lists the levels')
+        click('ultrafast x8')
         self.wait(lambda: json.loads(config.read_text())['level'] == 'ultrafast', 'A saved startup default')
         a.idle()
-        a.visible('ultrafast x8')
-        b.visible('fast x2.5')
+        shows(a, 'x8')
+        shows(b, 'x2.5')
         for n in range(2):
             b.send(f'instance-b-{n}\r')
             self.wait(lambda: len(self.wire('mode_at_prompt')) == n+1, 'B sent after restoring Mode')
@@ -237,7 +250,7 @@ class Suite:
             b.idle()
         assert len({r['pid'] for r in self.wire('mode_at_prompt')}) == 2, 'expected fresh writers'
         assert json.loads(config.read_text()) == {'level': 'ultrafast'}, 'restore overwrote startup default'
-        Terminal(self, 'mode-d').visible('ultrafast x8')
+        shows(Terminal(self, 'mode-d'), 'x8')
         self.checkpoint('cold Mode, independent running TUIs, fresh writers and next startup default')
 
     def run_thinking(self):

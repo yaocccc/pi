@@ -6,7 +6,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
-	"pi-goui/internal/core/render"
 )
 
 func TestSidebarPositionScreenGeometry(t *testing.T) {
@@ -24,7 +23,21 @@ func TestSidebarPositionScreenGeometry(t *testing.T) {
 				mainStart, sideStart, divider, step = sw, 0, sw-1, 4
 			}
 			v := m.View()
-			row := strings.Split(ansi.Strip(v.Content), "\n")[m.editorTop(tab)+1]
+			lines := strings.Split(ansi.Strip(v.Content), "\n")
+			for y, line := range lines {
+				if got := ansi.Cut(line, divider, divider+1); got != "│" {
+					t.Fatalf("row %d: expected visible resize divider at %d, got %q", y, divider, got)
+				}
+			}
+			project := ansi.Cut(lines[m.sidebarLayout().ProjectRow], sideStart, sideStart+sw)
+			prefix, suffix := "│ 󰉖", "⌄ "
+			if side == "left" {
+				prefix, suffix = " 󰉖", "⌄ │"
+			}
+			if !strings.HasPrefix(project, prefix) || !strings.HasSuffix(project, suffix) {
+				t.Fatalf("expected one padding cell on each side: %q", project)
+			}
+			row := lines[m.editorTop(tab)+1]
 			if !strings.Contains(ansi.Cut(row, mainStart, mainStart+m.mainWidth()), "draft") || v.Cursor == nil || v.Cursor.X != mainStart+2+len("draft") {
 				t.Fatalf("draft/cursor misplaced on %s: %s %#v", side, row, v.Cursor)
 			}
@@ -34,11 +47,14 @@ func TestSidebarPositionScreenGeometry(t *testing.T) {
 			if m.sidebarWidth() != sw+4 || m.panelResize.dragging {
 				t.Fatalf("divider drag failed, width=%d, want %d", m.sidebarWidth(), sw+4)
 			}
-			if side == "right" {
-				sideStart -= 4
+			start, width := m.sidebarContentBounds()
+			x := start + m.mainScreenX()
+			for _, padding := range []int{start - 1, start + width} {
+				if m.pointerShapeAt(padding, m.sidebarLayout().NewRow) == "pointer" {
+					t.Fatal("sidebar padding became clickable")
+				}
 			}
-			start, _ := render.SidebarNewButton(m.sidebarWidth() - 4)
-			m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: sideStart + 2 + start, Y: m.sidebarLayout().NewRow})
+			m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.sidebarLayout().NewRow})
 			if len(m.tabs) != 1 || !m.current().draftOnly() {
 				t.Fatal("new-session button missed after resize")
 			}
@@ -84,30 +100,30 @@ func TestResponsiveInspectorAndSidebar(t *testing.T) {
 					t.Fatal("main pane misplaced")
 				}
 			}
-			check(160, 32)
+			check(160, 30)
 			drag := func(x, target int) {
 				m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: 2})
 				m.Update(tea.MouseMotionMsg{Button: tea.MouseLeft, X: target, Y: 2})
 				m.Update(tea.MouseReleaseMsg{Button: tea.MouseLeft, X: target, Y: 2})
 			}
-			sideX, step := 128, -4
+			sideX, step := 130, -4
 			if side == "left" {
-				sideX, step = 31, 4
+				sideX, step = 29, 4
 			}
 			drag(sideX, sideX+step)
-			if m.sidebarWidth() != 36 || m.detailWidth() != 53 {
+			if m.sidebarWidth() != 34 || m.detailWidth() != 53 {
 				t.Fatal("sidebar divider moved detail")
 			}
 			detailX := m.mainScreenX() + m.mainWidth()
 			drag(detailX, detailX-5)
-			if m.sidebarWidth() != 36 || m.detailWidth() != 58 {
+			if m.sidebarWidth() != 34 || m.detailWidth() != 58 {
 				t.Fatal("detail divider moved sidebar")
 			}
 			check(120, 0)
 			check(59, 0)
-			check(160, 36)
-			start, _ := render.SidebarNewButton(32)
-			x := m.mainScreenX() + m.sideX() + 2 + start
+			check(160, 34)
+			start, _ := m.sidebarContentBounds()
+			x := m.mainScreenX() + start
 			m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: x, Y: m.sidebarLayout().NewRow})
 			if len(m.tabs) != 1 || !m.current().draftOnly() {
 				t.Fatal("visible sidebar did not handle click")

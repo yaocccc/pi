@@ -49,12 +49,12 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 	}
 }
 
-func TestTwoLineCardBackgroundPrecedence(t *testing.T) {
+func TestTwoLineCardSharedHighlight(t *testing.T) {
 	theme := testTheme()
 	for _, state := range []struct {
 		selected, hovered bool
 		bg                string
-	}{{false, false, ""}, {false, true, "57;64;66"}, {true, false, "82;85;88"}, {true, true, "82;85;88"}} {
+	}{{false, false, ""}, {false, true, "57;64;66"}, {true, false, "57;64;66"}, {true, true, "57;64;66"}} {
 		s := SessionRow{ID: "1", Name: "Chat", Selected: state.selected, Hovered: state.hovered}
 		for _, rows := range [][]string{
 			sidebarSessionCards([]SessionRow{s}, 24, 2, workbenchAccent(theme)),
@@ -70,7 +70,7 @@ func TestTwoLineCardBackgroundPrecedence(t *testing.T) {
 }
 
 func TestSidebarSessionCapacityAndWidth(t *testing.T) {
-	for _, tc := range []struct{ height, want int }{{0, 0}, {10, 0}, {11, 1}, {12, 1}, {13, 2}, {14, 2}, {36, 10}} {
+	for _, tc := range []struct{ height, want int }{{0, 0}, {6, 0}, {7, 1}, {8, 1}, {9, 2}, {10, 2}, {36, 10}} {
 		if got := SidebarSessionCapacity(tc.height); got != tc.want {
 			t.Errorf("capacity(%d)=%d, want %d", tc.height, got, tc.want)
 		}
@@ -96,8 +96,8 @@ func TestSidebarSessionCapacityAndWidth(t *testing.T) {
 
 func TestSelectedSessionCard(t *testing.T) {
 	rows := sidebarSessionCards([]SessionRow{{ID: "2", Name: "Title", Status: "working", Selected: true}}, 14, 2, workbenchAccent(testTheme()))
-	for i, want := range []string{"› 2 working", "  Title"} {
-		if strings.TrimRight(ansi.Strip(rows[i]), " ") != want || !strings.HasPrefix(rows[i], "\x1b[48;2;82;85;88m") || !strings.HasSuffix(rows[i], "\x1b[49m") || !strings.Contains(rows[i], "\x1b[1m") || ansi.StringWidth(rows[i]) != 14 {
+	for i, want := range []string{"▎ 2 working", "▎ Title"} {
+		if strings.TrimRight(ansi.Strip(rows[i]), " ") != want || !strings.HasPrefix(rows[i], "\x1b[48;2;57;64;66m") || !strings.HasSuffix(rows[i], "\x1b[49m") || !strings.Contains(rows[i], "\x1b[1m") || ansi.StringWidth(rows[i]) != 14 {
 			t.Fatalf("wrong selected row: %q", rows[i])
 		}
 	}

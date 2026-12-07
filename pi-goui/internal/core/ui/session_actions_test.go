@@ -440,3 +440,122 @@ func TestSessionActionRefusesStartupAndChangedSelection(t *testing.T) {
 		t.Fatal("failure not visible")
 	}
 }
+
+// The confirmation names one file. A same-ID copy that takes its path before
+// Enter is a different file, and must be neither deleted nor renamed.
+func TestSessionActionRejectsFileReplacedBeforeConfirmation(t *testing.T) {
+	for _, kind := range []string{"delete", "rename"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			m := testModel(t, "")
+			tab := m.current()
+			p := actionFile(t, "saved-id")
+			selectedSaved(t, m, p, "saved-id")
+			key := map[string]rune{"delete": 'd', "rename": 'r'}[kind]
+			actionKey(m, key, tea.ModCtrl)
+			if tab.dialogs[0].kind != "session-"+kind {
+				t.Fatal("no confirmation")
+			}
+			// Restore a "backup": same session ID and a valid history, new inode.
+			original, _ := os.ReadFile(p)
+			backup := string(original) + `{"type":"message","id":"extra","parentId":"root","message":{"role":"user","content":[{"type":"text","text":"backup only"}]}}` + "\n"
+			if err := os.WriteFile(p+".restored", []byte(backup), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(p+".restored", p); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "rename" {
+				tab.dialogs[0].editor.SetValue("Renamed")
+			}
+			result := commandResult(actionKey(m, tea.KeyEnter, 0)).(sessionActionMsg)
+			if result.err == nil || !strings.Contains(result.err.Error(), "replaced") {
+				t.Fatalf("replacement was accepted: %v", result.err)
+			}
+			if after, err := os.ReadFile(p); err != nil || string(after) != backup {
+				t.Fatalf("replacement file was modified: %v", err)
+			}
+			m.Update(result)
+			if !strings.Contains(tab.status, "replaced") || m.reservedSession(p) {
+				t.Fatalf("rejection not reported or reservation leaked: %q", tab.status)
+			}
+		})
+	}
+}
+
+func TestSessionActionRequiresSelectableFile(t *testing.T) {
+	m := testModel(t, "")
+	tab := m.current()
+	p := actionFile(t, "saved-id")
+	selector := selectedSaved(t, m, p, "saved-id")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	actionKey(m, 'd', tea.ModCtrl)
+	if len(tab.dialogs) != 1 || tab.dialogs[0] != selector || !strings.Contains(selector.message, "select it again") {
+		t.Fatalf("vanished row reached confirmation: %q", selector.message)
+	}
+}
+
+// Local mutations refuse linked paths, but a live backend renames through RPC
+// and never needed the file: capturing an identity must not take that away.
+func TestSessionActionLinkedDirectoryKeepsRPCRename(t *testing.T) {
+	setup := func(t *testing.T, live bool) (*Model, *tab, *tab, *dialog, string, string) {
+		m := testModel(t, "")
+		origin := m.current()
+		target := m.addTab("")
+		p, wire, _ := attachActionClient(t, target, "other", false)
+		if !live {
+			target.client = nil
+		}
+		parent := filepath.Join(t.TempDir(), "sessions")
+		if err := os.Symlink(filepath.Dir(p), parent); err != nil {
+			t.Skip(err)
+		}
+		target.state.File = filepath.Join(parent, filepath.Base(p))
+		m.activate(0)
+		m.sessionDialog(origin, nil)
+		origin.dialogs[0].editor.SetValue("other")
+		return m, origin, target, origin.dialogs[0], p, wire
+	}
+	t.Run("delete", func(t *testing.T) {
+		m, origin, target, selector, p, _ := setup(t, true)
+		actionKey(m, 'd', tea.ModCtrl)
+		if len(origin.dialogs) != 1 || !strings.Contains(selector.message, "select it again") || target.mutation != nil {
+			t.Fatalf("delete through a linked path reached confirmation: %q", selector.message)
+		}
+		if _, err := os.Stat(p); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("live rename", func(t *testing.T) {
+		m, origin, target, selector, p, wire := setup(t, true)
+		actionKey(m, 'r', tea.ModCtrl)
+		if origin.dialogs[0].kind != "session-rename" {
+			t.Fatalf("live session could not be renamed: %q", selector.message)
+		}
+		origin.dialogs[0].editor.SetValue("Renamed live")
+		result := commandResult(actionKey(m, tea.KeyEnter, 0)).(sessionActionMsg)
+		if result.err != nil {
+			t.Fatal(result.err)
+		}
+		m.Update(result)
+		data, _ := os.ReadFile(p)
+		if records := wireRecords(t, wire, 2); records[1]["type"] != "set_session_name" || target.state.Name != "Renamed live" || !strings.Contains(string(data), "Renamed live") {
+			t.Fatal("rename did not go through the live backend")
+		}
+	})
+	t.Run("offline rename", func(t *testing.T) {
+		m, origin, _, _, p, _ := setup(t, false)
+		before, _ := os.ReadFile(p)
+		actionKey(m, 'r', tea.ModCtrl)
+		origin.dialogs[0].editor.SetValue("Renamed offline")
+		result := commandResult(actionKey(m, tea.KeyEnter, 0)).(sessionActionMsg)
+		if result.err == nil || !strings.Contains(result.err.Error(), "symlink") {
+			t.Fatalf("local rename followed a linked path: %v", result.err)
+		}
+		if after, _ := os.ReadFile(p); string(after) != string(before) {
+			t.Fatal("linked history was modified locally")
+		}
+	})
+}

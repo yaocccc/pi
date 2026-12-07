@@ -44,6 +44,7 @@ type writeRequest struct {
 }
 type Client struct {
 	cmd                  *exec.Cmd
+	birth                string // Launcher start identity; its PID alone can be recycled.
 	stdin                io.WriteCloser
 	stdout               io.ReadCloser
 	stderr               *os.File
@@ -52,6 +53,8 @@ type Client struct {
 	closing              atomic.Bool
 	exitedBeforeClose    atomic.Bool
 	closeErr             error
+	cleanupErr           error      // Process cleanup verdict, excluding the lease's own result.
+	closeMu              sync.Mutex // Serializes lease retries by repeated Close calls.
 	waitErr              error
 	forcedShutdown       atomic.Bool
 	writes               chan *writeRequest
@@ -178,6 +181,7 @@ func startLeased(cfg Config, lease *SessionLease) (*Client, error) {
 	inR.Close()
 	outW.Close()
 	errW.Close()
+	c.birth = processBirth(cmd.Process.Pid) // Sampled before Wait can reap it.
 	go c.readLoop()
 	go c.writeLoop()
 	go c.eventLoop()
@@ -634,11 +638,31 @@ func (c *Client) kill() {
 	})
 }
 
+var errLauncherExited = errors.New("Pi launcher exited before its descendants could be inspected")
+
 // Close waits for actual process exit and descendant cleanup. Incomplete or
 // unexpected shutdown leaves durable uncertain ownership, never a false idle.
+// A lease whose verdict the registry could not record keeps its lock; calling
+// Close again after it returned retries that record with the original verdict.
 func (c *Client) Close() error {
+	retry := false
+	select {
+	case <-c.closeDone:
+		retry = true
+	default:
+	}
 	c.beginClose()
 	<-c.closeDone
+	if c.lease == nil {
+		return c.closeErr
+	}
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	if retry {
+		if retried, err := c.lease.retryFinish(); retried {
+			c.closeErr = errors.Join(c.cleanupErr, err)
+		}
+	}
 	return c.closeErr
 }
 
@@ -648,7 +672,17 @@ func (c *Client) beginClose() {
 		close(c.stop)
 		go func() {
 			defer close(c.closeDone)
-			children, cleanupErr := captureDescendants(c.PID())
+			var children map[int]string
+			var cleanupErr error
+			exitedEarly := false
+			select {
+			case <-c.done:
+				exitedEarly = true // Reaped: nothing is enumerable under its old PID.
+			default:
+				if children, cleanupErr = captureDescendants(c.PID(), c.birth); errors.Is(cleanupErr, errLauncherExited) {
+					exitedEarly, cleanupErr = true, nil
+				}
+			}
 			_ = c.stdin.Close()
 			exited := false
 			select {
@@ -683,13 +717,14 @@ func (c *Client) beginClose() {
 				if c.forcedShutdown.Load() {
 					cleanupErr = errors.Join(cleanupErr, errors.New("Pi cleanup was forced; session writes may be incomplete"))
 				}
-				if c.exitedBeforeClose.Load() {
+				if c.exitedBeforeClose.Load() || exitedEarly {
 					cleanupErr = errors.Join(cleanupErr, errors.New("Pi launcher exited before controlled shutdown; detached writers cannot be excluded"))
 				}
 				reason := ""
 				if cleanupErr != nil {
 					reason = cleanupErr.Error()
 				}
+				c.cleanupErr = cleanupErr
 				cleanupErr = errors.Join(cleanupErr, c.lease.finish(cleanupErr == nil, reason))
 			}
 			c.closeErr = cleanupErr

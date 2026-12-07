@@ -21,6 +21,12 @@ import (
 	"pi-goui/internal/runtime/desktop"
 )
 
+// closeInto keeps cleanup failures (for example, an unconfirmed writer exit)
+// visible in the command result instead of reporting a clean shutdown.
+func closeInto(err *error, c io.Closer) {
+	*err = errors.Join(*err, c.Close())
+}
+
 // The foreground desktop process owns the host. All browser and desktop
 // connections share its original TUI and Pi RPCs without taking each other over.
 func runShared(opts ui.Options, agentDir string, skipAutoResume bool) (retErr error) {
@@ -35,7 +41,7 @@ func runShared(opts ui.Options, agentDir string, skipAutoResume bool) (retErr er
 	if err != nil {
 		return err
 	}
-	defer app.Close()
+	defer closeInto(&retErr, app)
 	endpoint, err := desktop.OpenDesktop(cfg.AgentDir, app.Token())
 	if err != nil {
 		return err

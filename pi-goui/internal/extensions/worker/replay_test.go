@@ -168,3 +168,58 @@ func TestWorkerReplayDrainsBeforeIncompleteStop(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerReplayResetWithoutHeaderRetainsReadableRecording(t *testing.T) {
+	keep := `{"type":"message_end","message":{"role":"user","content":"keep readable","timestamp":1}}`
+	for _, test := range []struct {
+		name string
+		read ReplayRead
+	}{
+		{"empty-reset", ReplayRead{Batch: Batch{Reset: true}}},
+		{"half-written-header", ReplayRead{Batch: Batch{Reset: true}, Partial: true}},
+		{"half-written-header-more", ReplayRead{Batch: Batch{Reset: true, More: true}, Partial: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var replay Replay
+			replay.Apply(ReplayRead{Batch: replayBatch(keep)})
+			before := replay.View()
+			replay.Apply(test.read)
+			// Still no header: a continuation without records keeps waiting.
+			replay.Apply(ReplayRead{Partial: true})
+			if replay.Err != nil || !reflect.DeepEqual(replay.View().Items, before.Items) || len(before.Items) != 1 {
+				t.Fatalf("reset without a header erased the recording: %+v", replay.View().Items)
+			}
+			// The replacement's first complete record arrives without reset=true.
+			replay.Apply(ReplayRead{Batch: replayBatch(`{"type":"worker_transcript_header","cwd":"/new","entries":[]}`, `{"type":"message_end","message":{"role":"user","content":"replacement","timestamp":2}}`)})
+			items := replay.View().Items
+			if replay.Err != nil || len(items) != 1 || items[0].Text != "replacement" || replay.View().Cwd != "/new" {
+				t.Fatalf("validated replacement not applied: %+v", items)
+			}
+			// Later records append normally once the replacement is in place.
+			replay.Apply(ReplayRead{Batch: replayBatch(`{"type":"message_end","message":{"role":"user","content":"after","timestamp":3}}`)})
+			if items := replay.View().Items; len(items) != 2 || items[1].Text != "after" {
+				t.Fatalf("replacement did not continue: %+v", items)
+			}
+		})
+	}
+}
+
+func TestWorkerReplayReplacementWithoutLeadingHeaderIsRejected(t *testing.T) {
+	keep := `{"type":"message_end","message":{"role":"user","content":"keep readable","timestamp":1}}`
+	headerless := replayBatch(`{"type":"message_end","message":{"role":"user","content":"no header","timestamp":2}}`)
+	for _, emptyResetFirst := range []bool{false, true} {
+		var replay Replay
+		replay.Apply(ReplayRead{Batch: replayBatch(keep)})
+		before := replay.View()
+		batch := headerless
+		if emptyResetFirst {
+			replay.Apply(ReplayRead{Batch: Batch{Reset: true}})
+		} else {
+			batch.Reset = true
+		}
+		replay.Apply(ReplayRead{Batch: batch})
+		if replay.Err == nil || !replay.Stopped || !reflect.DeepEqual(replay.View().Items, before.Items) {
+			t.Fatalf("headerless replacement accepted (empty reset first=%v): %+v", emptyResetFirst, replay.View().Items)
+		}
+	}
+}

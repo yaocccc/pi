@@ -19,12 +19,19 @@ func (m *Model) resumeTarget(file string) (string, bool) {
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(m.tabDirectory(t), file)
 	}
-	file = sessionPath(file)
+	// Canonicalize only the directory, for de-duplication. Resolving the
+	// selected entry itself would let every later Lstat and identity check
+	// validate a link's target instead of rejecting the link.
+	file = filepath.Join(sessionPath(filepath.Dir(file)), filepath.Base(file))
 	if m.reservedSession(file) {
 		t.status = "Session operation in progress."
 		return "", false
 	}
-	stat, err := os.Stat(file)
+	stat, err := os.Lstat(file)
+	if err == nil && stat.Mode()&os.ModeSymlink != 0 {
+		t.notify("Cannot resume: session file is a symbolic link")
+		return "", false
+	}
 	if err != nil || !stat.Mode().IsRegular() {
 		t.notify("Cannot resume: session file is unavailable")
 		return "", false
@@ -95,9 +102,10 @@ func (m *Model) replaceSessionCwd(old *tab, file, cwd string) tea.Cmd {
 	if m.clipboardTarget == old {
 		m.clipboardTarget = nil
 	}
+	pool := m.pool
 	closeOld := func() tea.Msg {
 		if client != nil {
-			_ = client.Close()
+			_ = pool.closeClient(client)
 		}
 		return nil
 	}

@@ -19,7 +19,7 @@ func (m *Model) recentDirectory() string {
 
 func (m *Model) sidebarContext() render.SidebarContext {
 	directory := m.tabDirectory(m.current())
-	context := render.SidebarContext{Directory: directory, ProjectCount: len(m.projects), Quota: m.displayQuota(), TodoFrame: m.frame}
+	context := render.SidebarContext{OnLeft: m.cfg.SidebarPosition == "left", Directory: directory, ProjectCount: len(m.projects), Usage: m.displayQuota(), TodoFrame: m.frame}
 	if m.selectedProject < len(m.projects) {
 		context.ProjectName = m.projects[m.selectedProject].Name
 		context.ProjectCwd = m.projects[m.selectedProject].Cwd
@@ -55,7 +55,7 @@ func (m *Model) sidebarContext() render.SidebarContext {
 		context.Git = m.gitInfo
 	}
 	h := m.sidebarHistory
-	if h.pointerKnown && m.sidebarWidth() > 0 && m.sideContainsX(h.pointerX, 2) && h.pointerY < m.height-1 {
+	if h.pointerKnown && m.sidebarWidth() > 0 && m.sideContentContainsX(h.pointerX) && h.pointerY < m.height {
 		layout := render.SidebarGeometry(m.height, context)
 		row := h.pointerY - layout.HistoryStart
 		if row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
@@ -66,16 +66,19 @@ func (m *Model) sidebarContext() render.SidebarContext {
 	return context
 }
 
-func (m *Model) displayQuota() *render.SidebarQuota {
-	key, _ := m.quotaIdentity()
-	if t := m.current(); t != nil && t.state.Model.Provider == "" && !t.resume.preview && !t.resume.authoritative {
-		key = m.quotaKey // Keep cached quota while a new session initializes.
+func (m *Model) displayQuota() []render.PlanQuota {
+	now := time.Now()
+	var rows []render.PlanQuota
+	if s := m.quotaSnapshot; s.LoggedIn {
+		rows = append(rows, render.PlanQuota{Label: "Codex", Short: "Cx", RemainingPercent: s.RemainingPercent, ResetAt: s.ResetAt, Credits: s.Credits, UnlimitedCredits: s.UnlimitedCredits, Now: now})
 	}
-	if key != "" && key == m.quotaKey && m.quotaSnapshot.LoggedIn {
-		s := m.quotaSnapshot
-		return &render.SidebarQuota{RemainingPercent: s.RemainingPercent, ResetAt: s.ResetAt, Credits: s.Credits, UnlimitedCredits: s.UnlimitedCredits, Now: time.Now()}
+	if s := m.claudeSnapshot; s.LoggedIn {
+		rows = append(rows, render.PlanQuota{Label: "Claude", Short: "Cl", RemainingPercent: s.Weekly.RemainingPercent, ResetAt: s.Weekly.ResetAt, Now: now})
+		for _, w := range s.Models {
+			rows = append(rows, render.PlanQuota{Label: w.Name, RemainingPercent: w.RemainingPercent, ResetAt: w.ResetAt, Now: now})
+		}
 	}
-	return &render.SidebarQuota{Now: time.Now()}
+	return rows
 }
 
 // Render, click and tooltip all resolve the same threaded row order.
@@ -265,7 +268,7 @@ func (m *Model) sidebarHistoryAt(index int) session.Summary {
 func (m *Model) sidebarSessionHoverIndex(layout render.SidebarLayout) int {
 	t := m.current()
 	h := m.sidebarHistory
-	if t == nil || len(t.dialogs) > 0 || !h.pointerKnown || m.sidebarWidth() == 0 || !m.sideContainsX(h.pointerX, 2) || m.extensionPopupVisible() {
+	if t == nil || len(t.dialogs) > 0 || !h.pointerKnown || m.sidebarWidth() == 0 || !m.sideContentContainsX(h.pointerX) {
 		return -1
 	}
 	row := h.pointerY - layout.OpenStart

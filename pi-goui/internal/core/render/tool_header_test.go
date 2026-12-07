@@ -109,20 +109,13 @@ func TestToolGroupSpacingAroundProse(t *testing.T) {
 	}
 }
 
-func TestSidebarSharedFrameAndSessionRows(t *testing.T) {
+func TestSidebarDividerAndSessionRows(t *testing.T) {
 	sessions := []SessionRow{{ID: "1", Name: "First", Status: "idle"}, {ID: "2", Name: "Second", Status: "input +1"}}
 	for _, width := range []int{28, 32, 38} {
 		rows := strings.Split(ansi.Strip(Sidebar(session.State{}, sessions, testTheme(), width, 24)), "\n")
 		for _, i := range []int{0, 6, 10, 23} {
-			left, right := "│ ", " │"
-			if i == 0 {
-				left, right = "┌", "┐"
-			}
-			if i == 23 {
-				left, right = "└", "┘"
-			}
-			if !strings.HasPrefix(rows[i], left) || !strings.HasSuffix(rows[i], right) {
-				t.Fatalf("frame row %d: %q", i, rows[i])
+			if !strings.HasPrefix(rows[i], "│ ") || !strings.HasSuffix(rows[i], " ") {
+				t.Fatalf("divider or padding missing on row %d: %q", i, rows[i])
 			}
 		}
 		if !strings.Contains(rows[SidebarNewRow+2], "1 idle") || !strings.Contains(rows[SidebarNewRow+3], "First") || !strings.Contains(rows[SidebarNewRow+4], "2 waiting +1") || !strings.Contains(rows[SidebarNewRow+5], "Second") {

@@ -41,18 +41,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		}
 		return "text"
 	}
-	if m.extensionPopupVisible() {
-		target, box, _ := m.extensionPopupGeometry()
-		if target.contains(x, y) {
-			return "pointer"
-		}
-		if box.contains(x, y) {
-			return "pointer"
-		}
-	}
-	if t.footerHover.active != "" {
-		box, _, _ := m.footerPopup(t, t.footerHover.active)
-		if box.contains(x, y) {
+	if m.footerPopupKind(t) != "" {
+		box, _, _ := m.footerPopup(t, "model")
+		if menu, open := m.settingMenu(t); box.contains(x, y) || (open && menu.contains(x, y)) {
 			return "pointer"
 		}
 	}
@@ -90,17 +81,18 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		}
 		return "text"
 	}
-	if m.sideContainsX(x, 0) {
+	if m.sideContainsX(x) {
 		layout := m.sidebarLayout()
 		if len(t.dialogs) == 0 && m.projectTriggerAt(x, y, layout) {
 			return "pointer"
 		}
-		if ((y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows) || (y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows)) && y < m.height-1 && m.sideContainsX(x, 2) {
+		if ((y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows) || (y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows)) && y < m.height-1 && m.sideContentContainsX(x) {
 			return "pointer"
 		}
-		newStart, newWidth := render.SidebarNewButton(max(0, m.sidebarWidth()-4))
-		newX := m.sideX() + 2 + newStart
-		if y == layout.NewRow && y < m.height-1 && x >= newX && x < newX+newWidth {
+		contentX, contentWidth := m.sidebarContentBounds()
+		newStart, newWidth := render.SidebarNewButton(contentWidth)
+		newX := contentX + newStart
+		if y == layout.NewRow && y < m.height && x >= newX && x < newX+newWidth {
 			return "pointer"
 		}
 

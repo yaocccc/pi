@@ -20,6 +20,7 @@ var dashboardDefaults = [...]struct{ id, name string }{
 	{"token-usage", "Token Usage"},
 	{"project-activity", "Project Activity"},
 	{"weekly-activity", "Weekly Activity"},
+	{"plan-usage", "Plan Usage"},
 	{"keyboard-shortcuts", "Shortcuts"},
 }
 

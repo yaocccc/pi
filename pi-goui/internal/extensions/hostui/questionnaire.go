@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"pi-goui/internal/core/config"
 	"pi-goui/internal/core/render"
 	"pi-goui/internal/extensions/askquestion"
 )
@@ -57,6 +58,16 @@ func (q *Questionnaire) MessageRows(message string, width, height int) (rows []s
 }
 func (q *Questionnaire) ActiveMulti() bool {
 	return q.Active < len(q.Questions) && q.Questions[q.Active].MultiSelect
+}
+
+// Multi-select custom answers are listed as their own checked rows, so each
+// can be unchecked (removed) or replaced; the free-form entry row comes last.
+func (q *Questionnaire) inputRow() int {
+	n := len(q.Questions[q.Active].Options)
+	if q.ActiveMulti() {
+		n += len(q.Answers[q.Active].CustomAnswers)
+	}
+	return n
 }
 func (q *Questionnaire) Tabs(width int) string {
 	labels := make([]string, len(q.Questions))
@@ -118,7 +129,11 @@ func (h DialogHost) RefreshQuestionnaire(d *Dialog) {
 			d.Options = append(d.Options, Option{Label: mark + value, Value: value})
 		}
 		custom := "自己输入…"
-		if len(q.Answers[q.Active].CustomAnswers) > 0 {
+		if question.MultiSelect {
+			for _, value := range q.Answers[q.Active].CustomAnswers {
+				d.Options = append(d.Options, Option{Label: "[✓] " + value, Value: value})
+			}
+		} else if len(q.Answers[q.Active].CustomAnswers) > 0 {
 			custom += "（" + strings.Join(q.Answers[q.Active].CustomAnswers, "、") + "）"
 		}
 		d.Options = append(d.Options, Option{Label: custom})
@@ -131,16 +146,25 @@ func (h DialogHost) RefreshQuestionnaire(d *Dialog) {
 func (h DialogHost) QuestionnaireKey(d *Dialog, k tea.KeyPressMsg) tea.Cmd {
 	q := d.Questionnaire
 	key := k.String()
-	if !q.Input && (key == "pgup" || key == "pgdown") {
+	// User remaps and empty-array disables take precedence over default keys.
+	chord := config.KeyChord(k)
+	bound := h.Match
+	if bound == nil {
+		bound = config.DefaultBindings().Match
+	}
+	match := func(action string) bool { return bound(action, chord) }
+	pageUp, pageDown := match("tui.select.pageUp"), match("tui.select.pageDown")
+	submit := match("tui.select.confirm") || match("tui.input.submit")
+	if !q.Input && (pageUp || pageDown) {
 		start, total, visible := h.Page()
 		delta := max(1, visible)
-		if key == "pgup" {
+		if pageUp {
 			delta = -delta
 		}
 		q.MessageOffset = min(max(0, start+delta), max(0, total-visible))
 		return nil
 	}
-	if key == "esc" {
+	if match("tui.select.cancel") {
 		if q.Input {
 			q.Input = false
 			d.Editor.SetValue("")
@@ -151,15 +175,15 @@ func (h DialogHost) QuestionnaireKey(d *Dialog, k tea.KeyPressMsg) tea.Cmd {
 	}
 	if q.Input {
 		defer h.Resize()
-		if key == "pgup" || key == "pgdown" {
+		if pageUp || pageDown {
 			delta := d.Editor.Area.Height()
-			if key == "pgup" {
+			if pageUp {
 				delta = -delta
 			}
 			d.Editor.Scroll(delta)
 			return nil
 		}
-		if key == "enter" {
+		if submit {
 			return h.SubmitQuestion(d)
 		}
 		if !d.Editor.Jumping() {
@@ -171,8 +195,16 @@ func (h DialogHost) QuestionnaireKey(d *Dialog, k tea.KeyPressMsg) tea.Cmd {
 		}
 		return d.Editor.Update("", k)
 	}
-	switch key {
-	case "left", "right":
+	switch {
+	case match("tui.select.up"):
+		d.Selected = max(0, d.Selected-1)
+	case match("tui.select.down"):
+		d.Selected = min(len(d.Options)-1, d.Selected+1)
+	case submit:
+		return h.SubmitQuestion(d)
+	// Tab switching and checkbox toggling have no remappable action; mouse
+	// clicks on a multiple-choice row are delivered as a space key.
+	case key == "left" || key == "right":
 		count := len(q.Questions)
 		if q.Review || count > 1 {
 			count++
@@ -184,30 +216,30 @@ func (h DialogHost) QuestionnaireKey(d *Dialog, k tea.KeyPressMsg) tea.Cmd {
 		q.Active = (q.Active + delta + count) % count
 		d.Selected = 0
 		h.RefreshQuestionnaire(d)
-	case "up":
-		d.Selected = max(0, d.Selected-1)
-	case "down":
-		d.Selected = min(len(d.Options)-1, d.Selected+1)
-	case "space", " ":
+	case key == "space" || key == " ":
 		if q.ActiveMulti() {
 			question := q.Questions[q.Active]
-			if d.Selected == len(question.Options) {
+			if d.Selected == q.inputRow() {
 				q.Input = true
 				h.RefreshQuestionnaire(d)
 				return nil
 			}
 			a := &q.Answers[q.Active]
-			value := question.Options[d.Selected]
-			if i := slices.Index(a.Answers, value); i >= 0 {
-				a.Answers = slices.Delete(a.Answers, i, i+1)
+			if d.Selected >= len(question.Options) {
+				// Unchecking a custom answer removes it; a replacement is typed anew.
+				value := a.CustomAnswers[d.Selected-len(question.Options)]
+				a.Answers = slices.DeleteFunc(a.Answers, func(v string) bool { return v == value })
+				a.CustomAnswers = slices.DeleteFunc(a.CustomAnswers, func(v string) bool { return v == value })
+			} else if value := question.Options[d.Selected]; slices.Contains(a.Answers, value) {
+				a.Answers = slices.DeleteFunc(a.Answers, func(v string) bool { return v == value })
+				a.CustomAnswers = slices.DeleteFunc(a.CustomAnswers, func(v string) bool { return v == value })
 			} else {
 				a.Answers = append(a.Answers, value)
 			}
 			a.Completed = false
 			h.RefreshQuestionnaire(d)
+			d.Selected = min(d.Selected, len(d.Options)-1)
 		}
-	case "enter":
-		return h.SubmitQuestion(d)
 	}
 	if q.Active == len(q.Questions) {
 		h.RefreshQuestionnaire(d)
@@ -257,7 +289,7 @@ func (h DialogHost) SubmitQuestion(d *Dialog) tea.Cmd {
 			h.RefreshQuestionnaire(d)
 			return nil
 		}
-	} else if d.Selected == len(question.Options) {
+	} else if d.Selected == q.inputRow() {
 		q.Input = true
 		h.RefreshQuestionnaire(d)
 		return nil

@@ -1,6 +1,6 @@
 // Read-only native management APIs; no SDK, extensions, auth or model runtime.
 import { readFileSync, existsSync, statSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const input = JSON.parse(readFileSync(0, 'utf8'));
@@ -24,10 +24,12 @@ try {
     settings = JSON.parse(readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, ''));
   }
   if (!settings || typeof settings !== 'object' || (settings.packages !== undefined && !Array.isArray(settings.packages))) throw 0;
-  // Do not automatically execute arbitrary custom package-manager wrappers.
+  // Do not automatically execute arbitrary custom package-manager wrappers:
+  // only bare supported names resolved through PATH; any path is a wrapper.
   if (settings.npmCommand !== undefined && settings.npmCommand !== null) {
     const command = settings.npmCommand;
-    if (!Array.isArray(command) || (command.length > 0 && (command.length !== 1 || typeof command[0] !== 'string' || !['npm', 'pnpm', 'bun'].includes(basename(command[0]).replace(/\.(cmd|exe)$/i, ''))))) {
+    const bare = name => typeof name === 'string' && !/[\\/]/.test(name) && ['npm', 'pnpm', 'bun'].includes(name.replace(/\.(cmd|exe)$/i, ''));
+    if (!Array.isArray(command) || (command.length > 0 && (command.length !== 1 || !bare(command[0])))) {
       emit({ ...report, unsupported: 'Custom npm command wrappers require manual update checks.' });
       process.exit(0);
     }

@@ -61,7 +61,9 @@ func (m *Model) previewSession(t *tab) tea.Cmd {
 		v.header, v.prepared, v.err, v.stamp = cached.header, cached.prepared, cached.err, cached.stamp
 		return func() tea.Msg { return finishResumePreview(v) }
 	}
-	if p.job != nil && p.job.file == file && p.job.stamp.current(file) {
+	// The job stamps the file itself; its result is delivered to waiters only
+	// if that stamp is still current, and otherwise each retries cold.
+	if p.job != nil && p.job.file == file {
 		for _, waiter := range p.waiters {
 			if waiter.owner == owner && waiter.revision == revision && waiter.file == file {
 				return nil
@@ -116,9 +118,9 @@ func (m *Model) receiveResumePreview(v resumePreviewMsg) tea.Cmd {
 		t.footerCatalog = v.config.catalog
 	}
 	var hover tea.Cmd
-	if t == m.current() && t.client == nil && t.footerHover.active != "" {
-		t.footerHover = footerHoverState{active: t.footerHover.active}
-		hover = m.hoverFooter()
+	if t == m.current() && t.client == nil && t.footerPinned {
+		t.footerHover = footerHoverState{}
+		hover = m.loadFooterOptions(t)
 	}
 	t.state.Busy, t.state.Compacting = false, false
 	t.state.Steering, t.state.FollowUp = nil, nil
@@ -134,7 +136,7 @@ func (m *Model) receiveResumePreview(v resumePreviewMsg) tea.Cmd {
 	// Treat the first layout like streaming work: keep typing responsive while
 	// Markdown/tool rendering runs, rather than doing it in this update.
 	t.streamDirty = true
-	return tea.Batch(m.scheduleDocument(t), m.pollQuota(time.Now()), hover)
+	return tea.Batch(m.scheduleDocument(t), hover)
 }
 
 func (m *Model) deferResumeSubmission(t *tab, followUp bool) tea.Cmd {

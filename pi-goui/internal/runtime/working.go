@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"math"
@@ -8,7 +9,10 @@ import (
 	"time"
 )
 
-const workingDedupLimit = 4096
+const (
+	workingDedupLimit = 4096
+	workingPartLimit  = 4096
+)
 
 type workingUsage struct{ Input, Output float64 }
 type workingFinished struct {
@@ -122,28 +126,45 @@ func (w *WorkingState) estimate() float64 {
 	}
 	return math.Ceil(float64(chars) / 4)
 }
+
+// workingParts sizes at most workingPartLimit leading content blocks. Later
+// blocks are never materialized, so a legal frame with a huge block array
+// costs no more than the statistics it can contribute to.
+func workingParts(content json.RawMessage) (map[int]workingPart, bool) {
+	d := json.NewDecoder(bytes.NewReader(content))
+	parts := map[int]workingPart{}
+	switch t, err := d.Token(); {
+	case err != nil:
+		return nil, false
+	case t == nil:
+		return parts, true
+	case t != json.Delim('['):
+		return nil, false
+	}
+	for i := 0; i < workingPartLimit && d.More(); i++ {
+		var c struct {
+			Type, Text, Thinking, Name string
+			Arguments                  json.RawMessage
+		}
+		if d.Decode(&c) != nil {
+			return nil, false
+		}
+		p := workingPart{kind: c.Type, text: workingChars(c.Text), thinking: workingChars(c.Thinking), name: workingChars(c.Name)}
+		if c.Type == "toolCall" {
+			p.arguments = workingJSONChars(c.Arguments)
+		}
+		parts[i] = p
+	}
+	return parts, true
+}
 func (w *WorkingState) snapshot(m workingMessage) {
 	if w.wasFinished(m) {
 		return
 	}
 	w.begin()
 	w.CurrentTimestamp = string(m.Timestamp)
-	var content []struct {
-		Type, Text, Thinking, Name string
-		Arguments                  json.RawMessage
-	}
-	if json.Unmarshal(m.Content, &content) == nil {
-		w.Parts = make(map[int]workingPart, len(content))
-		for i, c := range content {
-			if i >= 4096 {
-				break
-			}
-			p := workingPart{kind: c.Type, text: workingChars(c.Text), thinking: workingChars(c.Thinking), name: workingChars(c.Name)}
-			if c.Type == "toolCall" {
-				p.arguments = workingJSONChars(c.Arguments)
-			}
-			w.Parts[i] = p
-		}
+	if parts, ok := workingParts(m.Content); ok {
+		w.Parts = parts
 	}
 	if m.Usage != nil {
 		w.Live.Input = workingNonnegative(m.Usage.Input) + workingNonnegative(m.Usage.CacheRead) + workingNonnegative(m.Usage.CacheWrite)
@@ -299,7 +320,7 @@ func (w *WorkingState) Apply(raw json.RawMessage, now time.Time) {
 			}
 			return
 		}
-		if u.ContentIndex < 0 || u.ContentIndex >= 4096 {
+		if u.ContentIndex < 0 || u.ContentIndex >= workingPartLimit {
 			return
 		}
 		switch u.Type {

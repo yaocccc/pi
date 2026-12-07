@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -95,6 +96,37 @@ func TestDesktopRegistrySecurityAndCleanup(t *testing.T) {
 	_ = fresh.Close()
 	if _, err := os.Lstat(filepath.Join(registry, fresh.ID+".json")); !os.IsNotExist(err) {
 		t.Fatal("owned registration not removed")
+	}
+}
+
+// The registry is shared across agents and keeps entries of crashed hosts, so a
+// valid record can sit anywhere behind any number of unusable ones.
+func TestDesktopRecordsReadWholeRegistry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	agent := t.TempDir()
+	registry := filepath.Join(os.Getenv("HOME"), ".pi", desktopRegistry)
+	var want []string
+	for i := 0; i < 6; i++ {
+		endpoint, err := OpenDesktop(agent, "private-service-secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer endpoint.Close()
+		want = append(want, endpoint.ID)
+		for j := 0; j < 600; j++ {
+			if err = os.WriteFile(filepath.Join(registry, fmt.Sprintf("stale-%d-%d.json", i, j)), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	found := map[string]bool{}
+	for _, record := range ReadDesktopRecords(agent) {
+		found[record.ID] = true
+	}
+	for _, id := range want {
+		if !found[id] {
+			t.Fatalf("listed %d of %d records behind stale entries", len(found), len(want))
+		}
 	}
 }
 

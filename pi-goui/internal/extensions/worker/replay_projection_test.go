@@ -8,7 +8,10 @@ func TestWorkerReplayInjectsProjectionAfterReset(t *testing.T) {
 	hidden := `{"type":"message_end","message":{"role":"custom","customType":"web-search-content-ready","content":[{"type":"text","text":"background"}]}}`
 	for i := 0; i < 2; i++ {
 		if i > 0 {
-			replay.Apply(ReplayRead{Batch: Batch{Reset: true}})
+			// A replacement starts with its header; an empty reset retains content.
+			reset := replayBatch(`{"type":"worker_transcript_header","entries":[]}`)
+			reset.Reset = true
+			replay.Apply(ReplayRead{Batch: reset})
 			if len(replay.View().Plan) != 0 {
 				t.Fatal("reset retained previous plan")
 			}

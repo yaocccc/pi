@@ -32,7 +32,7 @@ func TestSavedDisconnectedFooterSelectionStillValidatesLiveOptions(t *testing.T)
 			}
 			set := m.footerReply(lookup)
 			if tc.op == "" {
-				if len(owner.dialogs) != 1 || owner.dialogs[0].kind != tc.kind || owner.cycle.inflight != 0 {
+				if len(owner.dialogs) != 0 || !owner.footerPinned {
 					t.Fatal("stale option did not fall back to picker")
 				}
 				return
@@ -79,20 +79,21 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 			m.Update(preview())
 			f := m.inputFooter(owner)
 			label := f.model
-			if tc.kind == "thinking" {
-				label = f.thinking
-			}
-			m.Update(tea.MouseMotionMsg{X: label.x, Y: label.y})
+			m.Update(tea.MouseClickMsg{X: label.x, Y: label.y, Button: tea.MouseLeft})
 			checkScope()
 			view := ansi.Strip(m.View().Content)
-			if !strings.Contains(view, "Local") || !strings.Contains(view, tc.label) || strings.Contains(view, "Loading…") || strings.Contains(view, "minimal") {
+			if m.footerPopupKind(owner) == "" || (tc.kind == "model" && !strings.Contains(view, tc.label)) || (tc.kind == "thinking" && !strings.Contains(view, "▾")) || strings.Contains(view, "Loading…") || strings.Contains(view, "minimal") {
 				t.Fatalf("wrong offline %s menu: %s", tc.kind, view)
 			}
 			if owner.client != nil || owner.cycle.intent != nil || owner.cycle.inflight != 0 || owner.cycle.phase != cycleIdle {
-				t.Fatal("hover started a writer")
+				t.Fatal("opening the picker started a writer")
 			}
 			row := -1
-			for i, o := range owner.footerHover.options {
+			opts := owner.footerHover.options
+			if tc.kind == "thinking" {
+				opts = owner.footerHover.settings.levels
+			}
+			for i, o := range opts {
 				if o.Label == tc.label {
 					row = i
 					break
@@ -101,8 +102,17 @@ func TestColdHoverPreviewAndSelectionBeforeFirstMessage(t *testing.T) {
 			if row < 0 {
 				t.Fatal("no matching option")
 			}
-			box, start, _ := m.footerPopup(owner, tc.kind)
+			box, start, _ := m.footerPopup(owner, "model")
 			x, y := box.x+2, box.y+1+row-start
+			if tc.kind == "thinking" {
+				r := m.settingRect(owner, false)
+				m.Update(tea.MouseClickMsg{X: r.x, Y: r.y, Button: tea.MouseLeft})
+				menu, open := m.settingMenu(owner)
+				if !open {
+					t.Fatal("thinking dropdown did not open")
+				}
+				x, y = menu.x+2, menu.y+1+row-menu.start
+			}
 			m.Update(tea.MouseMotionMsg{X: x, Y: y})
 			m.Update(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
 			if !owner.draftOnly() || owner.cycle.intent != nil || owner.cycle.inflight != 0 || len(m.pool.clients) != 0 {

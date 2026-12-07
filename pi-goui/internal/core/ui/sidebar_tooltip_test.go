@@ -61,7 +61,8 @@ func TestSidebarHistoryTooltip(t *testing.T) {
 func TestRecentTooltipDelete(t *testing.T) {
 	m := testModel(t, "")
 	m.Update(tea.WindowSizeMsg{Width: 120, Height: 40})
-	s := session.Summary{Path: "recent.jsonl", ID: "saved", Name: "Recent"}
+	// Deletion binds to the file selected here, so the row needs a real one.
+	s := session.Summary{Path: actionFile(t, "saved"), ID: "saved", Name: "Recent"}
 	m.sidebarHistory.sessions = []session.Summary{s}
 	m.Update(tea.MouseMotionMsg{X: m.mainWidth() + 4, Y: m.sidebarLayout().HistoryStart})
 	box, ok := m.sidebarHistoryTooltip(m.current())

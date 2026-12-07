@@ -3,14 +3,12 @@ package ui
 import (
 	"encoding/json"
 	"fmt"
-	"pi-goui/internal/extensions/hostui"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"pi-goui/internal/core/session"
-	"pi-goui/internal/extensions/codexfast"
 )
 
 func inspectorFixture(t *testing.T) *Model {
@@ -71,7 +69,7 @@ func TestToolInspectorHoverOpenCloseAndNormalFold(t *testing.T) {
 	if !m.inspectorOpen() || !tab.folds["write-1"] || tab.selection.dragging {
 		t.Fatal("icon clicked through to fold/selection")
 	}
-	if m.detailWidth() != 53 || m.sidebarWidth() != 32 {
+	if m.detailWidth() != 53 || m.sidebarWidth() != 30 {
 		t.Fatal("expected sidebar and split detail")
 	}
 	// The complete marker may wrap across rows in the numbered change grid.
@@ -93,7 +91,7 @@ func TestToolInspectorHoverOpenCloseAndNormalFold(t *testing.T) {
 		t.Fatal("missing title")
 	}
 	m.key(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.inspectorOpen() || m.sidebarWidth() != 32 {
+	if m.inspectorOpen() || m.sidebarWidth() != 30 {
 		t.Fatal("Esc did not restore sidebar")
 	}
 	rect = inspectorTarget(t, m)
@@ -156,7 +154,7 @@ func TestInspectorButtonsRevealOnlyNearby(t *testing.T) {
 			t.Fatal("close padding missing pointer")
 		}
 		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: 1})
-		if m.inspectorOpen() || m.sidebarWidth() != 32 {
+		if m.inspectorOpen() || m.sidebarWidth() != 30 {
 			t.Fatal("close padding did not restore sidebar")
 		}
 	}
@@ -235,7 +233,7 @@ func TestToolInspectorMaximumWidth(t *testing.T) {
 			t.Fatalf("terminal width %d: inspector width %d", width, got)
 		}
 		m.closeInspector()
-		if got := m.sidebarWidth(); got != 32 {
+		if got := m.sidebarWidth(); got != 30 {
 			t.Fatalf("terminal width %d: restored sidebar width %d", width, got)
 		}
 	}
@@ -326,46 +324,6 @@ func TestToolInspectorGeometryAndModalPriority(t *testing.T) {
 		t.Fatal("close click failed")
 	}
 }
-func TestToolInspectorDisablesSidebarMode(t *testing.T) {
-	m := inspectorFixture(t)
-	m.current().extensions[0].(*hostui.Session).Codex.State = codexfast.State{Level: "normal", Levels: []string{"normal", "fast", "ultrafast"}}
-	target, _, ok := m.extensionPopupGeometry()
-	if !ok {
-		t.Fatal("missing sidebar mode target")
-	}
-	m.Update(tea.MouseMotionMsg{X: target.x, Y: target.y})
-	if !m.extensionPopupVisible() {
-		t.Fatal("mode popup did not open before inspector")
-	}
-	m.openInspector("write-1")
-	if _, _, ok := m.extensionPopupGeometry(); !ok {
-		t.Fatal("wide sidebar lost mode target")
-	}
-	for _, width := range []int{120, 60, 30} {
-		m.Update(tea.WindowSizeMsg{Width: width, Height: 40})
-		for y := 0; y < m.height; y++ {
-			m.Update(tea.MouseMotionMsg{X: max(0, m.width-5), Y: y})
-			if _, _, ok := m.extensionPopupGeometry(); ok {
-				t.Fatal("hidden sidebar retained mode geometry")
-			}
-			_, clicked := m.extensionClickCommand(m.width-5, y)
-			if m.extensionPopupVisible() || clicked {
-				t.Fatal("mode popup active under inspector")
-			}
-		}
-	}
-	m.closeInspector()
-	m.Update(tea.WindowSizeMsg{Width: 160, Height: 40})
-	target, _, ok = m.extensionPopupGeometry()
-	if !ok {
-		t.Fatal("sidebar mode not restored")
-	}
-	m.Update(tea.MouseMotionMsg{X: target.x, Y: target.y})
-	if !m.extensionPopupVisible() {
-		t.Fatal("restored sidebar mode cannot open")
-	}
-}
-
 func TestToolInspectorToolKinds(t *testing.T) {
 	for _, name := range []string{"read", "bash", "edit", "write", "codemode", "custom_tool"} {
 		t.Run(name, func(t *testing.T) {

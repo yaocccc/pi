@@ -74,5 +74,5 @@ func (m *Model) openForkLayout(source *tab, f session.Fork, layout *forkLayout) 
 	if job := t.documentJob; job != nil && source != nil {
 		job.cache = source.renderCache
 	}
-	return t, tea.Batch(render, m.pollQuota(now), m.pollSession(t, now, true), m.focus(t)), nil
+	return t, tea.Batch(render, m.pollSession(t, now, true), m.focus(t)), nil
 }

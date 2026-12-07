@@ -10,9 +10,9 @@ import (
 )
 
 type editorFooter struct {
-	text            string
-	model, thinking hitRect
-	visible         bool
+	text    string
+	model   hitRect
+	visible bool
 }
 
 func (m *Model) editorContentHeight(t *tab) int { return max(1, t.editor.Area.Height()) }
@@ -61,38 +61,53 @@ func (m *Model) inputFooter(t *tab) editorFooter {
 	model = strings.Join(strings.Fields(render.Clean(model)), " ")
 	thinking := strings.Join(strings.Fields(render.Clean(t.state.Thinking)), " ")
 	if thinking == "" {
-		thinking = "thinking" // Unknown until preview metadata or Pi supplies a level.
+		thinking = "—"
 	}
 	budget := max(1, width-min(24, width/2)-1)
+	// Context usage leads, then the branch and the model. A narrow footer drops
+	// the branch first, then the usage, and truncates the model only as a last resort.
+	usage := ""
+	if label := render.ContextLabel(t.state); label != "" && budget-ansi.StringWidth(label)-3 >= 20 {
+		usage = label + " · "
+		budget -= ansi.StringWidth(usage)
+	}
 	branch := ""
 	if git := m.gitInfo; git != nil && m.gitCwd == m.tabDirectory(t) && budget >= 20 {
 		name := strings.Join(strings.Fields(render.Clean(git.Branch)), " ")
-		if name != "" {
-			branch = ansi.Truncate(" "+name, min(24, budget/3), "…") + " · "
+		label := ansi.Truncate(" "+name, min(24, budget/3), "…") + " · "
+		need := min(20, ansi.StringWidth(model)+ansi.StringWidth(thinking)+2)
+		if name != "" && budget-ansi.StringWidth(label) >= need {
+			branch = label
 			budget -= ansi.StringWidth(branch)
 		}
 	}
 	var right string
 	if budget >= 7 {
 		thinking = ansi.Truncate(thinking, min(8, max(1, budget/3)), "…")
-		model = ansi.Truncate(model, max(1, budget-ansi.StringWidth(thinking)-3), "…")
-		right = model + " · " + thinking
+		if c := pickerControl(t); c.PickerSetting != nil {
+			for _, o := range c.Options {
+				if o.Value == c.Value {
+					suffix := strings.Join(strings.Fields(render.Clean(o.Suffix)), " ")
+					if suffix != "" && ansi.StringWidth(thinking)+ansi.StringWidth(suffix)+4 <= budget {
+						thinking += " " + suffix
+					}
+					break
+				}
+			}
+		}
+		model = ansi.Truncate(model, max(1, budget-ansi.StringWidth(thinking)-2), "…")
+		right = model + "(" + thinking + ")"
 	} else {
 		model = ansi.Truncate(model, budget, "…")
 		thinking = ""
 		right = model
 	}
-	right = branch + right
-	x := width - ansi.StringWidth(right)
+	x := width - ansi.StringWidth(usage+branch+right)
 	help = ansi.Truncate(help, max(0, x-1), "…")
 	padding := strings.Repeat(" ", max(0, x-ansi.StringWidth(help)))
 	style := lipgloss.NewStyle().Foreground(lipgloss.Color(m.cfg.Theme.Text))
-	footer.text = m.paint(help+padding+branch, m.cfg.Theme.Muted) + style.Render(model)
-	footer.model = hitRect{x: 2 + x + ansi.StringWidth(branch), y: m.height - 2, width: ansi.StringWidth(model)}
-	if thinking != "" {
-		footer.text += m.paint(" · ", m.cfg.Theme.Muted) + style.Render(thinking)
-		footer.thinking = hitRect{x: footer.model.x + footer.model.width + 3, y: m.height - 2, width: ansi.StringWidth(thinking)}
-	}
+	footer.text = m.paint(help+padding+usage+branch, m.cfg.Theme.Muted) + style.Render(right)
+	footer.model = hitRect{x: 2 + x + ansi.StringWidth(usage+branch), y: m.height - 2, width: ansi.StringWidth(right)}
 	return footer
 }
 func (m *Model) editorFrame(t *tab) string {

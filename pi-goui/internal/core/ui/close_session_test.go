@@ -2,12 +2,14 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	rpc "pi-goui/internal/runtime"
 )
 
 // Execute every member of a batch, including cleanup after focus commands.
@@ -196,4 +198,138 @@ func TestClosedStartingSessionLateClientIsCleanedUp(t *testing.T) {
 	if len(m.tabs) != 1 {
 		t.Fatal("late startup recreated removed tab")
 	}
+}
+
+// agent_settled ends only the main run: a backend the release check has not
+// confirmed idle may still own a background worker.
+func TestCloseConfirmsWhileBackendIsNotConfirmedIdle(t *testing.T) {
+	setup := func(t *testing.T) (*Model, *tab, *tab) {
+		m := testModel(t, "")
+		owner := m.current()
+		owner.materialized = true
+		other := m.addTab("")
+		other.materialized = true
+		m.activate(0)
+		owner.client, _ = fakeClient(t)
+		owner.cycle = sessionCycle{phase: cycleActive, generation: 1, primed: true}
+		owner.resume.authoritative = true
+		return m, owner, other
+	}
+	held := func(m *Model, owner *tab) {
+		v := releaseCheckMsg{id: owner.id, client: owner.client, generation: 1, revision: owner.revision, reason: "background worker"}
+		if m.releaseChecked(v) != nil || !strings.Contains(owner.status, "background worker") || owner.ownRunActive() {
+			panic("fixture is not a settled run with a retained backend")
+		}
+	}
+	for _, unknown := range []bool{false, true} {
+		for _, via := range []string{"sidebar", "exit"} {
+			t.Run(fmt.Sprintf("%s/unknown=%t", via, unknown), func(t *testing.T) {
+				m, owner, _ := setup(t)
+				if unknown {
+					v := releaseCheckMsg{id: owner.id, client: owner.client, generation: 1, revision: owner.revision, err: errors.New("no activity report")}
+					if m.releaseChecked(v) != nil {
+						t.Fatal("unknown activity released the backend")
+					}
+				} else {
+					held(m, owner)
+				}
+				client := owner.client
+				var cmd tea.Cmd
+				if via == "sidebar" {
+					cmd = m.requestCloseSession(owner, false)
+				} else {
+					cmd = m.key(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+				}
+				if runCloseCommand(cmd) || len(m.tabs) != 2 || owner.client != client || len(owner.dialogs) != 1 || owner.dialogs[0].kind != "close" {
+					t.Fatal("unconfirmed background work was closed without consent")
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+				defer cancel()
+				if _, err := client.Call(ctx, map[string]any{"type": "get_state"}); err != nil {
+					t.Fatalf("backend stopped before confirmation: %v", err)
+				}
+				owner.dialogs[0].selected = 1
+				if runCloseCommand(m.confirmDialog(owner, owner.dialogs[0])) || len(m.tabs) != 1 {
+					t.Fatal("confirmed close did not remove only this session")
+				}
+			})
+		}
+	}
+	t.Run("released, read-only and stopped tabs close directly", func(t *testing.T) {
+		m, owner, other := setup(t)
+		// The other tab only observes a session held elsewhere.
+		other.cycle.presence = rpc.SessionStatus{Busy: true, OwnerPID: 42}
+		if !other.readOnly() || runCloseCommand(m.requestCloseSession(other, false)) || len(m.tabs) != 1 || len(other.dialogs) != 0 {
+			t.Fatal("read-only tab required confirmation")
+		}
+		m.addTab("").materialized = true
+		m.activate(0)
+		owner.dead = true
+		if runCloseCommand(m.requestCloseSession(owner, false)) || len(m.tabs) != 1 || len(owner.dialogs) != 0 {
+			t.Fatal("stopped backend required confirmation")
+		}
+	})
+}
+
+// Each path that discards a tab's backend must also unregister it: the pool
+// otherwise retains every closed client until the frontend exits.
+func TestDiscardedTabClientsLeaveThePool(t *testing.T) {
+	pooled := func(t *testing.T, m *Model, cfg rpc.Config) *rpc.Client {
+		t.Helper()
+		client, err := m.pool.start(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(m.pool.clients) != 1 {
+			t.Fatal("started client was not registered")
+		}
+		return client
+	}
+	stopped := func(t *testing.T, m *Model, client *rpc.Client) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := client.Call(ctx, map[string]any{"type": "get_state"}); err == nil {
+			t.Fatal("discarded client remains open")
+		}
+		if len(m.pool.clients) != 0 {
+			t.Fatal("closed client is still held by the pool")
+		}
+	}
+	t.Run("close", func(t *testing.T) {
+		m := testModel(t, "")
+		target := m.addTab("")
+		cfg, _ := fakeConfig(t)
+		target.client = pooled(t, m, cfg)
+		if runCloseCommand(m.closeSession(target)) {
+			t.Fatal("unexpected quit")
+		}
+		stopped(t, m, target.client)
+	})
+	t.Run("replace", func(t *testing.T) {
+		m := testModel(t, "")
+		old := m.current()
+		cfg, _ := fakeConfig(t)
+		old.client = pooled(t, m, cfg)
+		runCloseCommand(m.replaceSession(old, savedSession(t)))
+		stopped(t, m, old.client)
+	})
+	t.Run("delete", func(t *testing.T) {
+		m := testModel(t, "")
+		origin := m.current()
+		target := m.addTab("")
+		p := actionFile(t, "other")
+		cfg, _, _ := actionRPCConfig(t, p, "other", false, true)
+		target.client = pooled(t, m, cfg)
+		target.state.ID, target.state.File, target.state.Name = "other", p, "other"
+		m.activate(0)
+		m.sessionDialog(origin, nil)
+		origin.dialogs[0].editor.SetValue("other")
+		actionKey(m, 'd', tea.ModCtrl)
+		result := commandResult(actionKey(m, tea.KeyEnter, 0)).(sessionActionMsg)
+		if result.err != nil || !result.closed {
+			t.Fatalf("delete did not close its writer: %v", result.err)
+		}
+		stopped(t, m, target.client)
+	})
 }

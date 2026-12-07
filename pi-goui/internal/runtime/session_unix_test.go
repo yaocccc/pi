@@ -312,6 +312,91 @@ func TestSessionUncleanNeverAutoTakesOver(t *testing.T) {
 		t.Fatal("unclean record removed")
 	}
 }
+
+// A busy registry must cost the lease neither its lock nor the reason its
+// shutdown was unsafe; the retry records the first verdict, never a cleaner one.
+func TestSessionFinishKeepsLockUntilVerdictIsRecorded(t *testing.T) {
+	agent, path := sessionFixture(t)
+	l, err := AcquireSession(agent, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.attach(exec.Command("unused")); err != nil {
+		t.Fatal(err)
+	}
+	guard, err := registryGuard(l.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = l.finish(false, "unverified detached writer"); err == nil {
+		t.Fatal("unrecorded shutdown reported as finished")
+	}
+	f, err := lockSessionFile(filepath.Join(l.root, "locks", l.key+".lock"), false)
+	if f != nil {
+		f.Close()
+	}
+	if !lockContended(err) {
+		t.Fatalf("lease released its lock before the verdict was durable: %v", err)
+	}
+	guard.Close()
+	if err = l.finish(true, ""); err == nil {
+		t.Fatal("retry upgraded an unsafe shutdown to clean")
+	}
+	v := expectSessionBusy(t, agent, path)
+	if !v.Uncertain || !strings.Contains(v.Reason, "unverified detached writer") {
+		t.Fatalf("shutdown reason lost: %+v", v)
+	}
+}
+func TestSessionCloseRetriesAfterBusyRegistry(t *testing.T) {
+	agent, path := sessionFixture(t)
+	c := leasedClient(t, agent, path, "plain")
+	guard, err := registryGuard(c.lease.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Close(); err == nil {
+		t.Fatal("unrecorded release reported as closed")
+	}
+	guard.Close()
+	// The running instance still holds its lock, so this is ordinary ownership.
+	if v := expectSessionBusy(t, agent, path); v.Uncertain || v.OwnerPID != os.Getpid() {
+		t.Fatalf("pending release lost its owner: %+v", v)
+	}
+	if err = c.Close(); err != nil {
+		t.Fatalf("clean release was not retried: %v", err)
+	}
+	next, err := AcquireSession(agent, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = next.Close()
+}
+func TestSessionFileVanishingBeforeStartupIsNotRecreated(t *testing.T) {
+	agent, path := sessionFixture(t)
+	if err := os.WriteFile(path, []byte("history"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := AcquireSession(agent, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := path + ".moved"
+	if err = os.Rename(path, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err = l.prepareFile(); err == nil {
+		t.Fatal("startup recreated a vanished session as an empty one")
+	}
+	if _, err = os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("vanished session path was recreated: %v", err)
+	}
+	if err = l.abortStart(); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(moved); err != nil || string(raw) != "history" {
+		t.Fatal("failed startup modified the moved history")
+	}
+}
 func TestSessionLegacyLiveWriterFailsClosedWithoutMutation(t *testing.T) {
 	agent, path := sessionFixture(t)
 	base := filepath.Join(os.Getenv("HOME"), ".pi", "goui-rpc", sessionHash(agent), "executors", "fixture")

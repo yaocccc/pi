@@ -48,24 +48,19 @@ func workbenchStyle(text, color string, bold bool) string {
 
 // Selected and hovered cards share one two-line treatment in both sidebar lists.
 func cardHighlight(line string, width int, selected, hovered bool) string {
-	var bg string
-	switch {
-	case selected:
-		bg = "82;85;88"
-	case hovered:
-		bg = "57;64;66"
-	default:
+	if !selected && !hovered {
 		return line
 	}
-	return "\x1b[48;2;" + bg + "m" + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
+	return "\x1b[48;2;57;64;66m" + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
 }
 
-func cardGutter(width int, selected bool) (indent, marker string) {
-	indent = strings.Repeat(" ", min(2, max(0, width)))
-	if selected && indent != "" {
-		return indent, "›" + indent[1:]
+func cardGutter(width int, selected bool, accent string) (string, int) {
+	size := min(2, max(0, width))
+	marker := strings.Repeat(" ", size)
+	if selected && size > 0 {
+		marker = "▎" + marker[1:]
 	}
-	return indent, indent
+	return workbenchStyle(marker, accent, false), size
 }
 
 const projectMoreLabel = "⋯"
@@ -87,8 +82,8 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 	}
 	name = fit(oneLine(name), nameWidth)
 	path = fit(oneLine(path), max(0, width-2))
-	indent, marker := cardGutter(width, active)
-	heading := workbenchStyle(marker, workbenchAccent(theme), false) + workbenchStyle(name, workbenchText, active)
+	gutter, _ := cardGutter(width, active, workbenchAccent(theme))
+	heading := gutter + workbenchStyle(name, workbenchText, active)
 	if moreWidth > 0 {
 		color := workbenchMuted
 		if moreHovered {
@@ -98,7 +93,7 @@ func ProjectCard(name, path string, width int, active, focused, hovered, moreHov
 	}
 	return []string{
 		cardHighlight(heading, width, active, hovered || focused),
-		cardHighlight(indent+workbenchStyle(path, workbenchMuted, active), width, active, hovered || focused),
+		cardHighlight(gutter+workbenchStyle(path, workbenchMuted, active), width, active, hovered || focused),
 	}
 }
 
@@ -162,12 +157,12 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 	count := min(len(sessions), height/SidebarSessionRows)
 	rows := make([]string, 0, count*SidebarSessionRows)
 	for _, s := range sessions[:count] {
-		indent, marker := cardGutter(width, s.Selected)
-		room := width - len(indent)
+		gutter, gutterWidth := cardGutter(width, s.Selected, accent)
+		room := width - gutterWidth
 		headerRoom := room
 		closeAt := ActiveSessionCloseStart(width)
 		if s.Hovered && closeAt >= 0 {
-			headerRoom = closeAt - len(indent) - 1
+			headerRoom = closeAt - gutterWidth - 1
 		}
 		id := fit(oneLine(s.ID), headerRoom)
 		state, unread, _ := strings.Cut(oneLine(s.Status), " ")
@@ -178,11 +173,11 @@ func sidebarSessionCards(sessions []SessionRow, width, height int, accent string
 		if id != "" && ansi.StringWidth(id) < headerRoom {
 			id += " "
 		}
-		header := workbenchStyle(marker, accent, false) + workbenchStyle(id, workbenchText, s.Selected) + workbenchStyle(fit(label, headerRoom-ansi.StringWidth(id)), color, false)
+		header := gutter + workbenchStyle(id, workbenchText, s.Selected) + workbenchStyle(fit(label, headerRoom-ansi.StringWidth(id)), color, false)
 		if s.Hovered && closeAt >= 0 {
 			header += strings.Repeat(" ", max(0, closeAt-ansi.StringWidth(header))) + workbenchStyle(sessionCloseLabel, workbenchMuted, false)
 		}
-		title := indent + workbenchStyle(fit(oneLine(s.Name), room), workbenchText, s.Selected)
+		title := gutter + workbenchStyle(fit(oneLine(s.Name), room), workbenchText, s.Selected)
 		for _, line := range []string{header, title} {
 			rows = append(rows, cardHighlight(line, width, s.Selected, s.Hovered))
 		}

@@ -11,7 +11,7 @@ import (
 func TestDashboardLayoutNormalization(t *testing.T) {
 	var zero DashboardLayout
 	defaults := zero.Normalized()
-	ids := []string{"activity", "today", "worktree", "model-usage", "token-usage", "project-activity", "weekly-activity", "keyboard-shortcuts"}
+	ids := []string{"activity", "today", "worktree", "model-usage", "token-usage", "project-activity", "weekly-activity", "plan-usage", "keyboard-shortcuts"}
 	if len(defaults) != len(ids) {
 		t.Fatalf("default layout: %+v", defaults)
 	}
@@ -25,7 +25,7 @@ func TestDashboardLayoutNormalization(t *testing.T) {
 	}
 
 	layout := DashboardLayout{{ID: "weekly-activity", Hidden: true}, {ID: "unknown"}, {ID: "today"}, {ID: "weekly-activity"}}
-	want := append(DashboardLayout{layout[0], layout[2]}, defaults[0], defaults[2], defaults[3], defaults[4], defaults[5], defaults[7])
+	want := append(DashboardLayout{layout[0], layout[2]}, defaults[0], defaults[2], defaults[3], defaults[4], defaults[5], defaults[7], defaults[8])
 	got := layout.Normalized()
 	if !slices.Equal(got, want) || layout.Enabled("weekly-activity") || !layout.Enabled("activity") {
 		t.Fatalf("layout not normalized: %+v", got)

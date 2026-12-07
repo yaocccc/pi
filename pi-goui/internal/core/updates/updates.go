@@ -147,24 +147,28 @@ type request struct {
 	AgentDir string `json:"agentDir"`
 }
 
+// A named buffer (not an embedded one) keeps io.Copy from using an inherited
+// ReadFrom that would bypass the Write limit.
 type boundedOutput struct {
-	bytes.Buffer
+	buf      bytes.Buffer
 	exceeded bool
 	cancel   context.CancelFunc
 }
 
 func (b *boundedOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	room := maxOutput - b.Len()
+	room := maxOutput - b.buf.Len()
 	if n > room {
-		b.Buffer.Write(p[:room])
+		b.buf.Write(p[:room])
 		b.exceeded = true
 		b.cancel()
 	} else {
-		b.Buffer.Write(p)
+		b.buf.Write(p)
 	}
 	return n, nil
 }
+
+func (b *boundedOutput) Bytes() []byte { return b.buf.Bytes() }
 
 func environment(c Config) []string {
 	env := make([]string, 0, len(os.Environ())+4)

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"pi-goui/internal/core/render"
 	"pi-goui/internal/core/session"
-	"pi-goui/internal/extensions/toolrender/cards"
 	"pi-goui/internal/extensions/worker"
 	"time"
 )
@@ -76,12 +75,6 @@ func (s *Session) Sync(id int, state session.State) tea.Cmd {
 	return tea.Tick(5*time.Second, func(time.Time) tea.Msg { return PlanExpired{ID: id, Generation: generation} })
 }
 func (s *Session) Sidebar(ctx *render.SidebarContext, state session.State, dead bool) {
-	// Keep the row stable before the first reply (including an empty cache).
-	// This display fallback does not make the mode control available.
-	ctx.Mode = "—"
-	if mode := s.Codex.displayState().Level; mode != "" {
-		ctx.Mode = cards.CodexModeLabel(mode)
-	}
 	e := s.Plan.Expiry
 	if !e.Hidden || e.Revision != state.PlanRevision || e.File != state.File {
 		ctx.Todo = state.Plan

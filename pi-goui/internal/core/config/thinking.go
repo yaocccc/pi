@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +70,8 @@ func SaveDefaultThinkingLevel(dir, level string) (err error) {
 	}
 	settings := map[string]json.RawMessage{}
 	if len(data) != 0 {
-		if err = json.Unmarshal(data, &settings); err != nil {
+		// Match readJSON and native Pi: a leading UTF-8 BOM is accepted.
+		if err = json.Unmarshal(bytes.TrimPrefix(data, []byte("\ufeff")), &settings); err != nil {
 			return err
 		}
 		if settings == nil {

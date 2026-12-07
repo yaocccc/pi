@@ -264,7 +264,7 @@ func TestSlashModelPickerScopes(t *testing.T) {
 		t.Fatal("/model opened a dialog")
 	}
 	m.Update(tea.MouseMotionMsg{X: 0, Y: 0})
-	if m.footerHoverKind(owner) != "model" {
+	if m.footerPopupKind(owner) != "model" {
 		t.Fatal("pointer motion closed pinned popup")
 	}
 	d := &owner.footerHover
@@ -277,7 +277,7 @@ func TestSlashModelPickerScopes(t *testing.T) {
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-	if m.footerHoverKind(owner) != "" {
+	if m.footerPopupKind(owner) != "" {
 		t.Fatal("Esc did not close pinned popup")
 	}
 }
@@ -294,7 +294,7 @@ func TestNativeModelKeysReachCorrectRPC(t *testing.T) {
 		t.Fatal("Ctrl+L not model select")
 	}
 	m.Update(lookup)
-	if len(tab.dialogs) != 0 || !tab.footerPinned || m.footerHoverKind(tab) != "model" {
+	if len(tab.dialogs) != 0 || !tab.footerPinned || m.footerPopupKind(tab) != "model" {
 		t.Fatal("Ctrl+L did not open the pinned model popup")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})

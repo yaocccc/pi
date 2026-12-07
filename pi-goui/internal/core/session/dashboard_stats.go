@@ -161,7 +161,10 @@ func (f *activityFile) addDashboardMessage(e activityRecord, raw []byte, stamp t
 		if day > today-TokenUsageDays {
 			m.usage = parseDashboardUsage(e.Message.Usage)
 		}
-		if day == today {
+		// Count yesterday too: after a timezone change its responses can fall
+		// on the new local today, and a ledger event is not counted again.
+		// Summaries still add calls only for the current local day.
+		if day >= today-1 {
 			var parts []struct{ Type string }
 			if json.Unmarshal(e.Message.Content, &parts) == nil {
 				for _, part := range parts {

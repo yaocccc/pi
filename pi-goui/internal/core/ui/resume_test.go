@@ -161,3 +161,30 @@ func TestResumeRejectsUnavailableAndEphemeralTargets(t *testing.T) {
 		t.Fatal("--no-session silently ignored saved target")
 	}
 }
+
+// The selected entry itself must be the history: resolving a final symlink
+// first would open (and later rename or delete) its target instead.
+func TestResumeRejectsSymlinkedEntryButFollowsDirectory(t *testing.T) {
+	m := testModel(t, "")
+	old := m.current()
+	target := savedSession(t)
+	link := filepath.Join(t.TempDir(), "linked.jsonl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	if m.resume(link) != nil || m.current() != old || len(m.tabs) != 1 || !strings.Contains(old.toast.text, "symbolic link") {
+		t.Fatalf("symlinked history entry was opened: %q", old.toast.text)
+	}
+	// A linked directory is only another spelling of the same real entry.
+	parent := filepath.Join(t.TempDir(), "sessions")
+	if err := os.Symlink(filepath.Dir(target), parent); err != nil {
+		t.Skip(err)
+	}
+	if m.resume(filepath.Join(parent, filepath.Base(target))) == nil || m.current().state.File != sessionPath(target) {
+		t.Fatalf("directory spelling was not canonicalized: %q", m.current().state.File)
+	}
+	opened := m.current()
+	if m.resume(target); m.current() != opened || len(m.tabs) != 1 {
+		t.Fatal("second spelling opened a duplicate tab")
+	}
+}

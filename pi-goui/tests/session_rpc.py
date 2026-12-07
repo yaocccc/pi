@@ -20,6 +20,8 @@ KEEP_ALIVE = False
 MODE_PATH = ROOT / 'agent' / 'codex-fast.json'
 MODE = json.loads(MODE_PATH.read_text())['level'] if MODE_PATH.exists() else None
 MODEL = {'id': 'session-fixture', 'name': 'Session fixture', 'provider': 'test', 'contextWindow': 200000}
+if MODE:  # The speed setting is offered only for a Codex model.
+    MODEL = {'id': 'mode-fixture', 'name': 'Mode fixture', 'provider': 'openai-codex', 'contextWindow': 200000}
 ENTRIES = [json.loads(s) for s in SESSION.read_text().splitlines() if s.strip()] if SESSION.exists() else []
 ENTRIES = [e for e in ENTRIES if e.get('type') != 'session']
 
@@ -44,7 +46,7 @@ def emit(event):
 
 def message(role, text):
     return {'role': role, 'content': [{'type': 'text', 'text': text}], 'timestamp': int(time.time() * 1000),
-            'provider': 'test', 'model': MODEL['id'], 'stopReason': 'stop',
+            'provider': MODEL['provider'], 'model': MODEL['id'], 'stopReason': 'stop',
             'usage': {'input': 10, 'output': 5, 'totalTokens': 15, 'cost': {'total': 0}}}
 
 

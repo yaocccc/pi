@@ -18,7 +18,7 @@ Declare only supported capabilities; nil means absent. Confirm the backend proto
 
 | Capability entry | Responsibility |
 | --- | --- |
-| `NewSession` | Sync, async updates, sidebar, scrolling, polling, events and `ControlView` controls |
+| `NewSession` | Sync, async updates, sidebar, scrolling, polling, events and optional model picker settings |
 | `OpenDialog` | `DialogHandler` manages input, confirmation and cancellation through `DialogHost` callbacks |
 | `NewInspector` / `NewInspectorContent` | `Inspector` manages details, interaction, child views and content versions |
 | `NewUsage` | Create an independently owned observer per run, consume authoritative records and return non-duplicated input/output usage; do not depend on an active inspector, UI callbacks or shared mutable containers |
@@ -48,7 +48,7 @@ Call [CheckRelease](../core/extension/release.go) once after the initial authori
 - Composite projections take the first nonempty plan, OR visibility predicates and use the first available metrics. Commit history snapshots only after successful validation; reject cross-instance snapshots. Worker replay creates its own projection on initialization/reset.
 - Each Model owns a Runtime; factories create separate mutable state per tab, dialog and working run. ToolViews is an immutable per-runtime composition; nested inspectors and fallback views inherit the same provider.
 - `Inspector.Version()` must change when private state changes detail rows; caches distinguish provider identity and version. Async results retain their original backend, page and revision.
-- `Sessions.Control(ctx)` binds the selected owner. Requests after clicking go only to that owner, even if layout/visibility changes; only `Sessions.Poll` broadcasts.
+- `Sessions.Control(model)` binds a `PickerSetting` (ordered options, labels, footer suffixes, current value and editability) to its owner. Setting requests go only to that owner, even if layout/visibility changes; only `Sessions.Poll` broadcasts.
 - Empty slices, absent capabilities, unknown payloads and malformed data must not break native Pi, codemode or generic fallback. Protocol-looking user text must not become a command.
 
 ## RPC and fallback
@@ -60,7 +60,7 @@ A missing bridge returns `ErrExtensionUnavailable`; never send an unknown slash 
 | Adapter | Required boundary |
 | --- | --- |
 | Questionnaire | Standard `extension_ui_request/response`, owned by dialog ID. Cancellation is `cancelled:true`, never invented answers or default consent; the backend validates answers authoritatively. |
-| Codex levels | Each TUI snapshots the public agent `codex-fast.json` startup default once. `codex-fast.get/apply/set` discover the capability, restore writer memory and explicitly save, respectively. Hide controls when the bridge/capability is absent; never infer a tier. |
+| Codex levels | Each TUI snapshots the public agent `codex-fast.json` startup default once. `codex-fast.get/apply/set` discover the capability, restore writer memory and explicitly save, respectively. The sidebar does not show the tier; a choice made in an unsent draft changes only the instance tier in memory, the next writer saves it with `set` during preparation, and a failed save falls back to `apply` and is retried by a later writer; the adapter exposes the `Fastmode` picker row and non-x1 footer suffix only for `openai-codex`. Hide controls when the bridge/capability is absent; never infer a tier. |
 | Worker | Only `worker.transcript`, with `descriptor:{version,id}` and optional opaque `cursor`; consume records and `reset/more/partial`. The backend validates paths, file identity, offsets, limits and cursor lifetime. |
 | Worker presentation | Use stable `phaseCode`, not translated status text. Replay reconstructs presentation, never task execution. Activity is not a full transcript; missing end records are not success. Unavailable records fall back to existing results; preserve and label partial records. Prepare full history and event batches on exclusively owned background Replay/projection copies, committing only to the original viewer, descriptor and job generation. Malformed headers/resets retain the previous transcript; later completion cannot hide the error. |
 

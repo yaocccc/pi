@@ -135,6 +135,57 @@ func TestSessionRecoveryEvidence(t *testing.T) {
 	}
 }
 
+// A legacy coordinator can be gone while its backend still writes. Only a
+// comparable, different identity proves that a live PID was recycled.
+func TestSessionLegacyIdentityEvidence(t *testing.T) {
+	exited := exec.Command("/bin/true")
+	if err := exited.Start(); err != nil {
+		t.Fatal(err)
+	}
+	dead, deadBirth := exited.Process.Pid, processBirth(exited.Process.Pid)
+	if err := exited.Wait(); err != nil || deadBirth == "" {
+		t.Fatalf("sample exited process: %q %v", deadBirth, err)
+	}
+	self := os.Getpid()
+	const foreign = "Mon Dec  7 09:00:00 2026" // The ps format, not comparable with /proc.
+	for name, tc := range map[string]struct {
+		record  string
+		busy    bool
+		backend int
+	}{
+		"exited":                  {fmt.Sprintf(`{"PID":%d,"Birth":%q}`, dead, deadBirth), false, 0},
+		"reused coordinator PID":  {fmt.Sprintf(`{"PID":%d,"Birth":"proc:previous-boot:1"}`, self), false, 0},
+		"reused backend PID":      {fmt.Sprintf(`{"PID":%d,"Birth":%q,"Backends":[%d],"BackendBirth":{"%d":"proc:previous-boot:1"}}`, dead, deadBirth, self, self), false, 0},
+		"incomparable":            {fmt.Sprintf(`{"PID":%d,"Birth":%q}`, self, foreign), true, 0},
+		"incomparable backend":    {fmt.Sprintf(`{"PID":%d,"Birth":%q,"Backends":[%d],"BackendBirth":{"%d":%q}}`, dead, deadBirth, self, self, foreign), true, self},
+		"missing boot identity":   {fmt.Sprintf(`{"PID":%d,"Birth":"proc::1"}`, self), true, 0},
+		"unknown backend birth":   {fmt.Sprintf(`{"PID":%d,"Birth":%q,"Backends":[%d]}`, dead, deadBirth, self), true, self},
+		"unknown coordinator PID": {fmt.Sprintf(`{"PID":%d}`, self), true, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			agent, path := sessionFixture(t)
+			base := filepath.Join(os.Getenv("HOME"), ".pi", "goui-rpc", sessionHash(agent), "executors", "fixture")
+			if err := os.MkdirAll(base, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, "endpoint.json"), []byte(tc.record), 0600); err != nil {
+				t.Fatal(err)
+			}
+			v, err := ProbeSession(agent, path)
+			if err != nil || v.Busy != tc.busy || v.Uncertain != tc.busy || v.BackendPID != tc.backend {
+				t.Fatalf("legacy probe: %+v %v, want busy=%v backend=%d", v, err, tc.busy, tc.backend)
+			}
+			l, err := AcquireSession(agent, path)
+			if l != nil {
+				_ = l.Close()
+			}
+			if tc.busy != errors.Is(err, ErrSessionBusy) {
+				t.Fatalf("acquire: %v, want busy=%v", err, tc.busy)
+			}
+		})
+	}
+}
+
 func TestSessionRecoveryDirectAcquire(t *testing.T) {
 	agent, path, old := expiredSessionClaim(t)
 	l, err := AcquireSession(agent, path)

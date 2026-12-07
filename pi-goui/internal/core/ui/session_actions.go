@@ -21,6 +21,12 @@ type sessionAction struct {
 	originID, targetID                      int
 	client                                  *rpc.Client
 	priorDead, disconnected                 bool
+	// The file occupying path when the confirmation was shown. It is absent
+	// for an open session whose first record has not been written yet, and
+	// for an open session whose path cannot be mutated locally (unselectable).
+	selected     session.MutationIdentity
+	captured     bool
+	unselectable error
 }
 type sessionActionMsg struct {
 	action *sessionAction
@@ -149,6 +155,24 @@ func (m *Model) requestSessionAction(origin *tab, selector *dialog, kind string)
 		selector.message = "A session operation is already in progress."
 		return nil
 	}
+	if a.path != "" {
+		// Bind the confirmation to this file, not to whatever later occupies
+		// its path: a same-ID replacement must not be renamed or deleted.
+		identity, err := session.CaptureMutationIdentity(a.path)
+		switch {
+		case err == nil:
+			a.selected, a.captured = identity, true
+		case a.targetID != 0 && errors.Is(err, os.ErrNotExist):
+			// Nothing to bind yet: the open session has not been persisted.
+		case a.targetID != 0 && kind == "rename":
+			// A live backend renames through RPC and never touches this path.
+			// Without one, the local rename reports why it cannot.
+			a.unselectable = err
+		default:
+			selector.message = "Session file is unavailable (" + err.Error() + "); select it again."
+			return nil
+		}
+	}
 	title, message := "Rename session: "+selected.Label, "Enter saves the name. Esc cancels. An empty name clears the title."
 	if kind == "delete" {
 		title = "Delete session: " + selected.Label + "?"
@@ -219,7 +243,7 @@ func (m *Model) beginSessionAction(origin *tab, d *dialog, value string) tea.Cmd
 	m.sessionActions[a.key] = a
 	a.name = strings.TrimSpace(strings.NewReplacer("\r", " ", "\n", " ").Replace(value))
 	origin.dialogs = origin.dialogs[1:]
-	agentDir := m.cfg.AgentDir
+	agentDir, pool := m.cfg.AgentDir, m.pool
 	return func() tea.Msg {
 		result := sessionActionMsg{action: a}
 		if a.client != nil && a.kind == "rename" {
@@ -246,7 +270,7 @@ func (m *Model) beginSessionAction(origin *tab, d *dialog, value string) tea.Cmd
 			return result
 		}
 		if a.client != nil {
-			result.err = a.client.Close()
+			result.err = pool.closeClient(a.client)
 			result.closed = true
 			if result.err != nil {
 				return result
@@ -258,6 +282,10 @@ func (m *Model) beginSessionAction(origin *tab, d *dialog, value string) tea.Cmd
 			}
 			return result
 		}
+		if a.unselectable != nil {
+			result.err = a.unselectable
+			return result
+		}
 		// Even a successful presence poll cannot authorize a short write. Take
 		// the same OS lease as Start, then inspect the current native file.
 		lease, err := rpc.AcquireSession(agentDir, a.path)
@@ -266,7 +294,12 @@ func (m *Model) beginSessionAction(origin *tab, d *dialog, value string) tea.Cmd
 			return result
 		}
 		defer lease.Close()
-		file, err := session.InspectMutationFile(a.path, a.sessionID)
+		var file *session.MutationFile
+		if a.captured {
+			file, err = session.InspectSelectedMutationFile(a.path, a.sessionID, a.selected)
+		} else {
+			file, err = session.InspectMutationFile(a.path, a.sessionID)
+		}
 		if os.IsNotExist(err) && a.kind == "delete" && a.client != nil {
 			return result
 		}

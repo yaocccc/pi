@@ -222,3 +222,45 @@ func TestCwdFileCompletionUsesActiveDirectory(t *testing.T) {
 		t.Fatalf("other tab reused cwd-specific results: %+v", choices)
 	}
 }
+
+func TestCwdReplacementKeepsDraftSettingsAndExplicitNew(t *testing.T) {
+	m := testModel(t, "")
+	old := m.current()
+	writePreviewConfig(t, filepath.Join(m.cfg.AgentDir, "settings.json"), `{"defaultProvider":"fake","defaultModel":"first","defaultThinkingLevel":"medium"}`)
+	m.open("") // An explicit New session is listed before its first message.
+	m.requestCall(old, "set_model", map[string]any{"provider": "fake", "modelId": "selected"})
+	m.slash(old, "/thinking high")
+	old.setValue("draft")
+	if !old.explicitNew || old.draftSettings.model.ID != "selected" || old.draftSettings.thinking != "high" || len(m.sidebarOpenTabs()) != 1 {
+		t.Fatal("fixture is not a configured explicit draft")
+	}
+	m.openCwd(old)
+	d := old.dialogs[0]
+	d.editor.SetValue(t.TempDir())
+	cmd := m.confirmDialog(old, d)
+	replacement := m.current()
+	if replacement == old || replacement.editor.Value() != "draft" {
+		t.Fatal("cwd did not replace the draft in place")
+	}
+	if !replacement.explicitNew || len(m.sidebarOpenTabs()) != 1 {
+		t.Fatal("explicit new session vanished from the open list")
+	}
+	if replacement.draftSettings != old.draftSettings || replacement.state.Model.ID != "selected" || replacement.state.Thinking != "high" {
+		t.Fatalf("cwd switch dropped draft choices: %+v", replacement.draftSettings)
+	}
+	if replacement.client != nil || replacement.cycle.generation != 0 || replacement.cycle.inflight != 0 || replacement.id == old.id {
+		t.Fatal("replacement inherited backend identity or in-flight work")
+	}
+	// The new directory's asynchronous preview loads defaults; it must not win.
+	previews := 0
+	for _, message := range resumeCommandMessages(cmd) {
+		if preview, ok := message.(resumePreviewMsg); ok {
+			previews++
+			m.Update(preview)
+		}
+	}
+	if previews != 1 || replacement.state.Model.ID != "selected" || replacement.state.Thinking != "high" || replacement.draftSettings.model.ID != "selected" {
+		t.Fatalf("late preview of the new directory wiped choices: %+v %q", replacement.state.Model, replacement.state.Thinking)
+	}
+	assertColdDraft(t, m, replacement)
+}

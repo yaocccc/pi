@@ -59,13 +59,6 @@ var _ extension.Inspector = (*Inspector)(nil)
 func (s *Session) Request(id int, client extension.Client, dead bool, choice string, now time.Time) tea.Cmd {
 	return s.Codex.Request(id, client, dead, choice, now)
 }
-func (s *Session) Control(c extension.ControlContext) extension.ControlView {
-	state := s.Codex.displayState()
-	if !state.Available() {
-		return nil
-	}
-	return CodexView{State: state, Blocked: c.Blocked, PointerKnown: c.PointerKnown, Hover: c.Hover, SidebarWidth: c.SidebarWidth, MainWidth: c.MainWidth, Width: c.Width, Height: c.Height, ModeRow: c.ModeRow, PointerX: c.PointerX, PointerY: c.PointerY, Theme: c.Theme}
-}
 func (s *Session) Event(message string, notify func(string)) bool {
 	return s.Codex.Event(message, notify)
 }

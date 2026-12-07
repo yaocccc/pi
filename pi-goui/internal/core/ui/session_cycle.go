@@ -320,7 +320,7 @@ func (t *tab) releaseReady() bool {
 		return false
 	}
 	for _, d := range t.dialogs {
-		if d.requestID != "" || d.kind == "model" || d.kind == "thinking" || d.kind == "name" {
+		if d.requestID != "" || d.kind == "name" {
 			return false
 		}
 	}
@@ -329,7 +329,7 @@ func (t *tab) releaseReady() bool {
 
 func (m *Model) releaseReady(t *tab) bool {
 	// Keep an explicitly loaded list authoritative while the user browses it.
-	if t == m.current() && t.footerHover.active == "model" && !t.footerHover.local && m.footerHoverKind(t) == "model" {
+	if t == m.current() && !t.footerHover.local && m.footerPopupKind(t) == "model" {
 		return false
 	}
 	if !t.releaseReady() {
@@ -411,7 +411,7 @@ func (m *Model) closeCycle(t *tab) tea.Cmd {
 		return nil
 	}
 	t.cycle.phase = cycleClosing
-	if !t.dead {
+	if !t.dead && !t.resume.failed {
 		t.status = "Finishing session…"
 	}
 	v := cycleClosedMsg{id: t.id, client: t.client, generation: t.cycle.generation}
@@ -452,7 +452,10 @@ func (m *Model) cycleClosed(v cycleClosedMsg) tea.Cmd {
 		t.status = "Read-only · backend exit unconfirmed: " + v.err.Error()
 	} else {
 		t.cycle.presence, t.cycle.probeErr = rpc.SessionStatus{}, nil
-		t.status = "Idle"
+		// A failed resume keeps its reason until the next operation resets it.
+		if !t.resume.failed {
+			t.status = "Idle"
+		}
 	}
 	return tea.Batch(m.pollSession(t, time.Now(), true), m.focus(t))
 }
@@ -507,9 +510,8 @@ func (m *Model) requestCall(t *tab, op string, data map[string]any) tea.Cmd {
 	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing || t.mutation != nil {
 		return nil
 	}
-	if t.client == nil && (op == "get_available_models" || op == "get_available_thinking_levels") {
-		m.openLocalSettingPicker(t, op)
-		return nil
+	if op == "get_available_models" || op == "get_available_thinking_levels" {
+		return m.openModelPopup(t)
 	}
 	if t.draftSettingsPending() {
 		switch op {

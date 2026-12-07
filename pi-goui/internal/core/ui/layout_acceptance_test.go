@@ -7,45 +7,41 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"pi-goui/internal/core/claude"
 	"pi-goui/internal/core/codex"
 	"pi-goui/internal/core/render"
-	"pi-goui/internal/core/session"
 )
 
-func TestQuotaViewGatedByCurrentIdentityAndRejectsLateReply(t *testing.T) {
+func TestQuotaByLoginAndRejectsLateReply(t *testing.T) {
 	m := testModel(t, "")
-	tab := m.current()
-	tab.state.Model = session.ModelInfo{Provider: "openai-codex", BaseURL: "https://chatgpt.com/backend-api/codex", ID: "codex"}
-	// No auth file exists in this isolated agent directory: no real HTTP can run.
-	cmd := m.pollQuota(time.Now())
-	if cmd == nil {
-		t.Fatal("missing eligibility check")
+	now := time.Now()
+	for _, cmd := range m.pollQuota(now)().(tea.BatchMsg) {
+		m.Update(cmd())
 	}
-	msg := cmd().(quotaMsg)
-	m.Update(msg)
-	if q := m.displayQuota(); q == nil || q.RemainingPercent != nil {
-		t.Fatal("missing default quota placeholder")
+	if len(m.displayQuota()) != 0 {
+		t.Fatal("signed-out quota rows")
 	}
-	key, _ := m.quotaIdentity()
-	remaining, credits := 80.2, 82334.75
-	snapshot := codex.Snapshot{LoggedIn: true, RemainingPercent: &remaining, Credits: &credits, ResetAt: time.Now().Add(49 * time.Hour)}
-	m.Update(quotaMsg{key: key, generation: m.quotaGeneration, snapshot: snapshot})
-	if m.displayQuota() == nil {
-		t.Fatal("matching logged-in quota missing")
+	m.pollQuota(now.Add(time.Minute))
+	value := 80.
+	m.Update(quotaMsg{m.codexPoll.generation, codex.Snapshot{LoggedIn: true, RemainingPercent: &value}})
+	m.current().state.Model.Provider = "other"
+	if rows := m.displayQuota(); len(rows) != 1 || rows[0].RemainingPercent != &value {
+		t.Fatal("login depended on selected model")
 	}
-	tab.state.Model.Provider = ""
-	m.pollQuota(time.Now())
-	if q := m.displayQuota(); q == nil || q.RemainingPercent != snapshot.RemainingPercent {
-		t.Fatal("session initialization cleared cached quota")
+	// The other provider may finish later without blocking Codex.
+	m.Update(claudeQuotaMsg{m.claudePoll.generation, claude.Snapshot{LoggedIn: true, Models: []claude.Window{{Name: "Fable"}}}})
+	if rows := m.displayQuota(); len(rows) != 3 || rows[0].Label != "Codex" || rows[1].Label != "Claude" || rows[2].Label != "Fable" {
+		t.Fatal(rows)
 	}
-	tab.state.Model.Provider = "other"
-	if q := m.displayQuota(); q == nil || q.RemainingPercent != nil {
-		t.Fatal("other provider inherited Codex quota")
+	m.pollQuota(now.Add(2 * time.Minute))
+	m.Update(quotaMsg{m.codexPoll.generation - 1, codex.Snapshot{}})
+	m.Update(claudeQuotaMsg{m.claudePoll.generation - 1, claude.Snapshot{}})
+	if len(m.displayQuota()) != 3 || !m.codexPoll.pending || !m.claudePoll.pending {
+		t.Fatal("stale response applied")
 	}
-	m.pollQuota(time.Now())
-	m.Update(quotaMsg{key: key, generation: m.quotaGeneration - 1, snapshot: snapshot})
-	if q := m.displayQuota(); q == nil || q.RemainingPercent != nil {
-		t.Fatal("late response resurrected previous account display")
+	m.Update(quotaMsg{m.codexPoll.generation, codex.Snapshot{}})
+	if rows := m.displayQuota(); len(rows) != 2 || rows[0].Label != "Claude" {
+		t.Fatal(rows)
 	}
 }
 func TestWorkingCompletionPersistsUntilNewMainInput(t *testing.T) {

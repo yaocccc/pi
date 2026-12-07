@@ -8,19 +8,20 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"pi-goui/internal/core/config"
 	"pi-goui/internal/core/render"
 	"pi-goui/internal/core/session"
 )
 
 type footerHoverState struct {
 	kind                  string
-	active                string
 	options               []option
 	loading, setting      bool
 	failed, local         bool
 	offset, width, cursor int
 	available             bool
 	models                []session.ModelInfo
+	settings              footerSettings
 }
 
 // Provider headings occupy list rows but cannot be selected.
@@ -31,39 +32,15 @@ type footerReplyMsg struct {
 	kind     string
 	setting  bool
 	selected option
+	model    [2]string
+	revision uint64
 }
 
-func (m *Model) footerHoverKind(t *tab) string {
-	if m.inspectorFullscreen() {
+func (m *Model) footerPopupKind(t *tab) string {
+	if t == nil || !t.footerPinned || m.inspectorFullscreen() || t.readOnly() || t.cycle.phase == cycleClosing || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "" {
 		return ""
 	}
-	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "" {
-		return ""
-	}
-	if t.footerPinned {
-		return "model"
-	}
-	if !m.sidebarHistory.pointerKnown {
-		return ""
-	}
-	x, y := m.sidebarHistory.pointerX, m.sidebarHistory.pointerY
-	if x < 0 || x >= m.mainWidth() || y < m.editorTop(t) || y >= m.height {
-		box, _, _ := m.footerPopup(t, t.footerHover.active)
-		if t.footerHover.active == "" || !box.contains(x, y) {
-			return ""
-		}
-	}
-	if kind := m.footerTargetKind(t, x, y); kind != "" {
-		if kind == t.footerDismissed {
-			return ""
-		}
-		return kind
-	}
-	box, _, _ := m.footerPopup(t, t.footerHover.active)
-	if x < box.x {
-		return ""
-	}
-	return t.footerHover.active
+	return "model"
 }
 
 func (m *Model) footerTargetKind(t *tab, x, y int) string {
@@ -80,9 +57,6 @@ func (m *Model) footerTargetKind(t *tab, x, y int) string {
 	if f.model.contains(x, y) {
 		return "model"
 	}
-	if f.thinking.contains(x, y) {
-		return "thinking"
-	}
 	return ""
 }
 
@@ -91,63 +65,62 @@ func footerCall(t *tab, kind, op string, data map[string]any, setting bool, sele
 	if cmd == nil {
 		return nil
 	}
-	return func() tea.Msg { return footerReplyMsg{cmd().(replyMsg), kind, setting, selected} }
+	model, revision := footerModelID(t), t.revision
+	return func() tea.Msg {
+		return footerReplyMsg{reply: cmd().(replyMsg), kind: kind, setting: setting, selected: selected, model: model, revision: revision}
+	}
 }
 
-func (m *Model) dismissFooterPopup(t *tab, x, y int) {
-	t.footerDismissed = m.footerTargetKind(t, x, y)
+func (m *Model) dismissFooterPopup(t *tab) {
 	t.footerPinned = false
-	t.footerHover.active = ""
+	t.footerHover.settings.menu = 0
 }
 
 func (m *Model) openModelPopup(t *tab) tea.Cmd {
-	if t.readOnly() || t.cycle.phase == cycleClosing {
+	if t != m.current() || t.readOnly() || t.cycle.phase == cycleClosing || t.cycle.priming {
 		return nil
 	}
-	t.footerPinned, t.footerDismissed = true, ""
-	cmd := m.hoverFooter()
+	h := &t.footerHover
+	if !t.footerPinned {
+		if h.failed {
+			h.kind, h.failed = "", false
+		}
+		if h.settings.ready && len(h.settings.levels) == 0 {
+			h.settings.ready = false
+		}
+		if h.available {
+			h.available = false
+			m.updateFooterModels(t)
+		}
+	}
+	t.footerPinned = true
+	cmd := m.loadFooterOptions(t)
 	m.focusCurrentFooterModel(t)
 	return cmd
 }
 
-func (m *Model) hoverFooter() tea.Cmd {
-	t := m.current()
-	if t != nil && t.footerDismissed != "" && t.footerDismissed != m.footerTargetKind(t, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY) {
-		t.footerDismissed = ""
-	}
-	kind := m.footerHoverKind(t)
+func (m *Model) loadFooterOptions(t *tab) tea.Cmd {
+	kind := m.footerPopupKind(t)
 	if kind == "" {
-		if t != nil {
-			t.footerHover.active = ""
-		}
 		return nil
 	}
 	h := &t.footerHover
-	reenter := h.active != kind
-	h.active = kind
-	if reenter && kind == "model" && h.available {
-		h.available = false
-		m.updateFooterModels(t)
-	}
-	if h.setting || h.loading || (h.kind == kind && (!h.local || t.client == nil) && !(h.failed && reenter)) {
+	if h.setting || h.loading || (h.kind == kind && (!h.local || t.client == nil)) {
 		return nil
 	}
-	*h = footerHoverState{kind: kind, active: kind}
+	*h = footerHoverState{kind: kind}
 	if t.client == nil {
 		h.local = true
 		patterns, _ := m.cfg.Settings["enabledModels"].([]any)
 		h.options, h.width = t.footerCatalog.options(kind, &t.state, patterns)
-		if kind == "model" {
-			m.focusCurrentFooterModel(t)
-		}
+		m.focusCurrentFooterModel(t)
+		m.ensureFooterLevels(t)
 		return nil
 	}
 	cmd := footerCall(t, kind, footerListOp(kind), nil, false, option{})
 	h.loading = cmd != nil
 	if cmd == nil {
-		// No backend to query. Keep the popup reachable, without claiming
-		// to have loaded this kind or starting a process on pointer motion.
-		*h = footerHoverState{active: kind}
+		h.failed = true
 	}
 	return cmd
 }
@@ -187,10 +160,8 @@ func (m *Model) focusCurrentFooterModel(t *tab) {
 
 func (m *Model) toggleFooterModels(t *tab) tea.Cmd {
 	h := &t.footerHover
-	// Layout or idle release can put the label under a stationary pointer
-	// without a mouse-motion event to initialise the visible popup.
-	if h.active != "model" || h.kind != "model" {
-		if cmd := m.hoverFooter(); cmd != nil {
+	if h.kind != "model" {
+		if cmd := m.loadFooterOptions(t); cmd != nil {
 			h.available = true
 			return cmd
 		}
@@ -238,15 +209,10 @@ func (m *Model) clickFooterPopup(t *tab, x, y int) (tea.Cmd, bool) {
 	if t == nil || t.readOnly() || t.cycle.phase == cycleClosing {
 		return nil, false
 	}
-	switch m.footerTargetKind(t, x, y) {
-	case "model":
+	if m.footerTargetKind(t, x, y) == "model" {
 		return m.openModelPopup(t), true
-	case "thinking":
-		if t.client == nil && !t.footerPinned {
-			return m.requestCall(t, "get_available_thinking_levels", nil), true
-		}
 	}
-	kind := m.footerHoverKind(t)
+	kind := m.footerPopupKind(t)
 	if kind == "" {
 		return nil, false
 	}
@@ -255,6 +221,9 @@ func (m *Model) clickFooterPopup(t *tab, x, y int) (tea.Cmd, bool) {
 		return nil, false
 	}
 	h := &t.footerHover
+	if m.pressFooterSetting(t, x, y) {
+		return nil, true
+	}
 	row := y - box.y - 1
 	if h.loading || h.setting || h.kind != kind || row < 0 || row >= count || start+row >= len(h.options) {
 		return nil, true
@@ -328,14 +297,11 @@ func (m *Model) applyFooterOption(t *tab, kind string, o option) tea.Cmd {
 		cmd = footerSetCall(t, kind, o)
 	}
 	h.setting = cmd != nil
-	if cmd != nil && !t.footerPinned {
-		h.active = ""
-	}
 	return cmd
 }
 
 func (m *Model) scrollFooterPopup(t *tab, delta int) bool {
-	kind := m.footerHoverKind(t)
+	kind := m.footerPopupKind(t)
 	if kind == "" {
 		return false
 	}
@@ -357,14 +323,20 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 	}
 	h := &t.footerHover
 	h.loading, h.setting = false, false
+	if v.kind == "thinking" && (v.model != footerModelID(t) || v.revision != t.revision) {
+		// The operation may have completed; refresh authoritative state, never replay it.
+		if v.setting {
+			return m.refresh(t)
+		}
+		return nil
+	}
 	fail := func(err error) tea.Cmd {
 		t.status = err.Error()
-		*h = footerHoverState{kind: v.kind, active: h.active, failed: true}
-		// If the pointer moved to the other control during this request,
-		// service it even when the first lookup failed.
-		if t == m.current() && m.footerHoverKind(t) != v.kind {
-			return m.hoverFooter()
+		if v.kind == "thinking" {
+			t.notify(err.Error())
+			return nil
 		}
+		*h = footerHoverState{kind: v.kind, failed: true}
 		return nil
 	}
 	if v.reply.err != nil {
@@ -377,12 +349,13 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 			t.state.Thinking = v.selected.Value
 		}
 		if t == m.current() {
-			return tea.Batch(m.refresh(t), m.hoverFooter())
+			return tea.Batch(m.refresh(t), m.loadFooterOptions(t))
 		}
 		return m.refresh(t)
 	}
-	*h = footerHoverState{kind: v.kind, active: h.active, available: h.available}
+	var options []option
 	if v.kind == "model" {
+		*h = footerHoverState{kind: v.kind, available: h.available}
 		var data struct{ Models []session.ModelInfo }
 		if err := json.Unmarshal(v.reply.data, &data); err != nil {
 			return fail(err)
@@ -392,6 +365,7 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 		}
 		h.models = data.Models
 		m.updateFooterModels(t)
+		options = h.options
 	} else {
 		var data struct{ Levels []string }
 		if err := json.Unmarshal(v.reply.data, &data); err != nil {
@@ -401,11 +375,11 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 			return fail(errors.New("backend did not return thinking levels"))
 		}
 		for _, level := range data.Levels {
-			h.options = append(h.options, option{Label: level, Value: level})
+			options = append(options, option{Label: level, Value: level})
 		}
 	}
 	if v.selected.Value != "" { // Explicit selection from a disconnected preview.
-		for _, o := range h.options {
+		for _, o := range options {
 			if o.Value != v.selected.Value {
 				continue
 			}
@@ -420,13 +394,13 @@ func (m *Model) footerReply(v footerReplyMsg) tea.Cmd {
 			return cmd
 		}
 		t.notify("Option no longer available; choose from the current Pi list")
-		if t.footerPinned {
+		if t != m.current() {
 			return nil
 		}
-		return m.reply(t, v.reply)
+		return m.openModelPopup(t)
 	}
 	if t == m.current() {
-		return m.hoverFooter()
+		return m.loadFooterOptions(t)
 	}
 	return nil
 }
@@ -449,6 +423,10 @@ func footerModelOptions(models []session.ModelInfo) ([]option, int) {
 
 type footerPopupRect struct{ x, y, width, height int }
 
+// Rows around the model list: both borders, a blank row and the thinking
+// row; an extension setting adds its own row.
+const pickerOverhead, pickerExtraRows = 4, 1
+
 func (r footerPopupRect) contains(x, y int) bool {
 	return x >= r.x && x < r.x+r.width && y >= r.y && y < r.y+r.height
 }
@@ -460,36 +438,32 @@ func (m *Model) footerPopup(t *tab, kind string) (footerPopupRect, int, int) {
 	}
 	h := &t.footerHover
 	options := h.options
-	// Keep the preview's hit area during the live lookup so a stationary
-	// pointer on a preview row does not dismiss the loading popup.
 	if h.kind != kind || h.setting {
 		options = nil
 	}
-	width := 24
-	if t.footerPinned {
-		width = 40
-	}
+	width := 30 // Fits both name/value rows; longer model names widen it.
 	if len(options) != 0 {
 		width = max(width, h.width)
 	}
-	width = min(width, 44, m.mainWidth())
+	width = min(width, 40, m.mainWidth())
 	f := m.inputFooter(t)
 	anchor := f.model
-	if kind == "thinking" {
-		anchor = f.thinking
+	overhead := pickerOverhead
+	if pickerControl(t).PickerSetting != nil && anchor.y > pickerOverhead+pickerExtraRows {
+		overhead += pickerExtraRows // A short terminal keeps the picker and omits the setting.
 	}
-	count := min(8, anchor.y-4)
+	count := min(8, anchor.y-overhead)
 	if width < 12 || count < 1 {
 		return footerPopupRect{}, 0, 0
 	}
 	count = min(count, max(1, len(options)))
 	start := min(h.offset, max(0, len(options)-count))
-	height := count + 4
+	height := count + overhead
 	return footerPopupRect{x: min(anchor.x, max(0, m.mainWidth()-width)), y: anchor.y - height, width: width, height: height}, start, count
 }
 
 func (m *Model) overlayFooterHover(t *tab, view string) string {
-	kind := m.footerHoverKind(t)
+	kind := m.footerPopupKind(t)
 	if kind == "" {
 		return view
 	}
@@ -499,97 +473,71 @@ func (m *Model) overlayFooterHover(t *tab, view string) string {
 	}
 	h := t.footerHover
 	var rows []string
-	hint := "Click to set"
 	switch {
 	case h.loading:
-		rows, hint = []string{"Loading…"}, ""
+		rows = []string{"Loading…"}
 	case h.setting:
-		rows, hint = []string{"Applying selection…"}, ""
+		rows = []string{"Applying selection…"}
 	case t.cycle.phase == cycleStarting:
-		rows, hint = []string{"Opening session…"}, ""
+		rows = []string{"Opening session…"}
 	case h.kind != kind || (h.local && len(h.options) == 0):
-		label := "No local model preview"
-		if h.kind != kind {
-			label = "Model options"
-		}
-		if kind == "thinking" {
-			label = "Thinking levels"
-		}
-		rows, hint = []string{label}, "Click label to open"
-		if t.client != nil {
-			hint = "Hover label to load"
-		}
+		rows = []string{"No local model preview"}
 	case h.failed:
-		rows, hint = []string{"Options unavailable"}, "Re-hover to retry"
+		rows = []string{"Options unavailable"}
 	default:
-		if len(h.options) > count {
-			hint = "Click · Scroll list"
-		}
-		if h.local {
-			hint = "Local · click to check"
-			if t.draftOnly() {
-				hint = "Local · set draft"
-			}
-		}
 		cursor := h.visibleModel(start, count)
 		for row, o := range h.options[start:min(len(h.options), start+count)] {
-			current := kind == "thinking" && o.Value == t.state.Thinking
-			if model, ok := o.Data.(session.ModelInfo); ok {
-				current = model.ID == t.state.Model.ID && model.Provider == t.state.Model.Provider
-			}
-			prefix := "  "
-			if current {
-				prefix = "› "
-			}
+			prefix := "    "
 			if _, heading := o.Data.(footerProviderHeading); heading {
 				prefix = ""
-			} else if kind == "model" {
-				prefix = "    "
-				if (t.footerPinned && start+row == cursor) || (!t.footerPinned && current) {
-					prefix = "  > "
-				}
+			} else if start+row == cursor {
+				prefix = "  > "
 			}
 			rows = append(rows, prefix+ansi.Truncate(render.Clean(o.Label), rect.width-4-ansi.StringWidth(prefix), "…"))
 		}
 		if len(rows) == 0 {
-			rows, hint = []string{"No available options"}, ""
+			rows = []string{"No available options"}
 		}
-	}
-	if kind == "model" && h.kind == kind && !h.loading && !h.setting && !h.failed {
-		hint = "Tab: available"
-		if h.local {
-			hint = "Local · Tab: live"
-			if t.draftOnly() {
-				hint = "Local · Tab: all"
-				if h.available {
-					hint = "Tab: default list"
-				}
-			}
-		} else if h.available {
-			hint = "Tab: default list"
-		}
-	}
-	if t.footerPinned {
-		hint = "↑↓ move · Enter set · Tab list · Esc"
 	}
 	for len(rows) < count {
 		rows = append(rows, "")
 	}
-	box := render.SidebarDetailFrame(rows, []string{hint}, rect.width, m.cfg.Theme)
+	details := []string{""}
+	if rect.height == count+pickerOverhead+pickerExtraRows {
+		details = append(details, "")
+	}
+	box := render.SidebarDetailFrame(rows, details, rect.width, m.cfg.Theme)
+	menu, menuOpen := m.settingMenu(t)
+	for i := range details {
+		row := count + 2 + i
+		box[row] = ansi.Cut(box[row], 0, 2) + m.footerSettingLine(t, rect.width-4, i > 0) + ansi.Cut(box[row], rect.width-2, rect.width)
+		if !menuOpen && m.settingRect(t, i > 0).contains(m.sidebarHistory.pointerX, m.sidebarHistory.pointerY) && m.settingRow(t, i > 0).enabled(m, t) {
+			box[row] = hoverInner(box[row], rect.width, m.cfg.Theme)
+		}
+	}
 	// Apply hover styling after framing so the frame's text style cannot override it.
 	hover := m.sidebarHistory.pointerY - rect.y - 1
-	if h.kind == kind && !h.loading && !h.setting && rect.contains(m.sidebarHistory.pointerX, m.sidebarHistory.pointerY) && hover >= 0 && hover < count && start+hover < len(h.options) {
+	if h.kind == kind && !menuOpen && !h.loading && !h.setting && rect.contains(m.sidebarHistory.pointerX, m.sidebarHistory.pointerY) && hover >= 0 && hover < count && start+hover < len(h.options) {
 		if _, heading := h.options[start+hover].Data.(footerProviderHeading); !heading {
-			line := box[hover+1]
-			inner := ansi.Strip(ansi.Cut(line, 1, rect.width-1))
-			box[hover+1] = ansi.Cut(line, 0, 1) + render.SidebarHoverText(inner, m.cfg.Theme) + ansi.Cut(line, rect.width-1, rect.width)
+			box[hover+1] = hoverInner(box[hover+1], rect.width, m.cfg.Theme)
 		}
 	}
 	lines := strings.Split(view, "\n")
-	for i, line := range box {
-		if rect.y+i >= 0 && rect.y+i < len(lines) {
-			lines[rect.y+i] = popupBackdropSlice(lines[rect.y+i], 0, rect.x) + line + popupBackdropSlice(lines[rect.y+i], rect.x+rect.width, m.mainWidth())
+	put := func(box []string, r footerPopupRect) {
+		for i, line := range box {
+			if r.y+i >= 0 && r.y+i < len(lines) {
+				lines[r.y+i] = popupBackdropSlice(lines[r.y+i], 0, r.x) + line + popupBackdropSlice(lines[r.y+i], r.x+r.width, m.mainWidth())
+			}
 		}
 	}
+	put(box, rect)
+	if menuOpen {
+		put(m.settingMenuBox(menu), menu.footerPopupRect)
+	}
 	return strings.Join(lines, "\n")
+}
+
+// Apply hover styling after framing so the frame's text style cannot override it.
+func hoverInner(line string, width int, theme config.Theme) string {
+	return ansi.Cut(line, 0, 1) + render.SidebarHoverText(ansi.Strip(ansi.Cut(line, 1, width-1)), theme) + ansi.Cut(line, width-1, width)
 }

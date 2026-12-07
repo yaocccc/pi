@@ -28,11 +28,11 @@ func TestInputFooterModelAndThinkingHitRegions(t *testing.T) {
 		}
 		m.Update(cmd())
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
-		cmd = m.mouse(tea.Mouse{Button: tea.MouseLeft, X: footer.thinking.x, Y: footer.thinking.y})
+		cmd = m.mouse(tea.Mouse{Button: tea.MouseLeft, X: footer.model.x + footer.model.width - 1, Y: footer.model.y})
 		if cmd != nil {
 			t.Fatal("thinking click should not change intensity")
 		}
-		if len(tab.dialogs) != 0 {
+		if !tab.footerPinned || len(tab.dialogs) != 0 {
 			t.Fatal("thinking click opened a selector")
 		}
 	}

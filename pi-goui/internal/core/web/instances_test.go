@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"encoding/json"
-	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"sync"
@@ -74,15 +73,16 @@ func TestInstanceLazyListAndCommands(t *testing.T) {
 			}
 		}
 		// Main and child share the service cookie, with the same CSRF rules.
+		cookie := loginCookie(t, s)
 		r := httptest.NewRequest("GET", "/api/instances/"+info.ID+"/api/info", nil)
-		r.AddCookie(&http.Cookie{Name: cookieName, Value: s.Token()})
+		r.AddCookie(cookie)
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
 		if w.Code != 200 {
 			t.Fatalf("shared cookie rejected: %d", w.Code)
 		}
 		r = httptest.NewRequest("DELETE", "/api/instances/"+info.ID, bytes.NewBufferString(`{"projectId":"`+info.ProjectID+`"}`))
-		r.AddCookie(&http.Cookie{Name: cookieName, Value: s.Token()})
+		r.AddCookie(cookie)
 		r.Header.Set("Content-Type", "application/json")
 		w = httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)

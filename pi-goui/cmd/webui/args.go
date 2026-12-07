@@ -31,8 +31,9 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	fs := flag.NewFlagSet("webui", flag.ContinueOnError)
 	fs.SetOutput(output)
 	fs.StringVar(&o.Listen, "listen", "127.0.0.1:8888", "HTTP address (use :8888 explicitly for LAN access)")
-	fs.StringVar(&o.Token, "token", os.Getenv("PI_WEBUI_TOKEN"), "login token (otherwise PI_WEBUI_TOKEN or a random token)")
-	fs.StringVar(&o.Token, "key", os.Getenv("PI_WEBUI_TOKEN"), "login key (alias for --token)")
+	// No environment default: help and usage errors print flag defaults.
+	fs.StringVar(&o.Token, "token", "", "login token (otherwise PI_WEBUI_TOKEN or a random token)")
+	fs.StringVar(&o.Token, "key", "", "login key (alias for --token)")
 	fs.StringVar(&o.RPC.Bin, "pi", "", "Pi executable (otherwise PI_BIN or PATH)")
 	fs.StringVar(&o.RPC.Cwd, "cwd", cwd, "default project directory offered by the browser picker")
 	fs.StringVar(&o.RPC.AgentDir, "agent-dir", config.AgentDir(), "Pi agent directory (otherwise PI_CODING_AGENT_DIR or ~/.pi/agent)")
@@ -60,6 +61,11 @@ func parseOptions(args []string, output io.Writer) (options, error) {
 	}
 	if len(fs.Args()) != 0 {
 		return o, fmt.Errorf("unexpected positional arguments; use -- before Pi startup options")
+	}
+	explicitToken := false
+	fs.Visit(func(f *flag.Flag) { explicitToken = explicitToken || f.Name == "token" || f.Name == "key" })
+	if !explicitToken {
+		o.Token = os.Getenv("PI_WEBUI_TOKEN")
 	}
 	if o.Version {
 		return o, nil

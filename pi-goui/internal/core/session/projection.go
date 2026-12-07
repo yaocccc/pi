@@ -75,7 +75,10 @@ func (r *record) project() *recordProjection {
 				if preview := partialWriteArguments(c.Data); len(preview) > 0 {
 					args = preview
 				}
-			} else if len(args) == 0 && json.Valid([]byte(c.Data)) {
+			} else if (len(args) == 0 || string(args) == "null") && c.Data != "" && json.Valid([]byte(c.Data)) {
+				// A delta-only block has no arguments yet; State.Apply (and a JSON
+				// round trip) spells that as null. Explicit non-null arguments stay
+				// authoritative, and null without accumulated deltas stays null.
 				args = json.RawMessage(c.Data)
 			}
 			addTool(Item{ID: "tool:" + c.ID, Role: "tool", ToolID: c.ID, ToolName: c.Name, Arguments: args}, true)

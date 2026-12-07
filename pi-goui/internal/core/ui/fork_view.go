@@ -25,15 +25,9 @@ func (m *Model) forkTarget(x, y int) (string, hitRect, bool) {
 	if box, ok := m.toastBox(t, time.Now()); ok && box.contains(x, y) {
 		return "", hitRect{}, false
 	}
-	if t.footerHover.active != "" {
-		box, _, _ := m.footerPopup(t, t.footerHover.active)
+	if m.footerPopupKind(t) != "" {
+		box, _, _ := m.footerPopup(t, "model")
 		if box.contains(x, y) {
-			return "", hitRect{}, false
-		}
-	}
-	if m.extensionPopupVisible() {
-		target, box, _ := m.extensionPopupGeometry()
-		if target.contains(x, y) || box.contains(x, y) {
 			return "", hitRect{}, false
 		}
 	}

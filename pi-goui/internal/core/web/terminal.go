@@ -458,12 +458,14 @@ func (t *terminal) resize(p *peer, cols, rows int, redraw bool) error {
 	}
 	t.mu.Lock()
 	p.cols, p.rows = cols, rows
-	if redraw {
-		t.sizeOwner = p
-	}
 	if t.sizeOwner != p {
-		t.mu.Unlock()
-		return nil
+		if !redraw {
+			t.mu.Unlock()
+			return nil
+		}
+		// attach made p the owner, but a newer connection or user activity took
+		// over before this delayed redraw. Repaint on the owner's grid instead.
+		cols, rows = t.cols, t.rows
 	}
 	// Repaint after replay even with existing viewers: bounded history can
 	// contain output from several grids and is not a terminal-screen snapshot.

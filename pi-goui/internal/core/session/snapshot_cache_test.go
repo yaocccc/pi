@@ -210,3 +210,36 @@ func BenchmarkSnapshotPreparationCache(b *testing.B) {
 		})
 	}
 }
+
+func TestSnapshotRejectsMissingOrNullEntries(t *testing.T) {
+	var s State
+	if err := s.LoadState(json.RawMessage(`{"sessionId":"one","sessionFile":"one.jsonl"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadEntries(json.RawMessage(preparedHistory)); err != nil {
+		t.Fatal(err)
+	}
+	original := s.entriesCache
+	for name, raw := range map[string]string{
+		"missing":      `{}`,
+		"missing-leaf": `{"leafId":null}`,
+		"null-entries": `{"entries":null,"leafId":null}`,
+		"null":         `null`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if p, err := s.SnapshotPreparation().Prepare(nil, json.RawMessage(raw), nil); err == nil || p != nil {
+				t.Fatal("response without an entries array prepared a snapshot")
+			}
+			if err := s.LoadEntries(json.RawMessage(raw)); err == nil {
+				t.Fatal("response without an entries array was accepted as empty history")
+			}
+			if s.entriesCache != original || len(s.Items) != 2 || s.Items[1].Text != "answer" {
+				t.Fatal("rejected response changed loaded history")
+			}
+		})
+	}
+	// An explicit empty array remains an authoritative empty history.
+	if err := s.LoadEntries(json.RawMessage(`{"entries":[]}`)); err != nil || len(s.Items) != 0 {
+		t.Fatalf("explicit empty history: items=%d err=%v", len(s.Items), err)
+	}
+}

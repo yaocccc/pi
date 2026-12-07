@@ -21,6 +21,7 @@ type Dashboard struct {
 	GitReady        bool
 	GitCached       bool
 	Shortcuts       []DashboardShortcut
+	Quotas          []PlanQuota // signed-in subscriptions only
 }
 
 type DashboardShortcut struct{ Key, Label string }
@@ -43,6 +44,7 @@ var dashboardWidgets = [...]dashboardWidget{
 	{"token-usage", "◈ TOKEN USAGE", "7 days", Dashboard.tokenWidget},
 	{"project-activity", "▥ PROJECT ACTIVITY", "7 days · turns", Dashboard.projectWidget},
 	{"weekly-activity", "▦ WEEKLY ACTIVITY", "7 days · turns", Dashboard.weeklyWidget},
+	{"plan-usage", "󰑐 PLAN USAGE", "weekly · remaining", Dashboard.quotaWidget},
 	{"keyboard-shortcuts", "› SHORTCUTS", "", Dashboard.shortcutsWidget},
 }
 

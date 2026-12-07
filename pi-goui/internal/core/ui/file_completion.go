@@ -124,7 +124,7 @@ func fileRequest(cwd string, mention fileMention) (key, dir, prefix, needle stri
 }
 func (m *Model) ensureFileCompletion() tea.Cmd {
 	t := m.current()
-	if t == nil || len(t.dialogs) > 0 || m.completionHidden {
+	if t == nil || len(t.dialogs) > 0 || m.inspectorFullscreen() || m.completionHidden {
 		return nil
 	}
 	mention, ok := mentionAt(t.editor.Value(), t.editor.CursorOffset())
@@ -257,7 +257,7 @@ func (m *Model) insertFile(t *tab, mention fileMention, c command) {
 	path := c.Name
 	isDir := c.Description == "directory" || c.Description == "parent directory"
 	reference := "@" + path
-	quoted := strings.ContainsAny(path, " \t\"'\\")
+	quoted := strings.IndexFunc(path, unicode.IsSpace) >= 0 || strings.ContainsAny(path, "\"'\\")
 	if quoted {
 		reference = "@\"" + strings.ReplaceAll(strings.ReplaceAll(path, "\\", "\\\\"), "\"", "\\\"") + "\""
 	}
@@ -293,6 +293,14 @@ func allowedFileName(path string) bool {
 	}
 	return true
 }
+
+// The final dot must resolve inside a directory. Unlike Stat followed by
+// Open, this cannot block on a FIFO substituted between the two calls.
+// Do not use filepath.Join here: it would clean away the final dot.
+func openCompletionDirectory(path string) (*os.File, error) {
+	return os.Open(path + string(filepath.Separator) + ".")
+}
+
 func scanFileChoices(ctx context.Context, root string, recursive bool) ([]fileEntry, error) {
 	if recursive {
 		data, _, err := gitQuery(ctx, root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
@@ -344,7 +352,7 @@ func scanFileChoices(ctx context.Context, root string, recursive bool) ([]fileEn
 		}
 		current := queue[0]
 		queue = queue[1:]
-		f, err := os.Open(filepath.Join(root, filepath.FromSlash(current.relative)))
+		f, err := openCompletionDirectory(filepath.Join(root, filepath.FromSlash(current.relative)))
 		if err != nil {
 			if current.relative == "" {
 				return out, err

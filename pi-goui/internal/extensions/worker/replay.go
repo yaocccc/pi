@@ -2,6 +2,7 @@ package worker
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"pi-goui/internal/core/session"
@@ -15,6 +16,10 @@ type Replay struct {
 	projection        *sessionview.State
 	state             session.State
 	inheritedMessages int
+	// awaitingHeader records a reset whose replacement header has not arrived
+	// (an empty or half-written first line). The readable recording is kept
+	// until the replacement starts with a validated header.
+	awaitingHeader bool
 	// Status and Stopped are read-only results for presentation and polling.
 	Status  string
 	Stopped bool
@@ -47,7 +52,8 @@ func (r *Replay) Detached() Replay {
 // previous readable recording and cannot be hidden by a subsequent end record.
 // Hosts run nonempty reads on a detached background owner, not the UI loop.
 func (r *Replay) Apply(read ReplayRead) bool {
-	if r.Err != nil && !read.Batch.Reset {
+	replacing := read.Batch.Reset || r.awaitingHeader
+	if r.Err != nil && !replacing {
 		return false
 	}
 	if read.Err != nil {
@@ -57,13 +63,20 @@ func (r *Replay) Apply(read ReplayRead) bool {
 		return true
 	}
 	wasBusy := r.state.Busy
-	if !read.Batch.Reset && len(read.Batch.Records) == 0 {
+	if len(read.Batch.Records) == 0 {
+		r.awaitingHeader = replacing
 		r.bindProjection()
 		r.finish(read)
 		return wasBusy != r.state.Busy
 	}
 	next := r.Detached()
-	if read.Batch.Reset {
+	if replacing {
+		if !startsWithHeader(read.Batch.Records) {
+			r.Err = errors.New("replacement recording does not start with a header")
+			r.Status = "Incomplete recording · " + r.Err.Error()
+			r.Stopped, r.state.Busy = true, false
+			return true
+		}
 		next = Replay{Status: "实时 · 只读"}
 	}
 	if err := next.replay(read.Batch); err != nil {
@@ -75,6 +88,11 @@ func (r *Replay) Apply(read ReplayRead) bool {
 	next.finish(read)
 	*r = next
 	return true
+}
+
+func startsWithHeader(records []json.RawMessage) bool {
+	var first struct{ Type string }
+	return json.Unmarshal(records[0], &first) == nil && first.Type == "worker_transcript_header"
 }
 
 func (r *Replay) bindProjection() {

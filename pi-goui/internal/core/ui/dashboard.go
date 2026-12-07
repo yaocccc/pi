@@ -100,6 +100,7 @@ func (m *Model) dashboardDocument(t *tab) render.Document {
 		{Key: key("app.session.resume", "ctrl+y", "/resume"), Label: "Resume session"},
 		{Key: "/hotkeys", Label: "All shortcuts"},
 	}}
+	d.Quotas = m.displayQuota()
 	cwd := m.tabDirectory(t)
 	if cwd == m.gitCwd && m.gitWithLines {
 		d.Git, d.GitReady = m.gitInfo, true

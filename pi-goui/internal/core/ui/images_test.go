@@ -2,6 +2,7 @@ package ui
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -148,4 +149,30 @@ func TestImageClickRoutesImageButDragDoesNot(t *testing.T) {
 	if m.mouseRelease(click) != nil {
 		t.Fatal("modal allowed image click through")
 	}
+}
+
+func TestAttachFileFailureDoesNotPasteClipboardText(t *testing.T) {
+	m := testModel(t, "")
+	tab := m.current()
+	tab.setValue("draft")
+	cmd, handled := m.slash(tab, "/attach missing.png")
+	if !handled || cmd == nil || tab.imagePending != 1 {
+		t.Fatal("attach did not start reading the file")
+	}
+	m.Update(cmd())
+	if m.clipboardTarget != nil {
+		t.Fatal("file failure requested the terminal clipboard")
+	}
+	if tab.imagePending != 0 || len(tab.images) != 0 || !strings.Contains(tab.toast.text, "missing.png") {
+		t.Fatalf("file error not reported: %q", tab.toast.text)
+	}
+	m.Update(tea.ClipboardMsg{Content: "unrelated clipboard"})
+	assertValue(t, tab, "draft")
+	// An explicit clipboard paste keeps its text fallback.
+	m.Update(clipboardImageMsg{id: tab.id, err: errors.New("No clipboard image; trying terminal text clipboard")})
+	if m.clipboardTarget != tab {
+		t.Fatal("clipboard paste lost its text fallback")
+	}
+	m.Update(tea.ClipboardMsg{Content: " pasted"})
+	assertValue(t, tab, "draft pasted")
 }

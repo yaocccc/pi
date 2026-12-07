@@ -42,21 +42,21 @@ func TestSidebarSelectedSessionBackgroundFollowsSelection(t *testing.T) {
 	m.activate(0)
 	layout := m.sidebarLayout()
 	x := m.sideX() + 3
-	check := func(selected int) {
+	check := func(selected, hovered int) {
 		t.Helper()
 		lines := strings.Split(m.View().Content, "\n")
 		for i := range 4 {
 			line := lines[layout.OpenStart+i]
-			if strings.Contains(line, "\x1b[48;2;82;85;88m") != (i/2 == selected) || strings.Contains(line, "›") != (i == 2*selected) {
+			if strings.Contains(line, "\x1b[48;2;57;64;66m") != (i/2 == selected || i/2 == hovered) || strings.Contains(line, "▎") != (i/2 == selected) {
 				t.Fatalf("unexpected selection in row %d: %q", i, line)
 			}
 		}
 	}
 	m.Update(tea.MouseMotionMsg{X: x, Y: layout.OpenStart + 3})
-	check(0)
+	check(0, 1)
 	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x, Y: layout.OpenStart + 3})
 	m.Update(tea.MouseMotionMsg{X: x, Y: layout.OpenStart})
-	check(1)
+	check(1, 0)
 }
 
 func TestCloseActionRequiresVisibleHoverAndConfirmsBackgroundWork(t *testing.T) {
@@ -119,7 +119,7 @@ func TestSidebarSessionRightEdgeSelectionWithScroll(t *testing.T) {
 		m.addTab("").materialized = true
 	}
 	m.sidebarOpenOffset = 1
-	x, y := m.width-5, m.sidebarLayout().OpenStart // Before the scrollbar.
+	x, y := m.width-4, m.sidebarLayout().OpenStart // Before the scrollbar.
 	m.sidebarHistory.pointerKnown = true
 	m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = x, y
 	if m.sidebarSessionHoverIndex(m.sidebarLayout()) != 1 {
@@ -130,7 +130,7 @@ func TestSidebarSessionRightEdgeSelectionWithScroll(t *testing.T) {
 	if len(m.tabs) != 10 || m.byID(target.id) != nil {
 		t.Fatal("close did not remove the scrolled row")
 	}
-	m.sidebarHistory.pointerX = m.width - 2
+	m.sidebarHistory.pointerX = m.width - 1
 	if m.sidebarSessionHoverIndex(m.sidebarLayout()) != -1 {
 		t.Fatal("outer padding hovered")
 	}

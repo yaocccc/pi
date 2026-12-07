@@ -1,13 +1,158 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
+
+// loginCookie returns the cookie as a browser parses it from Set-Cookie.
+func loginCookie(t *testing.T, s *Server) *http.Cookie {
+	t.Helper()
+	body, _ := json.Marshal(map[string]string{"token": s.Token()})
+	r := httptest.NewRequest("POST", "http://example.test/api/login", bytes.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Origin", "http://example.test")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	cookies := w.Result().Cookies()
+	if w.Code != 200 || len(cookies) != 1 || cookies[0].Name != cookieName {
+		t.Fatalf("login: %d %s %v", w.Code, w.Body, cookies)
+	}
+	return cookies[0]
+}
+func cookieRequest(s *Server, method, path string, c *http.Cookie) int {
+	r := httptest.NewRequest(method, "http://example.test"+path, nil)
+	r.AddCookie(c)
+	r.Header.Set("Origin", "http://example.test")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, r)
+	return w.Code
+}
+
+func TestLoginCookieIsRevocableSessionNotToken(t *testing.T) {
+	for _, token := range []string{"plain-token", "口令123", `a;b"c\d e`} {
+		s := testServer(t, func(c *Config) { c.Token = token })
+		first, second := loginCookie(t, s), loginCookie(t, s)
+		if first.Value == second.Value || len(first.Value) < 32 || first.MaxAge != int(sessionLifetime/time.Second) {
+			t.Fatalf("weak session cookie: %+v %+v", first, second)
+		}
+		for _, c := range []*http.Cookie{first, second} {
+			if strings.Contains(c.Value, token) || s.validToken(c.Value) {
+				t.Fatalf("cookie carries the login token %q", token)
+			}
+			if code := cookieRequest(s, "GET", "/api/info", c); code != 200 {
+				t.Fatalf("token %q: session cookie rejected: %d", token, code)
+			}
+		}
+		// The token itself stays a Bearer credential and is never a cookie.
+		for name, value := range map[string]string{"Cookie": cookieName + "=" + token, "Authorization": "Bearer " + first.Value} {
+			r := httptest.NewRequest("GET", "/api/info", nil)
+			r.Header.Set(name, value)
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, r)
+			if w.Code != 401 {
+				t.Fatalf("token %q: %s credential crossed over: %d", token, name, w.Code)
+			}
+		}
+		if w := request(t, s, "GET", "/api/info", nil); w.Code != 200 {
+			t.Fatalf("token %q: Bearer rejected: %d", token, w.Code)
+		}
+		// Logout revokes only its own session, on the server.
+		if code := cookieRequest(s, "POST", "/api/logout", first); code != 200 {
+			t.Fatalf("logout: %d", code)
+		}
+		if code := cookieRequest(s, "GET", "/api/info", first); code != 401 {
+			t.Fatalf("logged-out session still valid: %d", code)
+		}
+		if code := cookieRequest(s, "GET", "/api/info", second); code != 200 {
+			t.Fatalf("logout revoked another session: %d", code)
+		}
+		s.sessions.mu.Lock()
+		for key := range s.sessions.expiry {
+			s.sessions.expiry[key] = time.Now().Add(-time.Second)
+		}
+		s.sessions.mu.Unlock()
+		if code := cookieRequest(s, "GET", "/api/info", second); code != 401 {
+			t.Fatalf("expired session still valid: %d", code)
+		}
+		// The next login drops expired entries and the table stays bounded.
+		for range sessionLimit + 3 {
+			second = loginCookie(t, s)
+		}
+		s.sessions.mu.Lock()
+		count := len(s.sessions.expiry)
+		s.sessions.mu.Unlock()
+		if count != sessionLimit || cookieRequest(s, "GET", "/api/info", second) != 200 {
+			t.Fatalf("session table holds %d entries or evicted the newest", count)
+		}
+	}
+}
+
+func TestStalledRequestBodyIsBounded(t *testing.T) {
+	old := bodyReadTimeout
+	bodyReadTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { bodyReadTimeout = old })
+	s := testServer(t)
+	h := httptest.NewServer(s.Handler())
+	t.Cleanup(h.Close)
+	send := func(headers, body string, length int) (*http.Response, time.Duration) {
+		t.Helper()
+		conn, err := net.Dial("tcp", h.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		started := time.Now()
+		fmt.Fprintf(conn, "POST %sHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", headers, h.Listener.Addr(), length, body)
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatalf("stalled body was not answered: %v", err)
+		}
+		_ = res.Body.Close()
+		return res, time.Since(started)
+	}
+	// Unauthenticated login and an authenticated API body both stop waiting.
+	for _, headers := range []string{
+		"/api/login HTTP/1.1\r\n",
+		"/api/terminal/restart HTTP/1.1\r\nAuthorization: Bearer " + s.Token() + "\r\n",
+	} {
+		res, took := send(headers, `{"token":`, 4096)
+		if res.StatusCode != 400 || took < bodyReadTimeout {
+			t.Fatalf("stalled %q: %d after %s", headers, res.StatusCode, took)
+		}
+	}
+	// A complete body clears the deadline: it must not expire under the
+	// handler's later work (stopping a TUI) and cancel the request.
+	result := make(chan error, 1)
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body projectRequest
+		err := decodeBody(w, r, &body)
+		time.Sleep(2 * bodyReadTimeout)
+		if err == nil {
+			err = r.Context().Err()
+		}
+		result <- err
+	}))
+	t.Cleanup(slow.Close)
+	res, err := http.Post(slow.URL, "application/json", strings.NewReader(`{"projectId":"x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if err = <-result; err != nil {
+		t.Fatalf("body deadline outlived the body: %v", err)
+	}
+}
 
 func TestAuthenticationAndOrigin(t *testing.T) {
 	s := testServer(t)
@@ -40,7 +185,7 @@ func TestAuthenticationAndOrigin(t *testing.T) {
 		t.Fatal(w.Body)
 	}
 	cookies := w.Result().Cookies()
-	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Secure {
+	if len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode || cookies[0].Secure || cookies[0].Value == s.Token() {
 		t.Fatal(cookies)
 	}
 	for _, test := range []struct {

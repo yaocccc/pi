@@ -7,6 +7,7 @@ import (
 
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	rw "github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
 
@@ -34,6 +35,12 @@ type piEditorState struct {
 	yankBase     piEditorSnapshot
 	yankIndex    int
 	yankValid    bool
+	// Sticky display column of a vertical-move chain, valid while the caret
+	// and draft still equal verticalAt.
+	vertical       bool
+	verticalReset  bool // the editor, not Bubbles, now holds the target
+	verticalTarget int
+	verticalAt     piEditorSnapshot
 }
 
 func (m *Editor) snapshot() piEditorSnapshot {
@@ -133,6 +140,109 @@ func piSnapshotAt(text string, offset int) piEditorSnapshot {
 	row := strings.Count(prefix, "\n")
 	col := utf8.RuneCountInString(prefix[strings.LastIndex(prefix, "\n")+1:])
 	return piEditorSnapshot{text, row, col}
+}
+
+// piLineAt returns one logical line without splitting the whole draft.
+func piLineAt(line string, row int) string {
+	for ; row > 0; row-- {
+		i := strings.IndexByte(line, '\n')
+		if i < 0 {
+			return ""
+		}
+		line = line[i+1:]
+	}
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	return line
+}
+
+// piSnapCursor moves a caret inside a grapheme cluster to the cluster end.
+// Bubbles positions vertical motion by rune, so it can stop between a base and
+// its combining marks or ZWJ parts. The end matches where the terminal shows
+// the caret and Bubbles' existing rounding for wide characters.
+func (m *Editor) piSnapCursor() {
+	m.piSnapCursorIn(m.Area.Value())
+}
+
+// piSnapCursorIn takes the current draft text to avoid rebuilding it per key.
+func (m *Editor) piSnapCursorIn(text string) {
+	col := m.Area.Column()
+	if col <= 0 {
+		return
+	}
+	line := piLineAt(text, m.Area.Line())
+	caret := 0
+	for n := 0; n < col && caret < len(line); n++ {
+		_, w := utf8.DecodeRuneInString(line[caret:])
+		caret += w
+	}
+	if caret >= len(line) {
+		return // line end is always a boundary; keeps typing at the end cheap
+	}
+	// Two adjacent ASCII bytes always have a cluster break between them and no
+	// carried segmentation state, so the scan can restart there.
+	start := caret
+	for start > 0 && !(line[start-1] < utf8.RuneSelf && line[start] < utf8.RuneSelf) {
+		start--
+	}
+	g := uniseg.NewGraphemes(line[start:])
+	end := start
+	for end < caret && g.Next() {
+		end += len(g.Str())
+	}
+	if end > caret {
+		m.Area.SetCursorColumn(col + utf8.RuneCountInString(line[caret:end]))
+	}
+}
+
+// piVerticalMove lets Bubbles move the caret, then snaps it out of a cluster.
+// Snapping has to call SetCursorColumn, which clears Bubbles' private sticky
+// column, so the editor keeps the chain's target and resumes Bubbles' column
+// walk itself only after such a reset.
+func (m *Editor) piVerticalMove(down bool, before piEditorSnapshot) tea.Cmd {
+	s := &m.state
+	chained := s.vertical && before == s.verticalAt
+	target := m.Area.LineInfo().CharOffset
+	resume := chained && s.verticalReset && s.verticalTarget > target
+	if chained {
+		target = max(target, s.verticalTarget)
+	}
+	key := tea.KeyPressMsg{Code: tea.KeyUp}
+	if down {
+		key.Code = tea.KeyDown
+	}
+	keys := m.Area.KeyMap
+	m.Area.KeyMap = textarea.DefaultKeyMap()
+	var cmd tea.Cmd
+	m.Area, cmd = m.Area.Update(key)
+	m.Area.KeyMap = keys
+	reset := false
+	// ColumnOffset 0 means Bubbles' walk did not start or already hit the row
+	// limit (LineInfo then reports the following row), so there is nothing to
+	// resume.
+	if nli := m.Area.LineInfo(); resume && nli.ColumnOffset > 0 {
+		line := []rune(piLineAt(m.Area.Value(), m.Area.Line()))
+		col, offset := m.Area.Column(), 0
+		for _, r := range line[nli.StartColumn:col] {
+			offset += rw.RuneWidth(r)
+		}
+		// Same loop and limits as Bubbles' setCursorLineRelative.
+		for offset < target && col < len(line) && offset < nli.CharWidth-1 {
+			offset += rw.RuneWidth(line[col])
+			col++
+		}
+		if col != m.Area.Column() {
+			m.Area.SetCursorColumn(col)
+			reset = true
+		}
+	}
+	col := m.Area.Column()
+	m.piSnapCursor()
+	reset = reset || m.Area.Column() != col
+	s.vertical, s.verticalTarget, s.verticalAt = true, target, m.snapshot()
+	s.verticalReset = reset || resume
+	return cmd
 }
 
 // piCharEdit handles grapheme clusters, including combining accents and emoji,
@@ -296,7 +406,12 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 	if isPaste {
 		action = "" // pasted content is text, never a keybinding
 	}
+	// A caret placed outside Update (Scroll, direct textarea calls) must not
+	// let this edit split a cluster.
 	before := m.snapshot()
+	if m.piSnapCursorIn(before.text); m.Area.Column() != before.col {
+		before.col = m.Area.Column()
+	}
 	s := &m.state
 	if s.seen && before.text != s.last.text {
 		s.undo = nil
@@ -305,11 +420,18 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 		s.lastKill = false
 		s.jump = 0
 	}
+	if action != "tui.editor.cursorUp" && action != "tui.editor.cursorDown" || s.jump != 0 {
+		s.vertical = false // any other key ends the sticky chain, as in Bubbles
+	}
 	contiguous := s.seen && before == s.last
 	plain := isPaste || key.Mod&(tea.ModCtrl|tea.ModAlt|tea.ModSuper|tea.ModMeta|tea.ModHyper) == 0 && key.Text != ""
 	var cmd tea.Cmd
 	defer func() {
 		s.last = m.snapshot()
+		// Character seeks move by rune.
+		if m.piSnapCursorIn(s.last.text); m.Area.Column() != s.last.col {
+			s.last.col = m.Area.Column()
+		}
 		s.seen = true
 	}()
 
@@ -413,6 +535,8 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 		m.piCharEdit(action, before)
 	} else if strings.HasPrefix(action, "tui.editor.cursorWord") || strings.HasPrefix(action, "tui.editor.deleteWord") {
 		m.piWordEdit(action, before)
+	} else if action == "tui.editor.cursorUp" || action == "tui.editor.cursorDown" {
+		cmd = m.piVerticalMove(action == "tui.editor.cursorDown", before)
 	} else if action == "" {
 		if plain {
 			m.Area.InsertString(key.Text)
@@ -441,8 +565,6 @@ func (m *Editor) Update(action string, msg tea.Msg) tea.Cmd {
 
 func piEditorActionKey(action string) (tea.KeyPressMsg, bool) {
 	keys := map[string]tea.KeyPressMsg{
-		"tui.editor.cursorUp":           {Code: tea.KeyUp},
-		"tui.editor.cursorDown":         {Code: tea.KeyDown},
 		"tui.editor.cursorWordLeft":     {Code: tea.KeyLeft, Mod: tea.ModAlt},
 		"tui.editor.cursorWordRight":    {Code: tea.KeyRight, Mod: tea.ModAlt},
 		"tui.editor.cursorLineStart":    {Code: tea.KeyHome},

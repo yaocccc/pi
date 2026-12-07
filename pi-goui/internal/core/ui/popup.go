@@ -108,6 +108,9 @@ func (m *Model) popupGeometry(d *dialog) popupLayout {
 		p.count = min(1, p.height)
 		if p.textOnly {
 			p.inputRows = p.height
+		} else if popupFilter(d) && p.height >= 2 {
+			p.inputRows = 1
+			p.optionY += p.inputRows
 		}
 		return p
 	}
@@ -242,6 +245,13 @@ func (m *Model) popupRows(d *dialog, p popupLayout) []string {
 		} else if p.help {
 			lines := popupHelpLines(d, p.inner)
 			text = strings.Join(lines[p.start:], "\n")
+		}
+		if !p.textOnly && p.inputRows > 0 {
+			a := d.editor.Area
+			a.SetWidth(p.inner)
+			a.SetHeight(p.inputRows)
+			a.Placeholder = "Type to filter…"
+			text = fitBox(a.View(), p.inner, p.inputRows) + "\n" + text
 		}
 		return strings.Split(fitBox(text, p.width, p.height), "\n")
 	}

@@ -105,36 +105,37 @@ func (c *Client) StartupIdentity(provider, model string) (Identity, bool) {
 }
 
 // LoadCached reads only a local snapshot for the current eligible OAuth login.
-// A cache miss (including any local read or validation failure) is silent.
+// A cache miss is silent; the returned snapshot still reports login status.
 func (c *Client) LoadCached(identity Identity) (Snapshot, bool) {
 	if ok, err := c.configured(identity); !ok || err != nil {
 		return Snapshot{}, false
 	}
 	now := c.now()
 	record, loggedIn, err := c.credentials(now)
+	empty := Snapshot{LoggedIn: loggedIn}
 	if !loggedIn || err != nil {
-		return Snapshot{}, false
+		return empty, false
 	}
 	path := c.quotaCachePath(record)
 	if path == "" || !privateQuotaDir(filepath.Dir(path)) {
-		return Snapshot{}, false
+		return empty, false
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || !privateQuotaMode(info.Mode()) || info.Size() > quotaCacheLimit {
-		return Snapshot{}, false
+		return empty, false
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return Snapshot{}, false
+		return empty, false
 	}
 	defer f.Close()
 	if opened, err := f.Stat(); err != nil || !os.SameFile(info, opened) {
-		return Snapshot{}, false
+		return empty, false
 	}
 	data, err := io.ReadAll(io.LimitReader(f, quotaCacheLimit+1))
 	var s Snapshot
 	if err != nil || len(data) > quotaCacheLimit || json.Unmarshal(data, &s) != nil || !cacheFresh(s, now) {
-		return Snapshot{}, false
+		return empty, false
 	}
 	return s, true
 }

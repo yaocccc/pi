@@ -156,27 +156,31 @@ func (s Sessions) Scroll(state session.State, l render.SidebarLayout, y, delta i
 	return false
 }
 
-// Control binds the selected view to its owner. A click keeps that owner
-// even if geometry, visibility or provider availability subsequently changes.
+// Control binds the picker setting to the contributing session.
 type Control struct {
-	ControlView
+	*PickerSetting
 	owner Session
 }
 
 func (c Control) Request(id int, client Client, dead bool, choice string, now time.Time) tea.Cmd {
-	if c.owner == nil {
+	// A nil client is an unsent draft's choice; the owner records it.
+	if c.owner == nil || !c.Editable || dead {
 		return nil
 	}
-	return c.owner.Request(id, client, dead, choice, now)
-}
-
-func (s Sessions) Control(ctx ControlContext) Control {
-	for _, v := range s {
-		if view := v.Control(ctx); view != nil {
-			return Control{ControlView: view, owner: v}
+	for _, opt := range c.Options {
+		if choice == opt.Value && choice != c.Value {
+			return c.owner.Request(id, client, dead, choice, now)
 		}
 	}
-	return Control{ControlView: emptyControl{}}
+	return nil
+}
+func (s Sessions) Control(model session.ModelInfo) Control {
+	for _, v := range s {
+		if setting := v.Picker(model); setting != nil {
+			return Control{setting, v}
+		}
+	}
+	return Control{}
 }
 
 // Poll broadcasts to all sessions; explicit choices use the selected Control.
@@ -195,13 +199,6 @@ func (s Sessions) Event(message string, notify func(string)) bool {
 	}
 	return false
 }
-
-type emptyControl struct{}
-
-func (emptyControl) Geometry() (Rect, Rect, bool)                                { return Rect{}, Rect{}, false }
-func (emptyControl) Visible() bool                                               { return false }
-func (emptyControl) Click(int, int) (bool, string)                               { return false, "" }
-func (emptyControl) Overlay(view string, _ func(string, int, int) string) string { return view }
 
 type Usages []Usage
 

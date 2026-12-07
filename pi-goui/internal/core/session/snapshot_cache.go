@@ -3,6 +3,7 @@ package session
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -31,15 +32,21 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 		return c, nil
 	}
 	var v struct {
-		Entries []entry         `json:"entries"`
+		Entries *[]entry        `json:"entries"`
 		LeafID  json.RawMessage `json:"leafId"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
 		return nil, err
 	}
+	if v.Entries == nil {
+		// Only an explicit array (possibly empty) is an authoritative history.
+		// A missing or null field must not replace what is already loaded.
+		return nil, errors.New("session snapshot has no entries array")
+	}
+	entries := *v.Entries
 	leaf := ""
 	if len(v.LeafID) == 0 {
-		for _, e := range v.Entries {
+		for _, e := range entries {
 			if e.Type != "session" && e.ID != "" {
 				leaf = e.ID
 			}
@@ -49,7 +56,7 @@ func (s *State) parsedSnapshot(raw json.RawMessage) (*snapshotCache, error) {
 			return nil, err
 		}
 	}
-	c, err := s.snapshotFromEntries(v.Entries, leaf)
+	c, err := s.snapshotFromEntries(entries, leaf)
 	if err == nil {
 		c.digest = digest
 	}

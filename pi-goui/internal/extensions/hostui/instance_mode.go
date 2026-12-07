@@ -21,6 +21,7 @@ type instanceMode struct {
 	level      string
 	revision   uint64
 	startupErr error
+	unsaved    bool // Chosen without a writer; the next writer saves it.
 }
 
 func newInstanceMode(agentDir string) *instanceMode {
@@ -85,7 +86,19 @@ func (c *CodexState) saved(level string) {
 		c.instance.startupErr = nil
 		c.instance.revision++
 	}
+	c.instance.unsaved = false
 	// Do not certify a writer here: an older apply may still be in flight.
+}
+
+// A choice made without a writer changes only this TUI's memory. Writers pick
+// it up through Prepare, and the first of them also saves it as the default.
+func (c *CodexState) choose(level string) {
+	m := c.instance
+	if m == nil || m.level == "" || m.level == level || !slices.Contains(CodexFastLevels, level) {
+		return
+	}
+	m.level, m.unsaved = level, true
+	m.revision++
 }
 
 // Capture immutable inputs on the UI loop. A successful apply changes only
@@ -96,11 +109,12 @@ func (s *Session) Prepare(client extension.Client) extension.Preparation {
 	if m == nil || client == nil || (client == c.prepared && (c.unavailable || c.applied == m.revision)) {
 		return nil
 	}
-	level, revision, startupErr := m.level, m.revision, m.startupErr
+	level, revision, startupErr, unsaved := m.level, m.revision, m.startupErr, m.unsaved
 	return func(ctx context.Context) (func(), error) {
 		_, err := codexfast.Get(ctx, client)
 		absent := errors.Is(err, rpc.ErrExtensionUnavailable)
 		var state codexfast.State
+		var saved bool
 		if !absent {
 			if err != nil {
 				return nil, fmt.Errorf("read Codex mode: %w", err)
@@ -108,12 +122,23 @@ func (s *Session) Prepare(client extension.Client) extension.Preparation {
 			if startupErr != nil {
 				return nil, fmt.Errorf("read Codex startup default: %w", startupErr)
 			}
-			state, err = codexfast.Apply(ctx, client, level)
-			if err != nil {
-				return nil, fmt.Errorf("restore instance Codex mode %q (update codex-fast and pi-ui): %w", level, err)
+			// A failed save must not block the writer: run at the chosen level
+			// and leave the save to the next writer.
+			if unsaved {
+				state, err = codexfast.Set(ctx, client, level)
+				saved = err == nil && state.Level == level
+			}
+			if !saved {
+				state, err = codexfast.Apply(ctx, client, level)
+				if err != nil {
+					return nil, fmt.Errorf("restore instance Codex mode %q (update codex-fast and pi-ui): %w", level, err)
+				}
 			}
 		}
 		return func() {
+			if saved && m.revision == revision {
+				m.unsaved = false
+			}
 			c.prepared, c.applied, c.unavailable = client, revision, absent
 			c.State = state
 			c.client = client

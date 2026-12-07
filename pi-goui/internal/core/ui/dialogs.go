@@ -188,7 +188,7 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	if d.kind == "project-picker" {
 		return m.projectPickerKey(t, d, chord)
 	}
-	if d.editor.Jumping() {
+	if d.editor.Jumping() && m.popupGeometry(d).inputRows > 0 {
 		return d.editor.Update("", k)
 	}
 	if match("tui.select.cancel") {
@@ -226,7 +226,8 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 		}
 	}
 	options := m.filtered(d)
-	page := max(1, m.popupGeometry(d).count)
+	layout := m.popupGeometry(d)
+	page := max(1, layout.count)
 	if d.kind == "help" {
 		switch {
 		case match("tui.select.up"):
@@ -246,32 +247,7 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	}
 	multiline := d.kind == "editor"
 	textOnly := multiline || d.kind == "input" || d.kind == "name" || d.kind == "session-rename"
-	if d.kind == "model" && match("tui.input.tab") {
-		if t.draftOnly() {
-			m.toggleDraftPickerModels(t, d)
-			return nil
-		}
-		if d.liveModels != nil {
-			m.showPickerModels(d, !d.availableScope)
-			return nil
-		}
-		if d.modelsLoading {
-			return nil
-		}
-		return m.beginCycle(t, &writeIntent{run: func() tea.Cmd {
-			cmd := call(t, "get_available_models", nil)
-			if cmd == nil {
-				return nil
-			}
-			d.modelsLoading = true
-			return func() tea.Msg {
-				v := cmd().(replyMsg)
-				v.modelPicker = d
-				return v
-			}
-		}})
-	}
-	if d.project != nil && (match("tui.input.tab") || k.Code == tea.KeyTab) {
+	if d.project != nil && match("tui.input.tab") {
 		return d.focusProjectField(!d.project.pathActive)
 	}
 	if d.kind == "cwd" && match("tui.input.tab") {
@@ -296,7 +272,7 @@ func (m *Model) dialogKey(t *tab, k tea.KeyPressMsg, chord string) tea.Cmd {
 	if !d.welcomeEditor && (match("tui.select.confirm") || match("tui.input.submit")) {
 		return m.confirmDialog(t, d)
 	}
-	if d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "project-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" || d.kind == "dashboard-settings" {
+	if layout.inputRows == 0 || d.kind == "confirm" || d.kind == "close" || d.kind == "resume" || d.kind == "session-delete" || d.kind == "project-delete" || d.kind == "session-send-confirm" || d.kind == "branch-loading" || d.kind == "dashboard-settings" {
 		return nil
 	}
 	for _, action := range m.cfg.Keys.Actions() {
@@ -384,14 +360,6 @@ func (m *Model) confirmDialog(t *tab, d *dialog) (cmd tea.Cmd) {
 		return m.resume(value)
 	case "resume":
 		return m.finishResume(t, value)
-	case "model":
-		model, ok := selected.Data.(session.ModelInfo)
-		if !ok {
-			return nil
-		}
-		return m.requestCall(t, "set_model", map[string]any{"provider": model.Provider, "modelId": model.ID})
-	case "thinking":
-		return m.requestCall(t, "set_thinking_level", map[string]any{"level": value})
 	case "branch-loading":
 		m.branchEpoch++
 		t.originJump = nil
@@ -417,6 +385,14 @@ func (m *Model) requestCloseSession(t *tab, confirm bool) tea.Cmd {
 	return m.requestTabClose(t, confirm, false)
 }
 
+// agent_settled ends only the main run. Until the release check confirms a
+// fully idle backend and closes it, this tab's writer may still own background
+// workers or extension activity that the local run flags cannot see. A
+// --no-session backend is never checked and keeps its direct close.
+func (m *Model) backendUnreleased(t *tab) bool {
+	return !m.opts.NoSession && t.client != nil && !t.dead && t.cycle.phase == cycleActive
+}
+
 func (m *Model) requestTabClose(t *tab, confirm, exitWhenLast bool) tea.Cmd {
 	last := len(m.sidebarOpenTabs()) <= 1
 	draft := t.editor.Value() != "" || len(t.images) > 0 || t.imagePending > 0
@@ -425,7 +401,7 @@ func (m *Model) requestTabClose(t *tab, confirm, exitWhenLast bool) tea.Cmd {
 			draft = draft || other.editor.Value() != "" || len(other.images) > 0 || other.imagePending > 0
 		}
 	}
-	if confirm || draft || t.ownRunActive() || t.cycle.phase == cycleStarting || t.cycle.intent != nil || t.resume.pending || t.resume.submit != nil || t.sessionGuard.submitting || t.cycle.inflight > 0 || len(t.state.Steering)+len(t.state.FollowUp) > 0 || len(t.dialogs) > 0 {
+	if confirm || draft || m.backendUnreleased(t) || t.ownRunActive() || t.cycle.phase == cycleStarting || t.cycle.intent != nil || t.resume.pending || t.resume.submit != nil || t.sessionGuard.submitting || t.cycle.inflight > 0 || len(t.state.Steering)+len(t.state.FollowUp) > 0 || len(t.dialogs) > 0 {
 		message := "Saved history stays on disk. Running work will be stopped."
 		if draft {
 			message += " Unsent drafts will be discarded."
@@ -489,9 +465,11 @@ func (m *Model) closeSession(t *tab) tea.Cmd {
 	}
 	m.active = min(m.active, len(m.tabs)-1)
 	focus := m.activate(m.active)
+	pool := m.pool
 	return tea.Batch(focus, func() tea.Msg {
 		if client != nil {
-			_ = client.Close()
+			// An unconfirmed exit stays registered: frontend shutdown closes it again.
+			_ = pool.closeClient(client)
 		}
 		return nil
 	})

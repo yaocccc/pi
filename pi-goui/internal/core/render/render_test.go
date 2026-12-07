@@ -2,9 +2,11 @@ package render
 
 import (
 	"encoding/json"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"github.com/charmbracelet/x/ansi"
 	"pi-goui/internal/core/config"
@@ -148,10 +150,13 @@ func TestSidebarSectionsDimensionsAndRows(t *testing.T) {
 			t.Fatalf("width %d", ansi.StringWidth(r))
 		}
 	}
-	for _, term := range []string{"󰉖", "CTX", "Main", "42.5%"} {
+	for _, term := range []string{"󰉖", "Main"} {
 		if !strings.Contains(plain, term) {
 			t.Errorf("missing %s", term)
 		}
+	}
+	if strings.Contains(plain, "CTX") || strings.Contains(plain, "42.5%") || ContextLabel(state) != "42.5%" {
+		t.Error("context usage belongs to the editor footer")
 	}
 	if !strings.Contains(rows[SidebarNewRow], "+ New") || !strings.Contains(rows[SidebarNewRow+3], "Main") || !strings.Contains(rows[SidebarNewRow+3+SidebarSessionRows], "Background") {
 		t.Fatalf("incorrect click row positions: %q", rows)
@@ -190,5 +195,70 @@ func TestLocalizedTitlesAndModelName(t *testing.T) {
 	}
 	if strings.Contains(doc.FullText(), "\x1b[2J") {
 		t.Fatal("model title injected terminal commands")
+	}
+}
+
+// Glamour unescapes HTML entities while rendering, after Clean has run.
+func TestMarkdownEntitiesCannotReintroduceControls(t *testing.T) {
+	const hostile = "&#x202e;rtl &#x2067;iso &#x9d;0;c1 &#27;[2J &#x1b;]52;c;QUJD&#7; &#27;[8mhide &#8;&#13;&#27;]8;;https://evil.example&#7;label&#27;]8;;&#7; &#155;31m &#27"
+	generated := regexp.MustCompile("\x1b\\[[0-9;:]*m|\x1b\\]8;[^\x00-\x1f\x7f]*\a")
+	check := func(name, out string) {
+		t.Helper()
+		for _, bad := range []string{"\x1b[2J", "\x1b[8m", "\x1b]52", "\x1b]8;;https://evil.example"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("%s: %q survived: %q", name, bad, out)
+			}
+		}
+		rest := generated.ReplaceAllString(out, "")
+		if i := strings.IndexFunc(rest, func(r rune) bool {
+			return r != '\n' && (unicode.IsControl(r) || r == '\u202e' || (r >= '\u2066' && r <= '\u2069') || r == entityMark)
+		}); i >= 0 {
+			t.Errorf("%s: control at %d survived: %q", name, i, rest)
+		}
+	}
+	for name, text := range map[string]string{
+		"prose":       hostile,
+		"inline code": "`" + hostile + "`",
+		"code block":  "```\n" + hostile + "\n```",
+		"heading":     "# " + hostile,
+		"list":        "- " + hostile,
+		"table":       "| a |\n|---|\n| " + hostile + " |",
+		"html":        "<div>" + hostile + "</div>",
+		"link":        "[" + hostile + "](https://example.org/&#27;x \"&#27;[2J\")",
+	} {
+		out := strings.Join(markdown(text, 400, testTheme(), false), "\n")
+		check(name, out)
+		// The reference stays visible as written instead of vanishing.
+		if name != "link" && !strings.Contains(ansi.Strip(out), "&#27;[2J") {
+			t.Errorf("%s: literal reference lost: %q", name, ansi.Strip(out))
+		}
+		for _, role := range []string{"user", "assistant"} {
+			d := Transcript([]session.Item{{ID: "x", Role: role, Text: text}}, testTheme(), Options{Width: 70})
+			check(name+"/"+role, d.FullText())
+			for _, hit := range d.messageTargets {
+				if hit.target == "https://evil.example" {
+					t.Errorf("%s/%s: entity-encoded OSC link became a target", name, role)
+				}
+			}
+		}
+	}
+
+	normal := strings.Join(markdown("**bold** [link](https://example.com/a?x=1&y=2) `R&D` AT&T &amp; &lt;b&gt; &copy; &#x4e2d;&#9;tab", 400, testTheme(), false), "\n")
+	plain := ansi.Strip(normal)
+	if !strings.Contains(normal, ";1mbold\x1b[m") || !strings.Contains(normal, ";https://example.com/a?x=1&y=2\a") || strings.Count(normal, "\x1b]8;;\a") != 2 {
+		t.Errorf("renderer styles or links changed: %q", normal)
+	}
+	if !strings.Contains(plain, "R&D") || !strings.Contains(plain, "AT&T & <b> © 中 tab") {
+		t.Errorf("ordinary entities changed: %q", plain)
+	}
+	if cleanRendered(normal) != normal {
+		t.Error("clean renderer output was rewritten")
+	}
+
+	// The output filter alone rejects everything but SGR and OSC 8.
+	raw := "a\x1b[2Jb\x1b[1;38:5:1mc\x1b]52;c;x\ad\u202e\u009b\te\x1b]8;id=1;https://x/" + string(entityMark) + "#27;\af\x1b]8;;\x1b\\\x1b]8;;bad\u009c\a\x1b]8;;open\x1b[?25l\xff\x1b"
+	want := "a[2Jb\x1b[1;38:5:1mc]52;c;xd e\x1b]8;id=1;https://x/&#27;\af\x1b]8;;\x1b\\]8;;bad]8;;open[?25l\ufffd"
+	if got := cleanRendered(raw); got != want {
+		t.Errorf("cleanRendered = %q, want %q", got, want)
 	}
 }

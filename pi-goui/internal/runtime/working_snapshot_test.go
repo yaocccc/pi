@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -44,5 +45,45 @@ func TestWorkingLocalRunAndBoundedLedger(t *testing.T) {
 	}
 	if len(state.Finished) != workingDedupLimit || len(state.Order) != workingDedupLimit || state.View().Output != workingDedupLimit+5 {
 		t.Fatal("completion ledger no longer bounded/cumulative")
+	}
+}
+
+// The snapshot counts at most workingPartLimit blocks and must not pay for the
+// rest of a legal frame: allocations follow the limit, not the block count.
+func TestWorkingSnapshotMaterializesBoundedParts(t *testing.T) {
+	const blocks = 50 * workingPartLimit
+	raw := `{"role":"assistant","content":[` + strings.TrimSuffix(strings.Repeat(`{"type":"text","text":"abcd"},`, blocks), ",") + `]}`
+	m, ok := workingDecode(json.RawMessage(raw))
+	if !ok {
+		t.Fatal("fixture rejected")
+	}
+	size := len(m.Content)
+	var state WorkingState
+	allocs := testing.AllocsPerRun(1, func() {
+		state = WorkingState{}
+		state.snapshot(m)
+	})
+	if len(state.Parts) != workingPartLimit || state.estimate() != workingPartLimit {
+		t.Fatalf("parts=%d estimate=%v", len(state.Parts), state.estimate())
+	}
+	if allocs > 10*workingPartLimit {
+		t.Fatalf("snapshot allocated for all %d blocks: %v allocations", blocks, allocs)
+	}
+	if len(m.Content) != size {
+		t.Fatal("snapshot truncated the original message")
+	}
+	for _, content := range []string{`null`, `[]`} {
+		state.Parts = map[int]workingPart{7: {kind: "text", text: 4}}
+		state.snapshot(workingMessage{Role: "assistant", Content: json.RawMessage(content)})
+		if len(state.Parts) != 0 {
+			t.Fatalf("content %s kept stale parts", content)
+		}
+	}
+	for _, content := range []string{`"text"`, `[{"type":"text","text":"ab"},{"type":7}]`} {
+		state.Parts = map[int]workingPart{7: {kind: "text", text: 4}}
+		state.snapshot(workingMessage{Role: "assistant", Content: json.RawMessage(content)})
+		if len(state.Parts) != 1 || state.Parts[7].text != 4 {
+			t.Fatalf("unreadable content %s replaced parts: %v", content, state.Parts)
+		}
 	}
 }

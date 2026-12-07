@@ -11,6 +11,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -34,6 +35,9 @@ type activityShard struct {
 	Events   map[string]observedEvent `json:"events"`
 	Aliases  map[string]string        `json:"aliases,omitempty"`
 	Awaiting map[string]string        `json:"awaiting,omitempty"` // potential v1 parents discovered after their forks
+	// Further migrated copies waiting for the same parent. Optional: a reader
+	// that drops it only loses the late merge of those copies.
+	AwaitingMore map[string][]string `json:"awaitingMore,omitempty"`
 	// Minimum prompt count from a legacy heatmap, on its original local date.
 	Legacy int `json:"legacy,omitempty"`
 }
@@ -154,22 +158,77 @@ func (c ActivityCache) observations(ctx context.Context) (map[int][]observation,
 	}
 	return days, nil
 }
+
+// fillUsage adds only never-observed token fields: same event, same
+// attribution, no second charge.
+func (e *observedEvent) fillUsage(incoming *dashboardUsage) bool {
+	if !e.Assistant || incoming == nil {
+		return false
+	}
+	var u dashboardUsage
+	if e.Usage != nil {
+		u = *e.Usage
+	}
+	missing := incoming.Known &^ u.Known
+	if missing == 0 {
+		return false
+	}
+	for i := range u.Values {
+		if missing&(1<<i) != 0 {
+			u.Values[i] = incoming.Values[i]
+		}
+	}
+	u.Known |= missing
+	e.Usage = &u
+	return true
+}
+
+// fillCalls repairs a count skipped because the response was not on the local
+// today of the scan that first stored it. The count of one response is fixed,
+// so it is set once, never added.
+func (e *observedEvent) fillCalls(calls int) bool {
+	if !e.Assistant || e.Calls != 0 || calls <= 0 {
+		return false
+	}
+	e.Calls = calls
+	return true
+}
+
 func (s *activityShard) merge(o observation) bool {
 	key := o.key
 	dirty := false
 	bind := func(alias, target string) {
-		if alias == "" || alias == target || s.Aliases[alias] != "" {
+		if alias == "" || alias == target {
 			return
 		}
-		if s.Aliases == nil {
-			s.Aliases = map[string]string{}
+		if bound := s.Aliases[alias]; bound == "" {
+			if s.Aliases == nil {
+				s.Aliases = map[string]string{}
+			}
+			s.Aliases[alias] = target
+			dirty = true
+		} else if bound != target {
+			return
 		}
-		s.Aliases[alias] = target
+		// A copy stored before its parent was identified is the same event as
+		// the target. Keep one: the target's attribution, plus anything only
+		// the copy had measured.
+		copied, stored := s.Events[alias]
+		if !stored {
+			return
+		}
+		delete(s.Events, alias)
+		if kept, exists := s.Events[target]; exists {
+			kept.fillUsage(copied.Usage)
+			kept.fillCalls(copied.Calls)
+			copied = kept
+		}
+		s.Events[target] = copied
 		dirty = true
 	}
 	if inherited := s.Aliases[o.parentAlias]; inherited != "" {
 		bind(key, inherited)
-	} else if o.parentAlias != "" && s.Awaiting[o.parentAlias] == "" {
+	} else if first := s.Awaiting[o.parentAlias]; o.parentAlias != "" && first == "" {
 		// Don't merge independent native IDs just because their text and time
 		// coincide. Only a subsequently observed ID-less parent can resolve it.
 		if s.Awaiting == nil {
@@ -177,10 +236,20 @@ func (s *activityShard) merge(o observation) bool {
 		}
 		s.Awaiting[o.parentAlias] = key
 		dirty = true
+	} else if o.parentAlias != "" && first != key && s.Aliases[key] == "" && !slices.Contains(s.AwaitingMore[o.parentAlias], key) {
+		if s.AwaitingMore == nil {
+			s.AwaitingMore = map[string][]string{}
+		}
+		s.AwaitingMore[o.parentAlias] = append(s.AwaitingMore[o.parentAlias], key)
+		dirty = true
 	}
 	if prior := s.Awaiting[o.alias]; prior != "" {
 		bind(key, prior)
+		for _, copied := range s.AwaitingMore[o.alias] {
+			bind(copied, prior)
+		}
 		delete(s.Awaiting, o.alias)
+		delete(s.AwaitingMore, o.alias)
 		dirty = true
 	}
 	if known := s.Aliases[key]; known != "" {
@@ -192,25 +261,11 @@ func (s *activityShard) merge(o observation) bool {
 		s.Events[key] = o.e
 		return true
 	}
-	// Some previous readers retained an event but not its usage. Fill only
-	// never-observed fields: same event, same attribution, no second charge.
-	if incoming := o.e.Usage; stored.Assistant && incoming != nil {
-		var u dashboardUsage
-		if stored.Usage != nil {
-			u = *stored.Usage
-		}
-		missing := incoming.Known &^ u.Known
-		if missing != 0 {
-			for i := range u.Values {
-				if missing&(1<<i) != 0 {
-					u.Values[i] = incoming.Values[i]
-				}
-			}
-			u.Known |= missing
-			stored.Usage = &u
-			s.Events[key] = stored
-			dirty = true
-		}
+	// Some previous readers retained an event but not its usage or tool calls.
+	filledUsage, filledCalls := stored.fillUsage(o.e.Usage), stored.fillCalls(o.e.Calls)
+	if filledUsage || filledCalls {
+		s.Events[key] = stored
+		dirty = true
 	}
 	return dirty
 }

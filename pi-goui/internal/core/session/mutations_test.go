@@ -125,3 +125,72 @@ func TestMutationRechecksContentAndDeletesOnlySelectedFile(t *testing.T) {
 		t.Fatal("other file changed")
 	}
 }
+
+func TestMutationSelectedIdentityRejectsReplacement(t *testing.T) {
+	path, original := mutationFixture(t)
+	selected, err := CaptureMutationIdentity(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = InspectSelectedMutationFile(path, "test-id", MutationIdentity{}); err == nil {
+		t.Fatal("accepted a selection without a captured identity")
+	}
+	other := filepath.Join(filepath.Dir(path), "other.jsonl")
+	if err = os.WriteFile(other, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = InspectSelectedMutationFile(other, "test-id", selected); err == nil {
+		t.Fatal("identity accepted for another path")
+	}
+	// The owned writer may append between selection and confirmation.
+	handle, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	_, _ = handle.WriteString(`{"type":"session_info","id":"info","parentId":"root","name":"kept"}` + "\n")
+	_ = handle.Close()
+	file, err := InspectSelectedMutationFile(path, "test-id", selected)
+	if err != nil {
+		t.Fatalf("append to the selected file rejected: %v", err)
+	}
+	if err = file.Rename("renamed"); err != nil {
+		t.Fatal(err)
+	}
+	// A valid backup with the same session ID takes over the selected path.
+	kept := path + ".selected"
+	if err = os.Rename(path, kept); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = InspectMutationFile(path, "test-id"); err != nil {
+		t.Fatalf("replacement is not a valid same-ID session: %v", err)
+	}
+	if _, err = InspectSelectedMutationFile(path, "test-id", selected); err == nil {
+		t.Fatal("replacement with the same session ID accepted for the selected target")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != string(original) {
+		t.Fatal("rejected replacement was changed")
+	}
+	// Rewriting the selected inode shorter is not an append by its writer.
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(kept, path); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+	selected, _ = CaptureMutationIdentity(path)
+	if err = os.Truncate(path, int64(len(original)-len(`{"type":"message","id":"root","parentId":null,"message":{"role":"user","content":[{"type":"text","text":"hello"}]}}`+"\n"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = InspectSelectedMutationFile(path, "test-id", selected); err == nil {
+		t.Fatal("truncated selection accepted")
+	}
+	link := filepath.Join(filepath.Dir(path), "link.jsonl")
+	if err = os.Symlink(path, link); err == nil {
+		if _, err = CaptureMutationIdentity(link); err == nil {
+			t.Fatal("captured identity through a symlink")
+		}
+	}
+}

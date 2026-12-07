@@ -72,16 +72,16 @@ func TestColdDraftModelScopesAndCycles(t *testing.T) {
 	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyTab}); cmd != nil || len(owner.footerHover.options) != 3 {
 		t.Fatal("footer Tab didn't restore scope")
 	}
-	m.dismissFooterPopup(owner, 0, 0)
+	m.dismissFooterPopup(owner)
 	m.requestCall(owner, "get_available_models", nil)
-	d := owner.dialogs[0]
-	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyTab}); cmd != nil || !d.availableScope || len(d.options) != 3 {
-		t.Fatal("dialog Tab didn't expand local options")
+	h := &owner.footerHover
+	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyTab}); cmd != nil || !h.available || len(h.options) != 4 {
+		t.Fatal("picker Tab did not expand local list")
 	}
-	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyTab}); cmd != nil || d.availableScope || len(d.options) != 2 {
-		t.Fatal("dialog Tab didn't restore scope")
+	if cmd := m.key(tea.KeyPressMsg{Code: tea.KeyTab}); cmd != nil || h.available || len(h.options) != 3 {
+		t.Fatal("picker Tab did not restore scoped list")
 	}
-	owner.dialogs = nil
+	m.dismissFooterPopup(owner)
 	m.requestCall(owner, "cycle_model", nil)
 	if owner.state.Model.ID != "b" {
 		t.Fatal("forward cycle ignored scope")
@@ -112,13 +112,12 @@ func TestColdThinkingOptionsStayInIntensityOrder(t *testing.T) {
 	want := []string{"off", "low", "medium", "high", "xhigh", "alpha", "zeta"}
 	for index, current := range want {
 		owner.state.Thinking = current
-		m.openLocalSettingPicker(owner, "get_available_thinking_levels")
-		d := owner.dialogs[0]
-		owner.dialogs = nil
-		if len(d.options) != len(want) || d.selected != index {
-			t.Fatalf("wrong options or selection for %q: %+v", current, d)
+		m.requestCall(owner, "get_available_thinking_levels", nil)
+		s := owner.footerHover.settings
+		if len(s.levels) != len(want) || s.current(owner) != index {
+			t.Fatalf("wrong level selection for %q: %+v", current, s)
 		}
-		for i, o := range d.options {
+		for i, o := range s.levels {
 			if o.Value != want[i] {
 				t.Fatalf("%q: option %d = %s, want %s", current, i, o.Value, want[i])
 			}

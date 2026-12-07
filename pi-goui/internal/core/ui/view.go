@@ -13,9 +13,9 @@ import (
 	"pi-goui/internal/core/render"
 	"pi-goui/internal/core/session"
 )
+
 // Transcript content starts at row zero; there is no duplicate session header.
 const transcriptTop = 0
-
 
 // The sidebar keeps its preferred edge; split details always sit immediately
 // to the right of the transcript. On compact screens give details priority.
@@ -25,7 +25,7 @@ func (m *Model) paneWidths() (main, detail, sidebar int) {
 	if m.height >= 20 && m.width >= 96 && (!open || m.width >= 144) {
 		sidebar = m.panelResize.sidebar
 		if sidebar == 0 {
-			sidebar = 32
+			sidebar = 30
 		}
 		reserved := 40
 		if split {
@@ -63,9 +63,19 @@ func (m *Model) sideX() int {
 	return m.width - m.sidebarWidth()
 }
 
-func (m *Model) sideContainsX(x, inset int) bool {
-	left, width := m.sideX(), m.sidebarWidth()
-	return x >= left+inset && x < left+width-inset
+func (m *Model) sideContainsX(x int) bool {
+	left := m.sideX()
+	return x >= left && x < left+m.sidebarWidth()
+}
+
+func (m *Model) sidebarContentBounds() (int, int) {
+	start, width := render.SidebarContentBounds(m.sidebarWidth(), m.cfg.SidebarPosition == "left")
+	return m.sideX() + start, width
+}
+
+func (m *Model) sideContentContainsX(x int) bool {
+	start, width := m.sidebarContentBounds()
+	return x >= start && x < start+width
 }
 func (m *Model) resizeEditor(t *tab) {
 	// The outer frame consumes two border cells and one padding cell per side.
@@ -267,13 +277,14 @@ func (m *Model) View() tea.View {
 			}
 			rows[n] = render.SessionRow{ID: fmt.Sprint(i + 1), Name: name, Status: status, Selected: other == t, Hovered: i == hovered}
 		}
-		side := m.overlayExtensions(render.Sidebar(t.state, rows, theme, sw, m.height, context))
+		side := render.Sidebar(t.state, rows, theme, sw, m.height, context)
 		if m.cfg.SidebarPosition == "left" {
 			main = joinPaneRows(side, main)
 		} else {
 			main = joinPaneRows(main, side)
 		}
 		main = m.overlaySidebarHistoryTooltip(t, main)
+		main = m.overlayUsagePopup(main)
 	}
 	if projectDialogOpen(t) {
 		main = m.overlayProjectDialog(t.dialogs[0], main)
@@ -370,10 +381,13 @@ func (m *Model) mouseWithHover(v tea.Mouse, hovered int) tea.Cmd {
 	if t == nil {
 		return nil
 	}
-	if t.footerPinned && m.footerHoverKind(t) == "model" {
+	if m.footerPopupKind(t) == "model" {
+		if cmd, handled := m.clickSettingMenu(t, v.X, v.Y); handled {
+			return cmd
+		}
 		box, _, _ := m.footerPopup(t, "model")
 		if !box.contains(v.X, v.Y) {
-			m.dismissFooterPopup(t, v.X, v.Y)
+			m.dismissFooterPopup(t)
 			return nil
 		}
 	}
@@ -393,41 +407,39 @@ func (m *Model) mouseWithHover(v tea.Mouse, hovered int) tea.Cmd {
 	if m.beginPanelResize(v) {
 		return nil
 	}
-	if cmd, handled := m.extensionClickCommand(v.X, v.Y); handled {
-		return cmd
-	}
 	if cmd, handled := m.clickFooterPopup(t, v.X, v.Y); handled {
 		return cmd
 	}
 	if m.inspectorClick(v) {
 		return nil
 	}
-	if m.sideContainsX(v.X, 0) {
+	if m.sideContainsX(v.X) {
 		layout := m.sidebarLayout()
 		if len(t.dialogs) == 0 && m.projectTriggerAt(v.X, v.Y, layout) {
 			return m.openProjectPicker(t)
 		}
-		newStart, newWidth := render.SidebarNewButton(max(0, m.sidebarWidth()-4))
-		newX := m.sideX() + 2 + newStart
+		contentX, contentWidth := m.sidebarContentBounds()
+		newStart, newWidth := render.SidebarNewButton(contentWidth)
+		newX := contentX + newStart
 		if v.Y == layout.NewRow && v.Y < m.height-1 && newWidth > 0 && v.X >= newX && v.X < newX+newWidth {
 			return m.open("")
 		}
-		if row := v.Y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows && m.sideContainsX(v.X, 2) {
+		if row := v.Y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows && m.sideContentContainsX(v.X) {
 			open := m.sidebarOpenTabs()
 			idx := open[layout.OpenOffset+row/render.SidebarSessionRows]
-			width := m.sidebarWidth() - 4
+			width := contentWidth
 			if len(open) > layout.OpenCount && width >= 2 {
 				width -= 2
 			}
 			start := render.ActiveSessionCloseStart(width)
-			x := v.X - m.sideX() - 2
+			x := v.X - contentX
 			if row%render.SidebarSessionRows == 0 && start >= 0 && x >= start && x < width && hovered == idx {
 				return m.requestCloseSession(m.tabs[idx], false)
 			}
 			return m.activate(idx)
 		}
 		row := v.Y - layout.HistoryStart
-		if row >= 0 && row < layout.HistoryCount && m.sideContainsX(v.X, 2) {
+		if row >= 0 && row < layout.HistoryCount && m.sideContentContainsX(v.X) {
 			entries := m.sidebarRecentEntries()
 			return m.selectSidebarEntry(entries[layout.HistoryOffset+row])
 		}

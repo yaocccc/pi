@@ -75,7 +75,7 @@ func TestCodexDisplayStateIsPerBackend(t *testing.T) {
 	if a.State.Level != "fast" {
 		t.Fatal("late reply overwrote a newer fact")
 	}
-	if (CodexView{}).Visible() {
+	if (&Session{}).Picker(session.ModelInfo{Provider: "openai-codex"}) != nil {
 		t.Fatal("missing capability must stay hidden")
 	}
 }
