@@ -27,6 +27,9 @@ var localCommands = []command{
 
 func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	defer func() {
+		if t := m.current(); t != nil && t.terminal != nil {
+			return
+		}
 		if next := m.ensureFileCompletion(); next != nil {
 			cmd = tea.Batch(cmd, next)
 		}
@@ -37,8 +40,14 @@ func (m *Model) key(k tea.KeyPressMsg) (cmd tea.Cmd) {
 	}
 	chord := config.KeyChord(k)
 	match := func(action string) bool { return m.cfg.Keys.Match(action, chord) }
+	if cmd, handled := m.newMenuKey(chord); handled {
+		return cmd
+	}
 	if len(t.dialogs) > 0 {
 		return m.dialogKey(t, k, chord)
+	}
+	if t.terminal != nil {
+		return m.terminalKey(t, k, chord)
 	}
 	if k.Code == tea.KeyEscape && t.footerPinned {
 		if _, open := m.settingMenu(t); open {

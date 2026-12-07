@@ -1,12 +1,13 @@
 package render
 
 import (
-	"charm.land/lipgloss/v2"
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
 	"pi-goui/internal/core/config"
@@ -118,37 +119,46 @@ func (d Dashboard) modelWidget(w int, t config.Theme) widgetBody {
 	if len(s.Models) == 0 {
 		return widgetBody{rows: widgetLines("No model activity", w, t.Muted)}
 	}
-	// Keep the chart and legend in the same order. Group the tail when
-	// there are more than three models, without changing the denominator.
+	// History is ranked by response count. Reserve one of the four rows for
+	// Other only if there are more models than fit.
 	named := s.Models
-	if len(named) > 3 {
-		named = named[:2]
+	if len(named) > 4 {
+		named = named[:3]
 	}
-	models := slices.Clone(named)
-	// Keep the color assignment stable when proportions change but the
-	// displayed models do not. Input is already sorted by response volume.
-	slices.SortFunc(models, func(a, b session.ActivityCount) int { return strings.Compare(a.Name, b.Name) })
-	if len(s.Models) > len(named) {
+	// Use a quiet accent-to-gray ramp; reserve status colors for actual status.
+	ar, ag, ab, _ := lipgloss.Color(t.Accent).RGBA()
+	mr, mg, mb, _ := lipgloss.Color(t.Muted).RGBA()
+	var colors [4]string
+	for i, parts := range [...]uint32{3, 2, 1, 0} {
+		tint := func(a, m uint32) uint32 { return (parts*a + (4-parts)*m) / 4 >> 8 }
+		colors[i] = fmt.Sprintf("#%02x%02x%02x", tint(ar, mr), tint(ag, mg), tint(ab, mb))
+	}
+	// Assign colors by name, independently of display rank, so a change in
+	// shares doesn't recolor an unchanged set of models.
+	named = slices.Clone(named)
+	slices.SortFunc(named, func(a, b session.ActivityCount) int { return strings.Compare(a.Name, b.Name) })
+	type segment struct {
+		session.ActivityCount
+		color string
+	}
+	models := make([]segment, 0, 4)
+	total := 0
+	for i, c := range named {
+		models = append(models, segment{c, colors[i]})
+		total += c.Count
+	}
+	if len(named) < len(s.Models) {
 		other := 0
 		for _, c := range s.Models[len(named):] {
 			other += c.Count
 		}
-		models = append(models, session.ActivityCount{Name: "Other", Count: other})
-	}
-	total := 0
-	for _, c := range models {
-		total += c.Count
+		models = append(models, segment{session.ActivityCount{Name: "Other", Count: other}, t.Muted})
+		total += other
 	}
 	if total == 0 {
 		return widgetBody{rows: widgetLines("No model activity", w, t.Muted)}
 	}
-	second := t.Thinking
-	if second == "" || second == t.Muted || second == t.Accent {
-		ar, ag, ab, _ := lipgloss.Color(t.Accent).RGBA()
-		mr, mg, mb, _ := lipgloss.Color(t.Muted).RGBA()
-		second = fmt.Sprintf("#%02x%02x%02x", (ar+mr)/2>>8, (ag+mg)/2>>8, (ab+mb)/2>>8)
-	}
-	colors := []string{t.Accent, second, t.Muted}
+	slices.SortStableFunc(models, func(a, b segment) int { return cmp.Compare(b.Count, a.Count) })
 	var rows []string
 	cells := w - len(models) + 1 // one blank cell between segments
 	if cells >= len(models) {
@@ -160,22 +170,22 @@ func (d Dashboard) modelWidget(w int, t config.Theme) widgetBody {
 			if i > 0 {
 				bar.WriteByte(' ')
 			}
-			bar.WriteString(paint(strings.Repeat("█", end-used), colors[i]))
+			bar.WriteString(paint(strings.Repeat("━", end-used), model.color))
 			used = end
 		}
 		rows = append(rows, bar.String())
 	}
-	for i, model := range models {
+	for _, model := range models {
 		pct := fmt.Sprintf("%.0f%%", float64(model.Count)*100/float64(total))
 		if pct == "0%" && model.Count > 0 {
 			pct = "<1%"
 		}
 		nameWidth := w - ansi.StringWidth(pct) - 4 // marker, space and a two-cell value gutter
 		nameColor := t.Text
-		if colors[i] == t.Muted {
+		if model.color == t.Muted {
 			nameColor = t.Muted
 		}
-		marker := paint("■", colors[i])
+		marker := paint("■", model.color)
 		if nameWidth < 1 {
 			rows = append(rows, widgetLines("■ "+oneLine(model.Name)+" "+pct, w, nameColor)...)
 			continue

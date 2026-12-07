@@ -52,8 +52,9 @@ type SidebarContext struct {
 	HistoryTabs           map[int]int
 	OpenCount, OpenOffset int
 	Todo                  []session.PlanStep
-	TodoScroll            int // Rows back from the latest steps; zero follows the end.
-	TodoFrame             int // Shared working-message animation frame.
+	TodoScroll            int    // Rows back from the latest steps; zero follows the end.
+	TodoFrame             int    // Shared working-message animation frame.
+	NewHover              string // Pointer on the New session row: "chat", "more" or "".
 }
 type SidebarLayout struct {
 	ProjectRow                                            int
@@ -245,7 +246,7 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 		}
 		rows = append(rows, cell(line))
 	}
-	rows = append(rows, cell(""), cell(NewSessionLabel(theme)), cell(""))
+	rows = append(rows, cell(""), cell(sidebarNewRow(inner, ctx.NewHover, theme)), cell(""))
 	openWidth := inner
 	scrollOpen := len(sessions) > layout.OpenCount && inner >= 2
 	if scrollOpen {
@@ -286,16 +287,16 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 			}
 			number := fmt.Sprintf("%*d.", len(fmt.Sprint(len(ctx.Todo))), layout.TodoOffset+row+1)
 			body := paint(number, theme.Muted) + " " + paint(oneLine(step.Goal), textColor)
-			line := " " + paint(mark, markColor) + " " + body
+			line := paint(mark, markColor) + " " + body
 			if step.Status == "in_progress" || step.Status == "pending" {
 				dim := theme.Dim
 				if dim == "" {
 					dim = theme.Muted
 				}
-				line = paint(" "+mark+" "+number+" "+oneLine(step.Goal), dim)
+				line = paint(mark+" "+number+" "+oneLine(step.Goal), dim)
 				if step.Status == "in_progress" {
 					// Keep the marker and number dim; sweep only the task text.
-					line = paint(" "+mark+" "+number+" ", dim) + animateTodoText(oneLine(step.Goal), ctx.TodoFrame)
+					line = paint(mark+" "+number+" ", dim) + animateTodoText(oneLine(step.Goal), ctx.TodoFrame)
 				}
 			}
 			line = fit(line, contentWidth)

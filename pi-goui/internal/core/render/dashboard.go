@@ -64,7 +64,7 @@ func DashboardWelcomeText(value *string) string {
 
 func (d Dashboard) Document(width, height int, theme config.Theme) Document {
 	width = max(1, width)
-	const minCol, gutter = 31, 6
+	const minCol, gutter = 28, 6
 	// Keep the workbench off the edges. Shrink the inset before sacrificing
 	// content on tiny terminals; cap the spread on very wide monitors.
 	inset := max(min(4, width/20), (width-98)/2)

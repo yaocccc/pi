@@ -104,9 +104,59 @@ func ScrollbarMark(mark string) string { return workbenchStyle(mark, workbenchMu
 func SessionSectionTitle() string               { return workbenchStyle("SESSIONS", workbenchText, true) }
 func NewSessionLabel(theme config.Theme) string { return SidebarHoverText("+ New session", theme) }
 
-// SidebarNewButton makes the entire inner row clickable, including padding.
-func SidebarNewButton(width int) (start, length int) {
-	return 0, max(0, width)
+// Actions on the New session row.
+const (
+	SidebarNewChat = "chat"
+	SidebarNewMore = "more"
+)
+
+// The New session row reveals the project list's "⋯" only while the pointer
+// is near its end; clicking it opens a menu drawn by the caller. Below this
+// width the whole row is the chat action.
+const (
+	sidebarNewMoreCells    = 4
+	sidebarNewActionsWidth = 10
+)
+
+// sidebarMoreStart is the first content column of the "⋯" hit area.
+func sidebarMoreStart(width int) int {
+	width = max(0, width)
+	if width < sidebarNewActionsWidth {
+		return width
+	}
+	return width - sidebarNewMoreCells
+}
+
+// SidebarNewHit maps a 0-based column within the content width to the action
+// there on the New session row: "chat", "more" (the trailing cells around ⋯)
+// or "".
+func SidebarNewHit(width, column int) string {
+	if column < 0 || column >= width {
+		return ""
+	}
+	if column >= sidebarMoreStart(width) {
+		return SidebarNewMore
+	}
+	return SidebarNewChat
+}
+
+// sidebarNewRow draws the New session row at exactly the content width. Hover
+// never changes colors or backgrounds; it only reveals ⋯ when hover is "more".
+func sidebarNewRow(width int, hover string, theme config.Theme) string {
+	if width <= 0 {
+		return ""
+	}
+	start := sidebarMoreStart(width)
+	labelWidth := start
+	if start < width {
+		labelWidth-- // Keep one space between the label and the ⋯ area.
+	}
+	line := fit(NewSessionLabel(theme), labelWidth)
+	line += strings.Repeat(" ", max(0, start-ansi.StringWidth(line)))
+	if start < width && hover == SidebarNewMore {
+		line += strings.Repeat(" ", width-start-ansi.StringWidth(projectMoreLabel)) + workbenchStyle(projectMoreLabel, workbenchMuted, false)
+	}
+	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 
 // History titles share the open sessions' left edge.
@@ -127,6 +177,8 @@ func workbenchStatus(state, accent string) (label, color string) {
 	switch state {
 	case "", "idle":
 		return "idle", "116;192;133"
+	case ">_":
+		return state, accent
 	case "working", "running":
 		return "working", accent
 	case "blocked", "input", "ask", "waiting":

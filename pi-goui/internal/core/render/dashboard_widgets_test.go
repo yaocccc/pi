@@ -64,7 +64,7 @@ func TestDashboardHeaderScopeRightAligned(t *testing.T) {
 	for i := 0; i < doc.LineCount(); i++ {
 		line := ansi.Strip(doc.Line(i))
 		if strings.Contains(line, "main · 1 changed file") {
-			if !strings.Contains(line, "█") {
+			if !strings.Contains(line, "━") {
 				t.Fatal("unaligned Worktree/model bodies", line)
 			}
 			return
@@ -75,12 +75,22 @@ func TestDashboardHeaderScopeRightAligned(t *testing.T) {
 
 func TestDashboardModelStackMatchesLegend(t *testing.T) {
 	d := dashboardFixture()
-	d.Activity.Stats.Models = []session.ActivityCount{{Name: "A", Count: 56}, {Name: "B", Count: 30}, {Name: "C", Count: 11}, {Name: "D", Count: 3}}
 	theme := testTheme()
-	rows := d.modelWidget(52, theme).rows // 50 filled cells, two gutters.
-	want := paint(strings.Repeat("█", 28), theme.Accent) + " " + paint(strings.Repeat("█", 15), theme.Thinking) + " " + paint(strings.Repeat("█", 7), theme.Muted)
-	if rows[0] != want || len(rows) != 4 || !strings.Contains(rows[3], paint("■", theme.Muted)) || !strings.Contains(ansi.Strip(rows[3]), "Other") || !strings.HasSuffix(ansi.Strip(rows[3]), "14%") {
+	d.Activity.Stats.Models = []session.ActivityCount{{Name: "Z", Count: 44}, {Name: "A", Count: 28}, {Name: "B", Count: 12}, {Name: "C", Count: 10}, {Name: "D", Count: 6}}
+	rows := d.modelWidget(53, theme).rows // 50 filled cells; Other (16%) outranks B.
+	want := strings.Repeat("━", 22) + " " + strings.Repeat("━", 14) + " " + strings.Repeat("━", 8) + " " + strings.Repeat("━", 6)
+	if len(rows) != 5 || ansi.Strip(rows[0]) != want || !strings.Contains(rows[0], paint(strings.Repeat("━", 8), theme.Muted)) {
 		t.Fatalf("unexpected model stack: %v", rows)
+	}
+	for i, label := range []string{"■ Z 44%", "■ A 28%", "■ Other 16%", "■ B 12%"} {
+		if got := strings.Join(strings.Fields(ansi.Strip(rows[i+1])), " "); got != label {
+			t.Fatalf("legend row %d: %q, want %q", i, got, label)
+		}
+	}
+	d.Activity.Stats.Models = d.Activity.Stats.Models[:4]
+	rows = d.modelWidget(53, theme).rows
+	if len(rows) != 5 || !strings.Contains(ansi.Strip(rows[4]), "■ C") || strings.Contains(strings.Join(rows, "\n"), "Other") {
+		t.Fatalf("four models should be displayed individually: %v", rows)
 	}
 }
 
@@ -205,7 +215,7 @@ func TestDashboardResponsiveBandsAndStableIDs(t *testing.T) {
 		}
 		seen[widget.id] = true
 	}
-	for _, tc := range []struct{ width, cols int }{{32, 1}, {73, 1}, {74, 2}, {106, 2}, {240, 2}} {
+	for _, tc := range []struct{ width, cols int }{{32, 1}, {67, 1}, {68, 2}, {74, 2}, {106, 2}, {240, 2}} {
 		doc := d.Document(tc.width, 1, testTheme())
 		line := ansi.Strip(doc.Line(3))
 		for i, widget := range dashboardWidgets {

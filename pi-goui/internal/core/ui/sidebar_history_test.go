@@ -266,23 +266,22 @@ func TestSidebarHistoryHeadingDoesNotCollapse(t *testing.T) {
 	}
 }
 
-func TestSidebarToolbarNewHitbox(t *testing.T) {
+func TestSidebarNewRowHitbox(t *testing.T) {
 	m := testModel(t, "")
 	m.width, m.height = 120, 36
 	layout := m.sidebarLayout()
 	contentX, contentWidth := m.sidebarContentBounds()
-	start, width := render.SidebarNewButton(contentWidth)
-	x := contentX + start
+	chatStart, chatEnd := newRowSpan(t, m, "chat")
 	before := len(m.tabs)
-	for _, outside := range []int{x - 1, x + width} {
+	for _, outside := range []int{contentX - 1, contentX + contentWidth} {
 		m.mouse(tea.Mouse{Button: tea.MouseLeft, X: outside, Y: layout.NewRow})
-		if len(m.tabs) != before {
-			t.Fatal("outside toolbar action opened session")
+		if len(m.tabs) != before || m.current().explicitNew {
+			t.Fatal("outside New session row opened session")
 		}
 	}
-	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: x + width - 1, Y: layout.NewRow})
-	if len(m.tabs) != before || !m.current().draftOnly() {
-		t.Fatal("toolbar action did not open session")
+	m.mouse(tea.Mouse{Button: tea.MouseLeft, X: chatEnd - 1, Y: layout.NewRow})
+	if chatStart != contentX || len(m.tabs) != before || !m.current().draftOnly() || m.current().terminal != nil {
+		t.Fatal("New session row did not open session")
 	}
 }
 

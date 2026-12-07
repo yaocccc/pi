@@ -141,7 +141,7 @@ def alive(pid):
 
 
 class Harness:
-    def __init__(self, binary, root):
+    def __init__(self, binary, root, env=None):
         self.root = root
         self.master, self.slave = os.openpty()
         self.original = termios.tcgetattr(self.slave)
@@ -152,6 +152,8 @@ class Harness:
         self.env.update(PI_OFFLINE='1', HOME=str(root / 'home'), PI_CODING_AGENT_DIR=str(root / 'agent'),
                         PI_BIN=str(ROOT / 'tests/fake_rpc.py'), GOUI_TEST_DIR=str(root),
                         TERM='xterm-256color', COLORTERM='truecolor')
+        for name in ('ENV', 'BASH_ENV', 'ZDOTDIR'): self.env.pop(name, None)  # Shell tabs read only the fake HOME.
+        self.env.update(env or {})
         for name in ('home', 'agent', 'cwd'): (root / name).mkdir()
         (root / 'agent/keybindings.json').write_text('{"app.session.resume":["ctrl+y"]}')
         self.settings = json.dumps({
@@ -246,12 +248,113 @@ class Harness:
         os.close(self.master); os.close(self.slave)
 
 
+def sidebar_text(h, sidebar_x, y):
+    """Sidebar content from its divider on, without the divider or card gutter."""
+    return ''.join(h.screen.cells[y])[max(0, sidebar_x-2):].strip(' │▎')
+
+
+def new_row(h, sidebar_x):
+    """The + New session row: it divides history from open instances."""
+    h.wait(lambda: any('+ New session' in sidebar_text(h, sidebar_x, y) for y in range(h.screen.h)), 'missing + New session row')
+    return next(y for y in range(h.screen.h) if '+ New session' in sidebar_text(h, sidebar_x, y))
+
+
+def new_row_more(h, sidebar_x):
+    """⋯ on the New session row is hidden at rest and while hovering the label;
+    only a pointer near the row's right end shows it, and hover alone never
+    opens a menu or turns the row into + >_. Returns the row and ⋯'s column."""
+    y = new_row(h, sidebar_x)
+    # The project selector's trailing ⌄ marks the sidebar content's right edge.
+    right = ''.join(h.screen.cells[0]).rindex('⌄')
+    row = lambda: sidebar_text(h, sidebar_x, y)
+    h.send(f'\x1b[<35;{sidebar_x+3};{h.screen.h}M')  # Park the pointer off the row.
+    h.wait(lambda: row().endswith('+ New session'), 'New session row must not show ⋯ at rest')
+    h.send(f'\x1b[<35;{sidebar_x+3};{y+1}M'); h.pump(.3)
+    assert row().endswith('+ New session') and '>_' not in h.screen.text, f'hovering the label must not show ⋯: {row()!r}'
+    h.send(f'\x1b[<35;{right+1};{y+1}M')
+    h.wait(lambda: ''.join(h.screen.cells[y])[right] == '⋯', 'pointer near the right end must show ⋯')
+    h.pump(.3)
+    assert '>_' not in h.screen.text, 'hovering ⋯ must neither open the menu nor show + >_'
+    return y, right
+
+
+def open_new_menu(h, sidebar_x):
+    """Click ⋯ and return the menu item's cell; the menu is on another row."""
+    y, right = new_row_more(h, sidebar_x)
+    h.send(f'\x1b[<0;{right+1};{y+1}M\x1b[<0;{right+1};{y+1}m')
+    h.wait(lambda: '+ >_' in h.screen.text, 'clicking ⋯ must open a menu with + >_')
+    mx, my = h.cell('+ >_')
+    assert my != y and '>_' not in ''.join(h.screen.cells[y]), 'the menu must open on its own rows, not replace the New session row'
+    assert abs(my - y) <= 3, f'menu at row {my} is not next to ⋯ on row {y}'
+    assert '>_ terminal' not in h.screen.text, 'opening the menu must not start a terminal'
+    return mx, my
+
+
+def terminal_acceptance(h):
+    """⋯ → + >_ on the New session row opens a real shell listed with open instances."""
+    h.visible('Set up a project'); h.send(b'\x1b'); h.visible('󰉖 cwd')
+    sidebar_x, _ = h.cell('󰉖 cwd')
+    park = lambda: h.send(f'\x1b[<35;{sidebar_x+3};{h.screen.h}M')
+    # Esc and an outside click both dismiss the menu without starting a shell.
+    open_new_menu(h, sidebar_x); h.send(b'\x1b')
+    h.wait(lambda: '+ >_' not in h.screen.text, 'Esc must close the menu')
+    open_new_menu(h, sidebar_x)
+    h.send(f'\x1b[<0;{sidebar_x+3};{h.screen.h}M\x1b[<0;{sidebar_x+3};{h.screen.h}m')
+    h.wait(lambda: '+ >_' not in h.screen.text, 'an outside click must close the menu')
+    h.pump(.3)
+    assert '>_ terminal' not in h.screen.text and not h.pids(), 'a dismissed menu started a terminal or Pi'
+    mx, my = open_new_menu(h, sidebar_x)
+    h.send(f'\x1b[<0;{mx+3};{my+1}M\x1b[<0;{mx+3};{my+1}m'); park()
+    h.visible('>_ terminal')
+    assert '+ >_' not in h.screen.text, 'the menu must close after choosing its item'
+    cwd = str(h.root/'cwd')
+    def card():
+        header = next(y for y in range(h.screen.h) if '>_ terminal' in sidebar_text(h, sidebar_x, y))
+        return header, sidebar_text(h, sidebar_x, header+1)
+    h.wait(lambda: card()[1].startswith('sh · '), 'running shell card')
+    header, name = card()
+    assert header > new_row(h, sidebar_x), 'Terminal must be listed with open instances'
+    expected = 'sh · ' + cwd  # SHELL=/bin/sh; the cwd lies outside the fake HOME.
+    assert name == expected or name.endswith('…') and expected.startswith(name[:-1]), f'terminal card {name!r}, want {expected!r}'
+    pane = lambda: '\n'.join(''.join(row)[:max(0, sidebar_x-4)] for row in h.screen.cells)
+    h.wait(lambda: '$' in pane(), 'shell prompt visible')
+    h.send('echo PID_$$; pwd\r')
+    h.wait(lambda: re.search(r'PID_(\d+)', pane()) and cwd in pane(), 'shell runs in the project directory')
+    shell_pid = int(re.search(r'PID_(\d+)', pane()).group(1))
+    assert alive(shell_pid)
+    # Output produced while a session is current stays in the terminal tab.
+    h.send('sleep 1; echo LATE_$((5+5))\r')
+    # The New session label still opens a New session.
+    y = new_row(h, sidebar_x)
+    h.send(f'\x1b[<0;{sidebar_x+3};{y+1}M\x1b[<0;{sidebar_x+3};{y+1}m'); park()
+    h.visible('Message pi'); h.send('CHAT_ONLY_DRAFT'); h.pump(1.5)
+    assert 'LATE_10' not in h.screen.text and 'PID_' not in pane(), 'terminal output leaked into the session'
+    header, _ = card()
+    h.send(f'\x1b[<0;{h.screen.w-6};{header+2}M\x1b[<0;{h.screen.w-6};{header+2}m')
+    h.wait(lambda: 'LATE_10' in pane() and 'PID_' in pane(), 'terminal screen kept across switches')
+    assert 'CHAT_ONLY_DRAFT' not in pane(), 'session draft reached the shell'
+    h.send('echo AGAIN_$((1+1))\r'); h.wait(lambda: 'AGAIN_2' in pane(), 'shell accepts input after switching back')
+    assert not h.pids() and not list((h.root/'agent').rglob('*.jsonl')), 'Terminal started Pi or wrote a session'
+    # The live shell is closed from its card at once, without confirmation.
+    header, _ = card(); x = h.screen.w-3
+    h.send(f'\x1b[<35;{x+1};{header+1}M'); h.wait(lambda: '关闭' in ''.join(h.screen.cells[header]), 'close action on terminal card')
+    h.send(f'\x1b[<0;{x+1};{header+1}M\x1b[<0;{x+1};{header+1}m')
+    h.wait(lambda: '>_ terminal' not in h.screen.text, 'terminal card removed')
+    assert 'Close this' not in h.screen.text, 'closing a terminal must not ask for confirmation'
+    h.wait(lambda: not alive(shell_pid), 'shell survived closing its tab', timeout=4)
+    h.visible('CHAT_ONLY_DRAFT')
+    assert 'sh · ' not in h.screen.text and not list((h.root/'agent').rglob('*.jsonl')), 'Terminal entered history'
+    print('PASS fake PTY: New session row hover ⋯, click menu + >_, Esc/outside dismiss, real shell tab, project cwd, session switching, background output isolation, immediate close')
+
+
 def acceptance(h):
     h.visible('Set up a project'); h.visible('Enter / Esc: create project'); h.send(b'\x1b')
-    h.visible('+ New session'); h.visible('󰉖 cwd'); h.visible('󰉖')
+    h.visible('󰉖 cwd'); h.visible('󰉖')
     assert 'SESSIONS' not in h.screen.text
     assert 'Ready' not in h.screen.text
+    assert 'WORKSPACE' not in h.screen.text and '+ Chat' not in h.screen.text, 'The removed toolbar reappeared'
     sidebar_x, project_y = h.cell('󰉖 cwd')
+    new_row(h, sidebar_x)
     sidebar = '\n'.join(''.join(row[max(0,sidebar_x-2):]) for row in h.screen.cells)
     assert project_y == 0, 'The project selector must lead the sidebar without padding'
     assert not re.search(r'│\s+(CTX|Mode|Weekly|Codex|Claude)\s', sidebar), 'Context, Mode and plan usage must not be in the sidebar'
@@ -392,7 +495,9 @@ def acceptance(h):
     h.control(second, {'type':'agent_settled'})
     assert alive(first) and alive(second), 'Switching must not terminate background sessions'
     assert 'BACKGROUND_FINISHED_MARKER' not in h.screen.text, 'Background messages leaked into active session'
-    _,new_y=h.cell('+ New session')
+    h.wait(lambda: any(f'Fixture-{first}' in sidebar_text(h, sidebar_x, y) for y in range(project_y+1, new_row(h, sidebar_x))), 'History must stay above New session')
+    assert not any(len(t) >= 10 and set(t) == {'─'} for t in (sidebar_text(h, sidebar_x, y) for y in range(h.screen.h))), 'No divider between history and open instances'
+    new_y=new_row(h, sidebar_x)
     def open_session_row(name):
         return next((i for i, cells in enumerate(h.screen.cells) if i > new_y and name in ''.join(cells)[sidebar_x-4:]), None)
     h.wait(lambda: open_session_row(f'Fixture-{second}') is not None, 'Open session must appear below New session')
@@ -463,6 +568,11 @@ def main():
             except BaseException:
                 tail=[dict(pid=r['pid'],kind=r['kind'],type=r.get('command',r.get('event',{})).get('type')) for r in h.wire()[-16:]]
                 print('Wire tail:',json.dumps(tail,ensure_ascii=False));raise
+            finally: h.close()
+            sandbox=root/'terminal';sandbox.mkdir()
+            env={'SHELL':'/bin/sh'}
+            h=Harness(binary,sandbox,env)
+            try: terminal_acceptance(h)
             finally: h.close()
         if args.real_pi:
             real=root/'real';real.mkdir();(real/'agent').mkdir();(real/'home').mkdir()

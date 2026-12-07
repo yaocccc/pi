@@ -102,6 +102,15 @@ func TestSidebarPlanUsageStatusRow(t *testing.T) {
 			t.Fatalf("status line lacks %q in %q", want, line)
 		}
 	}
+	// At exact fit keep two cells. One cell narrower, compact before clipping.
+	wide := "󰑐 Cx 56%  Cl 25%  Fb 10%  Op —"
+	cutoff := ansi.StringWidth(wide)
+	compact := "Cx 56% Cl 25% Fb 10% Op —"
+	for width, want := range map[int]string{cutoff: wide, cutoff - 1: "󰑐   " + compact, cutoff - 3: "󰑐 " + compact} {
+		if got := ansi.Strip(PlanUsageLine(quotas, width, theme)); got != want {
+			t.Fatalf("width %d: got %q, want %q", width, got, want)
+		}
+	}
 	for width := 0; width <= 40; width++ {
 		if ansi.StringWidth(PlanUsageLine(quotas, width, theme)) > width {
 			t.Fatalf("width %d overflow", width)

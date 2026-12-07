@@ -98,7 +98,7 @@ func (m *Model) refreshSessionOptions(t *tab, d *dialog, list []session.Summary)
 	d.options = nil
 	seen := map[string]bool{}
 	for _, other := range m.tabs {
-		if other.unlistedDraft() {
+		if other.terminal != nil || other.unlistedDraft() {
 			continue
 		}
 		seen[other.state.File] = true
@@ -401,6 +401,9 @@ func (m *Model) requestTabClose(t *tab, confirm, exitWhenLast bool) tea.Cmd {
 			draft = draft || other.editor.Value() != "" || len(other.images) > 0 || other.imagePending > 0
 		}
 	}
+	if t.terminal != nil && !(exitWhenLast && last && draft) {
+		return m.finishTabClose(t, exitWhenLast) // Don't prompt unless quitting would discard another draft.
+	}
 	if confirm || draft || m.backendUnreleased(t) || t.ownRunActive() || t.cycle.phase == cycleStarting || t.cycle.intent != nil || t.resume.pending || t.resume.submit != nil || t.sessionGuard.submitting || t.cycle.inflight > 0 || len(t.state.Steering)+len(t.state.FollowUp) > 0 || len(t.dialogs) > 0 {
 		message := "Saved history stays on disk. Running work will be stopped."
 		if draft {
@@ -450,6 +453,11 @@ func (m *Model) closeSession(t *tab) tea.Cmd {
 	if index < 0 {
 		return nil
 	}
+	var releaseTerminal tea.Cmd
+	if s := t.terminal; s != nil {
+		s.cancelled.Store(true)
+		releaseTerminal = m.terminals.release(s.session)
+	}
 	client := t.client
 	t.editor.Area.Blur()
 	t.selection = transcriptSelection{}
@@ -466,7 +474,7 @@ func (m *Model) closeSession(t *tab) tea.Cmd {
 	m.active = min(m.active, len(m.tabs)-1)
 	focus := m.activate(m.active)
 	pool := m.pool
-	return tea.Batch(focus, func() tea.Msg {
+	return tea.Batch(focus, releaseTerminal, func() tea.Msg {
 		if client != nil {
 			// An unconfirmed exit stays registered: frontend shutdown closes it again.
 			_ = pool.closeClient(client)

@@ -161,7 +161,7 @@ func (t *tab) ownershipStatus() string {
 }
 
 func (m *Model) pollSession(t *tab, now time.Time, force bool) tea.Cmd {
-	if t == nil || t.client != nil || t.cycle.phase != cycleIdle || t.mutation != nil || t.cycle.probePending ||
+	if t == nil || t.terminal != nil || t.client != nil || t.cycle.phase != cycleIdle || t.mutation != nil || t.cycle.probePending ||
 		(!force && !t.cycle.probed.IsZero() && now.Sub(t.cycle.probed) < time.Second) {
 		return nil
 	}
@@ -212,7 +212,7 @@ func (m *Model) sessionPresence(v sessionPresenceMsg) tea.Cmd {
 }
 
 func (m *Model) beginCycle(t *tab, intent *writeIntent) tea.Cmd {
-	if t == nil || t.readOnly() || t.mutation != nil || t.forkPending || t.cycle.phase == cycleClosing {
+	if t == nil || t.terminal != nil || t.readOnly() || t.mutation != nil || t.forkPending || t.cycle.phase == cycleClosing {
 		return nil
 	}
 	if t.client != nil && !t.dead && !t.resume.pending {

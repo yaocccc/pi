@@ -172,7 +172,12 @@ func (m *Model) View() tea.View {
 		backdrop.editor.Area.Blur()
 	}
 	var main string
-	if m.height < 8 {
+	if t.terminal != nil {
+		main = t.terminal.screen
+		if main == "" {
+			main = m.paint(t.status, theme.Muted)
+		}
+	} else if m.height < 8 {
 		// Keep the input/selection accessible when there is no room for chrome.
 		body := backdrop.editor.Area.View()
 		rows := strings.Split(m.workingLine(t)+"\n"+body, "\n")
@@ -228,7 +233,9 @@ func (m *Model) View() tea.View {
 	if m.inspectorFullscreen() {
 		main = m.inspectorView()
 	}
-	main = m.overlayFooterHover(t, main)
+	if t.terminal == nil {
+		main = m.overlayFooterHover(t, main)
+	}
 	main = m.overlayToast(t, main, time.Now())
 	if !projectDialogOpen(t) {
 		main = m.overlayPopup(t, main)
@@ -250,7 +257,14 @@ func (m *Model) View() tea.View {
 			i := open[n]
 			other := m.tabs[i]
 			status := "idle"
-			if other.resume.failed {
+			if other.terminal != nil {
+				status = ">_ terminal"
+				if other.terminal.ended {
+					status += " · stopped"
+				} else if other.terminal.session == nil {
+					status += " · starting"
+				}
+			} else if other.resume.failed {
 				status = "error"
 			} else if other.resumingHistory() && other.unread == 0 {
 				status = "idle"
@@ -285,6 +299,7 @@ func (m *Model) View() tea.View {
 		}
 		main = m.overlaySidebarHistoryTooltip(t, main)
 		main = m.overlayUsagePopup(main)
+		main = m.overlayNewMenu(main)
 	}
 	if projectDialogOpen(t) {
 		main = m.overlayProjectDialog(t.dialogs[0], main)
@@ -313,7 +328,7 @@ func joinPaneRows(left, right string) string {
 // inputCursor uses the same cell offsets and clipping as the rendered input.
 // A painted cursor alone does not update the terminal's IME anchor.
 func (m *Model) inputCursor(t *tab) *tea.Cursor {
-	if projectPickerOpen(t) {
+	if projectPickerOpen(t) || (t.terminal != nil && len(t.dialogs) == 0) {
 		return nil
 	}
 	if m.inspectorFullscreen() && len(t.dialogs) == 0 {
@@ -381,6 +396,9 @@ func (m *Model) mouseWithHover(v tea.Mouse, hovered int) tea.Cmd {
 	if t == nil {
 		return nil
 	}
+	if cmd, handled := m.clickNewMenu(v.X, v.Y); handled {
+		return cmd
+	}
 	if m.footerPopupKind(t) == "model" {
 		if cmd, handled := m.clickSettingMenu(t, v.X, v.Y); handled {
 			return cmd
@@ -419,10 +437,14 @@ func (m *Model) mouseWithHover(v tea.Mouse, hovered int) tea.Cmd {
 			return m.openProjectPicker(t)
 		}
 		contentX, contentWidth := m.sidebarContentBounds()
-		newStart, newWidth := render.SidebarNewButton(contentWidth)
-		newX := contentX + newStart
-		if v.Y == layout.NewRow && v.Y < m.height-1 && newWidth > 0 && v.X >= newX && v.X < newX+newWidth {
+		switch m.newRowAction(v.X, v.Y, layout) {
+		case "chat":
 			return m.open("")
+		case render.SidebarNewMore:
+			if len(t.dialogs) == 0 {
+				m.openNewMenu(t)
+			}
+			return nil
 		}
 		if row := v.Y - layout.OpenStart; row >= 0 && row < layout.OpenCount*render.SidebarSessionRows && m.sideContentContainsX(v.X) {
 			open := m.sidebarOpenTabs()
@@ -463,6 +485,9 @@ func (m *Model) mouseWithHover(v tea.Mouse, hovered int) tea.Cmd {
 	if box, ok := m.toastBox(t, time.Now()); ok && box.contains(v.X, v.Y) {
 		t.toast = toastState{}
 		t.selection.dragging = false
+		return nil
+	}
+	if t.terminal != nil {
 		return nil
 	}
 	if _, rect, visible := m.latestButton(t); visible && rect.contains(v.X, v.Y) {

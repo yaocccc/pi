@@ -28,6 +28,12 @@ func (m *Model) pointerShapeAt(x, y int) string {
 	if t == nil || x < -m.mainScreenX() || x >= m.width-m.mainScreenX() || y < 0 || y >= m.height {
 		return "text"
 	}
+	if box, ok := m.newMenuGeometry(); ok {
+		if box.itemContains(x, y) {
+			return "pointer"
+		}
+		return "text"
+	}
 	if projectPickerOpen(t) {
 		p := m.projectMenuLayout(t.dialogs[0])
 		if x >= p.x && x < p.x+p.width && y >= p.y && y < p.y+p.height {
@@ -89,10 +95,7 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		if ((y >= layout.OpenStart && y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows) || (y >= layout.HistoryStart && y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows)) && y < m.height-1 && m.sideContentContainsX(x) {
 			return "pointer"
 		}
-		contentX, contentWidth := m.sidebarContentBounds()
-		newStart, newWidth := render.SidebarNewButton(contentWidth)
-		newX := contentX + newStart
-		if y == layout.NewRow && y < m.height && x >= newX && x < newX+newWidth {
+		if m.newRowAction(x, y, layout) != "" {
 			return "pointer"
 		}
 
@@ -103,6 +106,9 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		if x >= p.x && x < p.x+p.width && y >= p.y && y < p.y+p.height {
 			return "pointer"
 		}
+		return "text"
+	}
+	if t.terminal != nil {
 		return "text"
 	}
 	if box, ok := m.toastBox(t, time.Now()); ok && box.contains(x, y) {

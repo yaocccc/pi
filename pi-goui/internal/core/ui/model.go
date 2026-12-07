@@ -27,6 +27,7 @@ type Options struct {
 	PiArgs                []string
 }
 type tab struct {
+	terminal                                                                       *terminalTab
 	footerPinned                                                                   bool
 	extensions                                                                     extensionSession
 	footerHover                                                                    footerHoverState
@@ -102,6 +103,8 @@ type dialog struct {
 	namedOnly, showPath, reverseSort bool
 }
 type Model struct {
+	terminals                     terminalPool
+	newMenu                       newMenuState
 	panelResize                   panelResizeState
 	pointerShape                  string
 	inspector                     toolInspector
@@ -239,6 +242,7 @@ func New(opts Options, cfg config.Config) *Model {
 	return m
 }
 func (m *Model) Close() error {
+	m.terminals.close()
 	m.activity.close()
 	m.updates.reader.close()
 	if m.imagePreviews != nil {
@@ -267,7 +271,7 @@ func (m *Model) byID(id int) *tab {
 
 // A cold composer retains editor state but has no session identity yet.
 func (t *tab) draftOnly() bool {
-	return t.newSession && !t.materialized && t.state.File == "" && t.state.ID == "" && t.client == nil && t.cycle.phase == cycleIdle
+	return t.terminal == nil && t.newSession && !t.materialized && t.state.File == "" && t.state.ID == "" && t.client == nil && t.cycle.phase == cycleIdle
 }
 
 // An explicit New session is listed immediately, but remains a local draft until its first write.
@@ -278,11 +282,17 @@ func (m *Model) addTab(file string) *tab {
 }
 
 func (m *Model) addTabIn(file, cwd string) *tab {
+	return m.newTab(file, cwd, nil)
+}
+func (m *Model) newTab(file, cwd string, shell *terminalTab) *tab {
 	m.nextID++
 	e := input.New()
 	t := &tab{id: m.nextID, editor: e, dirty: true, follow: true, historyIndex: -1, folds: map[string]bool{}, statuses: map[string]string{}, widgets: map[string][]string{}}
-	m.initExtensions(t)
-	t.newSession = file == ""
+	t.terminal = shell
+	if shell == nil {
+		m.initExtensions(t)
+	}
+	t.newSession = shell == nil && file == ""
 	t.state.Cwd = cwd
 	t.state.File = file
 	t.status = "Idle"
@@ -464,6 +474,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	originX := m.mainScreenX()
 	renderNow := true
 	switch v := msg.(type) {
+	case terminalStartMsg:
+		cmds = append(cmds, m.terminalStarted(v))
+	case terminalFrameMsg:
+		cmds = append(cmds, m.terminalUpdated(v))
 	case documentResult:
 		m.receiveDocument(v)
 	case levelsReply:
@@ -659,6 +673,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.key(v))
 	case tea.PasteMsg:
 		if t := m.current(); t != nil {
+			if t.terminal != nil && len(t.dialogs) == 0 {
+				if s := t.terminal.session; s != nil {
+					s.Paste(v.Content)
+				}
+				break
+			}
 			if m.inspectorFullscreen() && len(t.dialogs) == 0 {
 				break
 			}
@@ -739,6 +759,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		t := m.current()
 		if t != nil {
+			if t.terminal != nil && len(t.dialogs) == 0 && !m.sideContainsX(v.X) {
+				break
+			}
 			delta := 0
 			if v.Button == tea.MouseWheelUp {
 				delta = -3
@@ -788,12 +811,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 			break
 		}
-		if t := m.current(); t != nil {
+		if t := m.current(); t != nil && (t.terminal == nil || len(t.dialogs) > 0) {
 			cmds = append(cmds, m.editTarget(t, "", msg))
 		}
 	}
 	for _, t := range m.tabs {
-		cmds = append(cmds, t.syncExtensions(), m.checkRelease(t, time.Now()))
+		if t.terminal == nil {
+			cmds = append(cmds, t.syncExtensions(), m.checkRelease(t, time.Now()))
+		}
 	}
 	if m.panelResize.dragging && !m.panelResizeValid() {
 		m.finishPanelResize()
@@ -805,8 +830,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.sidebarHistory.pointerKnown {
 		m.sidebarHistory.pointerX += originX - m.mainScreenX()
 	}
-	cmds = append(cmds, m.ensureFooterLevels(m.current()), m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
-	if t := m.current(); renderNow && t != nil && t.dirty {
+	m.syncNewMenu()
+	if t := m.current(); t != nil && t.terminal != nil {
+		m.resizeTerminal(t)
+	} else {
+		cmds = append(cmds, m.ensureFooterLevels(m.current()), m.ensureFileCompletion(), m.ensureCwdCompletion(), m.ensureResumePreload())
+	}
+	if t := m.current(); renderNow && t != nil && t.terminal == nil && t.dirty {
 		if t.streamDirty {
 			if _, tick := msg.(tickMsg); tick {
 				cmds = append(cmds, m.scheduleDocument(t))
@@ -937,7 +967,7 @@ func (m *Model) editTarget(t *tab, action string, msg tea.Msg) tea.Cmd {
 	return m.editDraft(t, action, msg)
 }
 func (m *Model) editDraft(t *tab, action string, msg tea.Msg) tea.Cmd {
-	if t.readOnly() {
+	if t.terminal != nil || t.readOnly() {
 		return nil
 	}
 	if blocked, cmd := m.gateSession(t); blocked {
@@ -969,7 +999,7 @@ func (m *Model) focus(t *tab) tea.Cmd {
 	if len(t.dialogs) > 0 {
 		return t.dialogs[0].editor.Area.Focus()
 	}
-	if t.readOnly() {
+	if t.terminal != nil || t.readOnly() {
 		return nil
 	}
 	return t.editor.Area.Focus()

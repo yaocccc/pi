@@ -12,10 +12,6 @@
       "hidden": true
     },
     {
-      "id": "model-usage",
-      "hidden": true
-    },
-    {
       "id": "project-activity"
     },
     {
@@ -30,7 +26,11 @@
       "hidden": true
     },
     {
-      "id": "plan-usage"
+      "id": "plan-usage",
+      "hidden": true
+    },
+    {
+      "id": "model-usage"
     }
   ],
   "dashboardWelcome": "Hi C, :)\n",

@@ -27,9 +27,9 @@ func TestSidebarTodoTaskTextAnimation(t *testing.T) {
 	}
 	rows := strings.Split(rendered, "\n")
 	wants := []string{
-		paint(" ○ 1. ", theme.Dim) + animateTodoText("Running step", ctx.TodoFrame),
-		paint(" ○ 2. Waiting step", theme.Dim),
-		" " + paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Finished step", theme.Muted),
+		paint("○ 1. ", theme.Dim) + animateTodoText("Running step", ctx.TodoFrame),
+		paint("○ 2. Waiting step", theme.Dim),
+		paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Finished step", theme.Muted),
 	}
 	for i, want := range wants {
 		if !strings.Contains(rows[layout.TodoStart+i], want) {
@@ -56,7 +56,7 @@ func TestSidebarTodoAnimationScope(t *testing.T) {
 		for _, frame := range []int{5, 13} {
 			ctx.TodoFrame = frame
 			rows := strings.Split(Sidebar(session.State{}, nil, theme, 40, 40, ctx), "\n")
-			want := paint(" ○ 1. ", dimColor) + animateTodoText("Running step", frame)
+			want := paint("○ 1. ", dimColor) + animateTodoText("Running step", frame)
 			if !strings.Contains(rows[layout.TodoStart], want) {
 				t.Fatal("circle and number must stay dim while only the task text sweeps")
 			}
@@ -131,9 +131,9 @@ func TestSidebarTodoLatestAndGeometry(t *testing.T) {
 			}
 			rendered := Sidebar(session.State{}, nil, theme, 36, 18, ctx)
 			for _, want := range []string{
-				" " + paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Third step", theme.Muted),
-				paint(" ○ 4. ", dimColor) + animateTodoText("Fourth step", ctx.TodoFrame),
-				paint(" ○ 5. Fifth step", dimColor),
+				paint("✓", theme.Success) + " " + paint("3.", theme.Muted) + " " + paint("Third step", theme.Muted),
+				paint("○ 4. ", dimColor) + animateTodoText("Fourth step", ctx.TodoFrame),
+				paint("○ 5. Fifth step", dimColor),
 			} {
 				if !strings.Contains(rendered, want) {
 					t.Fatalf("missing state-specific todo style: %q", want)
@@ -154,8 +154,10 @@ func TestSidebarTodoLatestAndGeometry(t *testing.T) {
 	if !strings.Contains(rows[layout.TodoRow], "─") || strings.Contains(plain, "TODOS") || layout.TodoStart != layout.TodoRow+1 {
 		t.Fatal("todos must follow a separator immediately, without a title")
 	}
-	if strings.Index(rows[layout.TodoStart+1], "✓") != len("│  ") {
-		t.Fatal("todo items must have one space of extra indentation")
+	for _, row := range rows[layout.TodoStart : layout.TodoStart+layout.TodoCount] {
+		if !strings.HasPrefix(row, "│ ○") && !strings.HasPrefix(row, "│ ✓") {
+			t.Fatalf("todo marker must start at the sidebar content edge: %q", row)
+		}
 	}
 	if layout.HistoryStart+layout.Capacity*SidebarHistoryRows > layout.TodoRow {
 		t.Fatal("session cards overlap todos")

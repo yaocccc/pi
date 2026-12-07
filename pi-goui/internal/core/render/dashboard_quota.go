@@ -58,11 +58,10 @@ func planShort(q *PlanQuota) string {
 }
 
 // PlanUsageLine is the one-row sidebar summary: the icon on the left and the
-// plans right-aligned, e.g. "󰑐      Cx 56%  Cl 87%  Fb 77%". A share turns to
-// the alert colors as it runs out.
+// plans right-aligned. Prefer two cells between plans, or one on narrow rows.
 func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 	const icon = "󰑐"
-	var items string
+	parts := make([]string, len(quotas))
 	for i := range quotas {
 		q := &quotas[i]
 		color := t.Text
@@ -71,16 +70,18 @@ func PlanUsageLine(quotas []PlanQuota, width int, t config.Theme) string {
 		} else if quotaPercent(q.RemainingPercent) == "—" {
 			color = t.Muted
 		}
-		if i > 0 {
-			items += "  "
-		}
-		items += paint(planShort(q)+" ", t.Muted) + paint(quotaPercent(q.RemainingPercent), color)
+		parts[i] = paint(planShort(q)+" ", t.Muted) + paint(quotaPercent(q.RemainingPercent), color)
 	}
 	dim := t.Dim
 	if dim == "" {
 		dim = t.Muted
 	}
-	gap := width - ansi.StringWidth(icon) - ansi.StringWidth(items)
+	items := strings.Join(parts, "  ")
+	available := width - ansi.StringWidth(icon)
+	if len(parts) > 1 && ansi.StringWidth(items)+1 > available { // Keep a cell after the icon.
+		items = strings.Join(parts, " ")
+	}
+	gap := available - ansi.StringWidth(items)
 	if gap < 1 { // Too narrow to align: keep the leading plans.
 		return fit(paint(icon, dim)+" "+items, width)
 	}

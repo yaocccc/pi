@@ -20,7 +20,7 @@ func (m *Model) recentDirectory() string {
 func (m *Model) sidebarContext() render.SidebarContext {
 	directory := m.tabDirectory(m.current())
 	context := render.SidebarContext{OnLeft: m.cfg.SidebarPosition == "left", Directory: directory, ProjectCount: len(m.projects), Usage: m.displayQuota(), TodoFrame: m.frame}
-	if m.selectedProject < len(m.projects) {
+	if m.selectedProject >= 0 && m.selectedProject < len(m.projects) {
 		context.ProjectName = m.projects[m.selectedProject].Name
 		context.ProjectCwd = m.projects[m.selectedProject].Cwd
 	}
@@ -57,6 +57,9 @@ func (m *Model) sidebarContext() render.SidebarContext {
 	h := m.sidebarHistory
 	if h.pointerKnown && m.sidebarWidth() > 0 && m.sideContentContainsX(h.pointerX) && h.pointerY < m.height {
 		layout := render.SidebarGeometry(m.height, context)
+		if t := m.current(); m.newMenuAllowed(t) {
+			context.NewHover = m.newRowAction(h.pointerX, h.pointerY, layout)
+		}
 		row := h.pointerY - layout.HistoryStart
 		if row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
 			context.HistoryHovered = make([]bool, len(context.History))

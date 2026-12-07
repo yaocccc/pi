@@ -43,7 +43,7 @@ func (m *Model) canShowSidebarTooltip(t *tab) bool {
 }
 
 func (m *Model) sidebarHistoryTooltip(t *tab) (sidebarTooltip, bool) {
-	if !m.canShowSidebarTooltip(t) {
+	if !m.canShowSidebarTooltip(t) || m.newMenuActive() {
 		return sidebarTooltip{}, false
 	}
 	h := m.sidebarHistory

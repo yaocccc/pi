@@ -47,7 +47,7 @@ func (m *Model) footerTargetKind(t *tab, x, y int) string {
 	if m.inspectorFullscreen() {
 		return ""
 	}
-	if y != m.height-2 || t == nil || t.readOnly() || t.cycle.phase == cycleClosing || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "" {
+	if y != m.height-2 || t == nil || t.terminal != nil || t.readOnly() || t.cycle.phase == cycleClosing || len(t.dialogs) > 0 || t.selection.dragging || m.searching != "" {
 		return ""
 	}
 	f := m.inputFooter(t)
