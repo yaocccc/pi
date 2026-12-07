@@ -2,7 +2,7 @@
   "defaultModel": "gpt-6.2-astra",
   "defaultProjectTrust": "ask",
   "defaultProvider": "openai-codex",
-  "defaultThinkingLevel": "xhigh",
+  "defaultThinkingLevel": "high",
   "defaultTools": [
     "+codemode"
   ],
@@ -14,10 +14,12 @@
   "enabledModels": [
     "deepseek-v4-pro",
     "gpt-6.2-astra",
-    "gpt-6.2-sol"
+    "gpt-6.2-sol",
+    "claude-fable-5-2",
+    "claude-opus-5-5"
   ],
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.47.0"
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0"
   },
   "followUpMode": "one-at-a-time",
   "fullscreenCopyOnSelect": true,
@@ -28,7 +30,7 @@
   "images": {
     "blockImages": false
   },
-  "lastChangelogVersion": "1.5.2",
+  "lastChangelogVersion": "1.8.0",
   "markdown": {
     "mermaid": "streaming"
   },

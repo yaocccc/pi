@@ -4,29 +4,33 @@
       "id": "activity"
     },
     {
-      "id": "token-usage"
+      "id": "worktree",
+      "hidden": true
     },
     {
-      "id": "today"
+      "id": "today",
+      "hidden": true
     },
     {
       "id": "model-usage",
       "hidden": true
     },
     {
-      "id": "worktree"
+      "id": "project-activity"
     },
     {
-      "id": "project-activity",
+      "id": "keyboard-shortcuts",
       "hidden": true
+    },
+    {
+      "id": "token-usage"
     },
     {
       "id": "weekly-activity",
       "hidden": true
     },
     {
-      "id": "keyboard-shortcuts",
-      "hidden": true
+      "id": "plan-usage"
     }
   ],
   "dashboardWelcome": "Hi C, :)\n",

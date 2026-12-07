@@ -1,11 +1,11 @@
 {
   "version": 2,
   "fast": {
-    "model": "openai-codex/gpt-6.2-sol",
+    "model": "anthropic/claude-opus-5-5",
     "thinking": "medium"
   },
   "normal": {
-    "model": "openai-codex/gpt-6.2-sol",
+    "model": "anthropic/claude-opus-5-5",
     "thinking": "high"
   },
   "deep": {
