@@ -158,9 +158,7 @@ func (v *Renderer) workers(details map[string]any) {
 					}
 					if task, ok := tasks[i].(map[string]any); ok {
 						if saved, ok := task["result"]; ok {
-							a, _ := json.Marshal(saved)
-							b, _ := json.Marshal(value)
-							if string(a) == string(b) {
+							if repeatsSaved(value, saved) {
 								values[i] = fmt.Sprintf("See Task %d result above", i+1)
 							}
 						}
@@ -173,6 +171,28 @@ func (v *Renderer) workers(details map[string]any) {
 		details["payload"] = payload
 	}
 	delete(details, "tasks")
+}
+
+// The model-facing payload may omit keys from a task result (e.g. execution,
+// empty lists) but never rewrites the values it keeps. Such a copy, or an
+// exact one, adds nothing to the task section; any changed value is shown.
+func repeatsSaved(value, saved any) bool {
+	v, ok := value.(map[string]any)
+	if !ok {
+		a, _ := json.Marshal(saved)
+		b, _ := json.Marshal(value)
+		return string(a) == string(b)
+	}
+	s, ok := saved.(map[string]any)
+	if !ok {
+		return false
+	}
+	for key, nested := range v {
+		if original, exists := s[key]; !exists || !repeatsSaved(nested, original) {
+			return false
+		}
+	}
+	return true
 }
 
 // Keep exact values and source keys in compact metadata rows. Unknown fields
@@ -200,7 +220,7 @@ func (v *Renderer) workerUsage(task map[string]any) {
 	v.Heading("Usage")
 	// Match the transcript's ↑/↓ token vocabulary, retaining exact values.
 	var parts []string
-	for _, key := range []string{"input", "output", "turns", "cacheRead", "cacheWrite", "contextTokens"} {
+	for _, key := range []string{"lastInput", "input", "output", "turns", "cacheRead", "cacheWrite", "contextTokens"} {
 		value, exists := usage[key]
 		if !exists {
 			continue
@@ -208,7 +228,7 @@ func (v *Renderer) workerUsage(task map[string]any) {
 		switch value.(type) {
 		case json.Number, float64:
 			prefix := ""
-			if key == "input" {
+			if key == "lastInput" {
 				prefix = "↑"
 			} else if key == "output" {
 				prefix = "↓"

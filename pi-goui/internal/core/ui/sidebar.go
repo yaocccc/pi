@@ -55,13 +55,21 @@ func (m *Model) sidebarContext() render.SidebarContext {
 		context.Git = m.gitInfo
 	}
 	h := m.sidebarHistory
-	if h.pointerKnown && m.sidebarWidth() > 0 && m.sideContentContainsX(h.pointerX) && h.pointerY < m.height {
-		layout := render.SidebarGeometry(m.height, context)
-		if t := m.current(); m.newMenuAllowed(t) {
+	if !h.pointerKnown || m.sidebarWidth() <= 0 {
+		return context
+	}
+	t := m.current()
+	layout := render.SidebarGeometry(m.height, context)
+	// The highlighted step is the one whose detail is drawn, whether the
+	// pointer rests on its row or inside that detail.
+	context.TodoHovered = m.planHoverIndex(t, context, layout, h.pointerX, h.pointerY) + 1
+	if m.sideContentContainsX(h.pointerX) && h.pointerY < m.height {
+		if m.newMenuAllowed(t) {
 			context.NewHover = m.newRowAction(h.pointerX, h.pointerY, layout)
 		}
+		// Like the detail, the row highlight never shows behind a modal or menu.
 		row := h.pointerY - layout.HistoryStart
-		if row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows {
+		if row >= 0 && row < layout.HistoryCount*render.SidebarHistoryRows && m.canShowSidebarTooltip(t) && !m.newMenuActive() {
 			context.HistoryHovered = make([]bool, len(context.History))
 			context.HistoryHovered[layout.HistoryOffset+row/render.SidebarHistoryRows] = true
 		}

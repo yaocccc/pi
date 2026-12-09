@@ -193,7 +193,7 @@ func (r *Renderer) WorkerRuntime(c WorkerCard, now float64) string {
 		parts = append(parts, fmt.Sprintf("%.0f turns", n))
 	}
 	var usage []string
-	if n := workerNumber(c.Usage, "input"); n > 0 {
+	if n := workerNumber(c.Usage, "lastInput"); n > 0 {
 		usage = append(usage, "↑"+workerTokens(n))
 	}
 	if n := workerNumber(c.Usage, "output"); n > 0 {

@@ -6,9 +6,10 @@ import (
 	"math"
 )
 
-// UsageTracker projects cumulative Worker snapshots for the host status line.
+// UsageTracker projects Worker snapshots for the host status line: Input is
+// the latest completed turn's full input (lastInput), Output is cumulative.
 // It never modifies execution accounting or persisted task results.
-type Usage struct{ Input, Output float64 }
+type Usage struct{ Input, Output, Turns float64 }
 type UsageTracker map[string]Usage
 
 func nonnegative(n float64) float64 {
@@ -18,8 +19,9 @@ func nonnegative(n float64) float64 {
 	return n
 }
 
-// Worker usage snapshots are cumulative. Key by batch and task, not the
-// invocation ID: continuation calls and toolResult messages repeat snapshots.
+// Worker usage snapshots are cumulative except lastInput. Key by batch and
+// task, not the invocation ID: continuation calls and toolResult messages
+// repeat snapshots. Turns orders snapshots so stale ones cannot regress it.
 func (w *UsageTracker) Apply(raw json.RawMessage, toolCallID string) {
 	var result struct {
 		ToolCallID string
@@ -27,7 +29,7 @@ func (w *UsageTracker) Apply(raw json.RawMessage, toolCallID string) {
 			Kind, BatchID, OriginToolCallID string
 			Tasks                           []struct {
 				Index int
-				Usage struct{ Input, Output, CacheRead, CacheWrite float64 }
+				Usage struct{ Output, Turns, LastInput float64 }
 			}
 		}
 	}
@@ -55,10 +57,17 @@ func (w *UsageTracker) Apply(raw json.RawMessage, toolCallID string) {
 		key := fmt.Sprintf("%s:%d", id, task.Index)
 		old := (*w)[key]
 		u := task.Usage
-		// Ignore duplicate or stale snapshots, including late progress updates.
+		turns := nonnegative(u.Turns)
+		if _, seen := (*w)[key]; seen && turns < old.Turns {
+			continue // stale snapshot from an earlier turn
+		}
+		// Missing lastInput means the latest turn is unknown: never substitute
+		// cumulative input or an earlier turn. Same-turn snapshots carry the
+		// same settled lastInput, so taking the newest is idempotent.
 		(*w)[key] = Usage{
-			Input:  math.Max(old.Input, nonnegative(u.Input)),
+			Input:  nonnegative(u.LastInput),
 			Output: math.Max(old.Output, nonnegative(u.Output)),
+			Turns:  turns,
 		}
 	}
 }

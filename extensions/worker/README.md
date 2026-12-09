@@ -34,7 +34,7 @@ worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
 - 启动接受 1–12 项 tasks，不接受旧 task；继续/取消必须有 batchId，cancel 只能为 true。未知或混用字段在接收前拒绝。每会话仅一个未完成批次：二次启动返回 blocked、active_batch、activeBatchId，不取消现有工作；并行任务放同一个数组。
-- 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。响应在压缩 result:{status,results:[…]} 外保留 batchId、tasks[].taskId、finished。结果按输入顺序，一项失败/阻塞不取消其他任务；每会话最多保留 64 批次。
+- 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。已结束批次的响应仅含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}；未结束（running/cancelling）响应另含 finished、tasks[].taskId 和 next_action。结果按输入顺序，一项失败/阻塞不取消其他任务；每会话最多保留 64 批次。
 - 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；取消调用的清理本身不可再被中断。
 - 缺信息、决策或授权即返回 blocked。子 Worker 禁止再次委派或与用户沟通；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
@@ -45,7 +45,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 - 写模式必须声明 allowedPaths，相对 task.cwd：file.ts 为精确文件（可新建），dir/** 为目录后代；forbiddenPaths 同理。已有裸目录和尾斜杠在任何任务启动前拒绝，文件名空白有意义。relevantFiles 仅为读取提示，可在 cwd 外，不授予写权限。
 - 子进程显式加载模块内的 `guard-entry.ts`，不依赖全局设置或自动发现；该入口只安装写入守卫，不暴露 Worker 调度工具，与完整 Worker 重复加载时按宿主去重。缺少或无效任务策略时 edit/write 拒绝执行。
 - edit/write 必须同时满足词法与规范路径；禁止路径匹配两者。显式别名前缀可用，glob 内符号链接不能扩权。冲突锁规范化 cwd、符号链接及全部允许路径，排除项不缩小锁范围；只读任务因未声明完整读集也与写任务冲突。
-- 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。重叠写任务的宿主 changed_files 按声明范围归因，observed_changed_files 保留原始 Git 差异，风险说明不确定归因；主 Agent 必须审核完整 diff。
+- 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。重叠写任务的宿主 changed_files 按声明范围归因，被过滤的范围外路径数量写入风险说明（来源无法判定，需查 git status）；主 Agent 必须审核完整 diff。
 - 会话持有的并发槽与锁直到进程终止及结果校验完毕才释放。独立任务可绕过冲突排队项，但不能越过更早冲突任务。降低并发不打断运行任务；固定总截止时间包括 Git 检查和校验。
 - Unix 使用有界进程组 TERM/KILL 清理，包括主进程退出后的后代及辅助 Git 命令；并行 Git 检查等待全部收敛，非零退出使证据无效。Windows 仅终止直接子进程。会话关闭/替换/树导航清理而非恢复任务，不影响其他会话的运行时。
 
@@ -76,16 +76,18 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 外部后端使用各自 CLI 的登录、配置和项目说明文件；CLI 须已安装并登录，未登录或模型名、Thinking 不被该模型接受时，任务以该 CLI 的报错失败。外部模型不在 pi 的模型注册表中，保存时只校验 Thinking 取值，不校验模型名。与 pi 后端的差异：
 
-- **不校验写入范围**：写模式 executor 以 `codex -s danger-full-access`、`claude --permission-mode bypassPermissions` 运行，allowedPaths/forbiddenPaths 只写入任务契约，不在写入前拦截；宿主仍按 Git 快照报告 changed_files。
-- 只读模式（scout/review/advisor）仍只读：`codex -s read-only`（同时无网络）、`claude` 禁用 Edit/Write/NotebookEdit。
-- **不支持 fork**：fork 任务按 new 执行，不继承主会话上下文；结果的 session_mode 为 new，并在 risks 中说明。
+- **不校验写入范围**：写模式 executor 以 `codex -s danger-full-access`、`claude --permission-mode bypassPermissions` 运行，allowedPaths/forbiddenPaths 只写入任务契约，不在写入前拦截；实际修改以宿主按 Git 快照报告的 changed_files 为准，结果的 risks 会注明。
+- 只读模式（scout/review/advisor）：`codex -s read-only`（同时无网络）是沙箱级只读；`claude` 只禁用 Edit/Write/NotebookEdit，Bash 未受限，只读仅靠提示词约束、不是沙箱，结果的 risks 会注明。
+- **不支持 fork**：外部后端不继承主会话历史，fork 任务按 new 执行、不复制会话快照；结果和界面显示实际的会话方式 new，并在 risks 中说明。
 - 进度、用量和记录由 CLI 输出换算为同一事件格式。codex 只在结束时报告整次运行的用量，不提供上下文大小。
 
-原生 TUI 的路由菜单可切换后端；切换后需重新填写模型。pi-goui 只编辑 model/thinking：未改动的路由保留原 backend，在其中改过的路由按 pi 路由保存。
+原生 TUI 的路由菜单可切换后端；切换后需重新填写模型。pi-goui 只编辑 model/thinking：回传的路由不含 backend 时，模型未变则保留原 backend（即使改了 thinking），模型变了则按 pi 路由保存。
 
 首次没有配置文件时，设置界面提供模型为空、Thinking 为 off 的未保存草稿。分别为 normal/deep 选择可用模型和兼容 Thinking，再保存；取消不创建文件。执行任务仍要求完整配置；已有损坏配置报错并保留原文件，不会作为首次安装重置。
 
 结果字段达到数量上限时带 `truncated: true` 和 `omitted` 省略计数（`.bytes`/`.keys` 表示文本字节/对象字段裁剪）；明确失败及高严重度项优先保留。后续字节压缩保留截断提示，完整输出可通过现有 Worker transcript 入口查看。
+
+模型可见的任务结果省略空数组字段：completed 的 execution 仅保留非空 warnings，否则省略；blocked/failed 保留完整 execution。executor 始终含 changed_files；只读任务仅在 Git 观测到改动时列出文件。宿主不填充 recommended_next_action 占位，失败指引只在 failure.next_action。界面 details 保留完整结果（模型、thinking、用量、文件列表）。
 
 通过本模块 capabilities.ts/api.ts 按需发现 worker:v1，提供 getSettings/getModels/saveSettings/getSession/readTranscript。会话 lookup/history 返回脱离运行时的快照，subscribe 事件为 changed/history/batch/closed；关闭/替换时取消订阅，不跨会话保留所有权。观察者不能阻止清理或接管执行。
 
@@ -120,7 +122,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-version=2，字段必须恰好如示例，每档只有 model/thinking。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
+version=2，除可选的 `overrides` 与每条路由可选的 `backend` 外，不接受示例以外的字段；每条路由另含 model/thinking。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
 
 ### 只读记录 RPC
 

@@ -46,12 +46,61 @@ func workbenchStyle(text, color string, bold bool) string {
 	return start + "\x1b[38;2;" + color + "m" + text + "\x1b[39m" + end
 }
 
+const cardBackground = "\x1b[48;2;57;64;66m"
+
+// rowHighlight paints the card background across a full row. Unlike
+// cardHighlight it survives SGR resets inside the line, so styled text keeps
+// its own foreground while the background spans the row.
+func rowHighlight(line string, width int) string {
+	var out strings.Builder
+	out.WriteString(cardBackground)
+	var state byte
+	for rest := line; len(rest) > 0; {
+		seq, _, n, next := ansi.DecodeSequence(rest, state, nil)
+		rest, state = rest[n:], next
+		out.WriteString(seq)
+		if sgrResetsBackground(seq) {
+			out.WriteString(cardBackground)
+		}
+	}
+	out.WriteString(strings.Repeat(" ", max(0, width-ansi.StringWidth(line))))
+	out.WriteString("\x1b[49m")
+	return out.String()
+}
+
+// sgrResetsBackground reports an SGR sequence that clears the background:
+// a full reset (empty or 0 parameter) or an explicit default background (49).
+// Color arguments after 38/48/58 are skipped, not read as reset codes.
+func sgrResetsBackground(seq string) bool {
+	if !strings.HasPrefix(seq, "\x1b[") || !strings.HasSuffix(seq, "m") {
+		return false
+	}
+	params := strings.Split(seq[2:len(seq)-1], ";")
+	for i := 0; i < len(params); i++ {
+		code, _, _ := strings.Cut(params[i], ":")
+		switch code {
+		case "", "0", "49":
+			return true
+		case "38", "48", "58":
+			if strings.Contains(params[i], ":") || i+1 >= len(params) {
+				continue
+			}
+			if params[i+1] == "5" {
+				i += 2
+			} else if params[i+1] == "2" {
+				i += 4
+			}
+		}
+	}
+	return false
+}
+
 // Selected and hovered cards share one two-line treatment in both sidebar lists.
 func cardHighlight(line string, width int, selected, hovered bool) string {
 	if !selected && !hovered {
 		return line
 	}
-	return "\x1b[48;2;57;64;66m" + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
+	return cardBackground + line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line))) + "\x1b[49m"
 }
 
 func cardGutter(width int, selected bool, accent string) (string, int) {
@@ -159,18 +208,15 @@ func sidebarNewRow(width int, hover string, theme config.Theme) string {
 	return line + strings.Repeat(" ", max(0, width-ansi.StringWidth(line)))
 }
 
-// History titles share the open sessions' left edge.
-func sidebarHistoryRow(name string, width int, active bool, accent string, depths ...int) string {
-	color := workbenchText
-	if active {
-		color = accent
-	}
+// History titles share the open sessions' left edge. Hover only adds the
+// row background; the title keeps its normal style.
+func sidebarHistoryRow(name string, width int, depths ...int) string {
 	prefix := ""
 	if len(depths) > 0 {
 		prefix = session.ThreadPrefix(depths[0])
 	}
 	indent := strings.Repeat(" ", min(2, max(0, width)))
-	return indent + workbenchStyle(fit(prefix+oneLine(name), max(0, width-len(indent))), color, active)
+	return indent + workbenchStyle(fit(prefix+oneLine(name), max(0, width-len(indent))), workbenchText, false)
 }
 
 func workbenchStatus(state, accent string) (label, color string) {

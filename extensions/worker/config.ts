@@ -29,7 +29,8 @@ export function atomicWriteJson(filePath: string, value: unknown): void {
 	fs.renameSync(temp, filePath);
 }
 
-/** The former fast preset: removed from a legacy file rather than failing it. */
+/** The former fast preset: removed from a legacy file rather than failing it.
+ * Only valid modes are cleaned; an unknown mode is left intact for validation to reject. */
 function dropLegacyFast(config: unknown): boolean {
 	if (!config || typeof config !== "object") return false;
 	const record = config as { fast?: unknown; overrides?: unknown };
@@ -37,7 +38,7 @@ function dropLegacyFast(config: unknown): boolean {
 	delete record.fast;
 	if (record.overrides && typeof record.overrides === "object" && !Array.isArray(record.overrides)) {
 		for (const [mode, routes] of Object.entries(record.overrides as Record<string, unknown>)) {
-			if (!routes || typeof routes !== "object" || !("fast" in routes)) continue;
+			if (!(MODES as readonly string[]).includes(mode) || !routes || typeof routes !== "object" || !("fast" in routes)) continue;
 			delete (routes as { fast?: unknown }).fast;
 			dropped = true;
 			if (Object.keys(routes).length === 0) delete (record.overrides as Record<string, unknown>)[mode];

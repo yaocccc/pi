@@ -14,7 +14,7 @@ export function workerPromptBody(mode: WorkerMode): string {
 
 const RESULT_FORMAT = {
 	status: "completed | blocked | failed",
-	summary: ["2-4 条具体结论，涵盖工作、验证及限制"],
+	summary: ["结论与限制，勿重复验证结果"],
 	validation: [{ command: "命令", result: "passed | failed | not_run", details: "简要证据" }],
 	acceptance: [{ criterion: "验收条件", result: "passed | failed | uncertain", evidence: "证据" }],
 	findings: [], risks: [], out_of_scope: [], recommended_next_action: [],
@@ -31,9 +31,9 @@ export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | nu
 		allowedPaths: task.allowedPaths ?? [],
 	};
 	if (task.context) contract.context = task.context;
-	for (const key of ["relevantFiles", "forbiddenPaths", "acceptanceCriteria", "verificationCommands", "outputRequirements"] as const) {
+	for (const key of ["relevantFiles", "forbiddenPaths", "acceptanceCriteria"] as const) {
 		if (task[key]?.length) contract[key] = task[key];
 	}
 	if (existing.length) contract.preExistingUserChanges = existing;
-	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终仅返回 JSON；空数组可省略，不输出隐藏思考或完整日志。changed_files 由宿主计算。格式：\n${JSON.stringify(RESULT_FORMAT)}`;
+	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终仅返回下列 JSON，空数组可省略，changed_files 由宿主计算；不输出隐藏思考或完整日志：\n${JSON.stringify(RESULT_FORMAT)}`;
 }

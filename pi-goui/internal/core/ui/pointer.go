@@ -88,7 +88,8 @@ func (m *Model) pointerShapeAt(x, y int) string {
 		return "text"
 	}
 	if m.sideContainsX(x) {
-		layout := m.sidebarLayout()
+		ctx := m.sidebarContext()
+		layout := render.SidebarGeometry(m.height, ctx)
 		if len(t.dialogs) == 0 && m.projectTriggerAt(x, y, layout) {
 			return "pointer"
 		}
@@ -96,6 +97,10 @@ func (m *Model) pointerShapeAt(x, y int) string {
 			return "pointer"
 		}
 		if m.newRowAction(x, y, layout) != "" {
+			return "pointer"
+		}
+		// A plan step is a pointer target exactly while its detail would show.
+		if m.planHoverIndex(t, ctx, layout, x, y) >= 0 {
 			return "pointer"
 		}
 

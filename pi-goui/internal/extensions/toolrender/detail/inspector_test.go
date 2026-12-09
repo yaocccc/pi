@@ -129,6 +129,23 @@ func TestInspectorWorkerTaskSectionsAndUnknownFields(t *testing.T) {
 	if again := inspectorText(item, 100); again != text {
 		t.Fatal("rendering mutated snapshot")
 	}
+	// Model-facing payloads omit execution and empty lists but keep values as-is.
+	pruned := map[string]any{"summary": []any{"Worker finished"}, "validation": task["result"].(map[string]any)["validation"], "execution": map[string]any{}}
+	payload["result"] = map[string]any{"results": []any{pruned}}
+	snapshot["payload"] = payload
+	item.Details, _ = json.Marshal(snapshot)
+	data, _ = json.Marshal(payload)
+	item.Text = string(data)
+	if text = inspectorText(item, 100); strings.Count(text, "Worker finished") != 1 || !strings.Contains(text, "See Task 1 result above") || !strings.Contains(text, "model-a") {
+		t.Fatalf("pruned payload copy not linked to its task result:\n%s", text)
+	}
+	pruned["summary"] = []any{"Worker finished", "CHANGED_VALUE"}
+	item.Details, _ = json.Marshal(snapshot)
+	data, _ = json.Marshal(payload)
+	item.Text = string(data)
+	if text = inspectorText(item, 100); !strings.Contains(text, "CHANGED_VALUE") || strings.Contains(text, "See Task 1 result above") {
+		t.Fatalf("differing payload value hidden:\n%s", text)
+	}
 }
 
 func TestInspectorAdditionalToolsIntegration(t *testing.T) {

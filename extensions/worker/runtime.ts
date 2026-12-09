@@ -115,7 +115,7 @@ export class WorkerRuntime {
 		} finally { this.scheduling = false; }
 	}
 	private failure(reason: string) {
-		return { status: "failed", summary: [reason], changed_files: [], observed_changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: ["主 Agent 检查失败原因"] };
+		return { status: "failed", summary: [reason], changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [] };
 	}
 	private finish(task: RuntimeTask) {
 		task.state = "finished";

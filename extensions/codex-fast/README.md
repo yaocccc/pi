@@ -40,7 +40,7 @@ Pi 1.5.2 提供 SDK、`pi-tui`、`typebox`，这两个目录运行不需要复�
 
 能力独立于 UI，负责配置校验、旧 `fast`/`ultrafast` 布尔值迁移、原子保存与 provider 请求的 `service_tier` 映射。缺省为 normal；不会改变不适用的 provider。使用自己的认证与模型，不需要作者的配置。
 
-`codex-fast.json` 位于当前 Pi agent 目录，新配置形如 `{"level":"fast"}`，支持 normal / fast / ultrafast。仅处理 provider=openai-codex、api=openai-codex-responses 且载荷为非数组对象的请求：normal 不修改载荷（也不移除已有 service_tier）；fast 使用 priority；ultrafast 仅在模型 ID 精确等于 gpt-6-astra 时使用 ultrafast，其他模型回退 priority。显示始终反映配置档位。
+`codex-fast.json` 位于当前 Pi agent 目录，新配置形如 `{"level":"fast"}`，支持 normal / fast / ultrafast。仅处理 provider=openai-codex、api=openai-codex-responses 且载荷为非数组对象的请求：normal 不修改载荷（也不移除已有 service_tier）；fast 使用 priority；ultrafast 仅在模型 ID 以 `astra` 结尾（区分大小写，如 gpt-6-astra）时使用 ultrafast，其他模型回退 priority。显示始终反映配置档位。
 
 通过 `getCapability<CodexFastService>(pi, CODEX_FAST_CAPABILITY)` 发现服务：
 

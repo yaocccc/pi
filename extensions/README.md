@@ -14,7 +14,7 @@ npm ci --prefix "$SRC"
 pi install "$SRC"
 ```
 
-包入口由 [package.json](package.json) 的 `pi.extensions` 声明；安装只登记本地包，不复制作者设置、不升级全局 Pi，也不安装根设置中的其他包。先在原生 Pi 执行 `/login`；Worker 的三个模型档位需自行配置。
+包入口由 [package.json](package.json) 的 `pi.extensions` 声明；安装只登记本地包，不复制作者设置、不升级全局 Pi，也不安装根设置中的其他包。先在原生 Pi 执行 `/login`；Worker 的 normal/deep 两个模型档位需自行配置。
 
 若代码已在 agent 的 `extensions/` 中被自动发现，不要再 `pi install` 或显式重复加载。Pi 发现顶层 .ts 和带 index.ts 的目录；内部入口、维护 helper 与测试不能作为额外扩展加载。
 

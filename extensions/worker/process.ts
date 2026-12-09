@@ -14,9 +14,9 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildTaskPrompt, workerPromptBody } from "./prompt.ts";
 import { resolveRoute, resolveTaskCwd } from "./config.ts";
 import { WORKER_ALLOWED_PATHS_ENV, WORKER_CWD_ENV, WORKER_FORBIDDEN_PATHS_ENV, WORKER_MODE_ENV } from "./guard.ts";
-import { attributeChangedFiles, changedSince, killProcessTree, processGroupActive, snapshotWorkspace } from "./security.ts";
+import { attributeChangedFiles, changedSince, concurrentAttributionRisk, killProcessTree, processGroupActive, snapshotWorkspace } from "./security.ts";
 import type { ChildProgress, ChildResult, Route, RoutingConfig, WorkerPhaseCode, WorkerTask, WorkerUiActivity, WorkerUiActivityStatus, WorkerUiTask, WorkspaceSnapshot } from "./types";
-import { appendUiActivity } from "./data.ts";
+import { appendUiActivity, sanitizeUiText } from "./data.ts";
 
 export interface WorkerOwner {
 	readonly id: string;
@@ -350,10 +350,14 @@ export async function runPiWorker(
 				closedCode = code ?? 1;
 				if (code !== 0 && !diagnostic) {
 					diagnostic = { stage: "process", code: exitSignal ?? `EXIT_${code ?? "UNKNOWN"}`, source: "child_exit", parentPid: process.pid, workerPid: child.pid, ownerId: owner.id };
-					errorMessage ||= `Worker 子进程异常退出 [code=${diagnostic.code} source=child_exit parent=${process.pid} worker=${child.pid ?? "unknown"} owner=${owner.id}]`;
+					// CLIs often report e.g. expired auth only on stderr: keep a short cleaned tail.
+					const stderrTail = sanitizeUiText(stderr).replace(/\s+/g, " ").trim().slice(-300);
+					errorMessage ||= `Worker 子进程异常退出 [code=${diagnostic.code} source=child_exit parent=${process.pid} worker=${child.pid ?? "unknown"} owner=${owner.id}]${stderrTail ? `: ${stderrTail}` : ""}`;
 				}
 				stdoutLines.end(processLine);
-				for (const event of adapter?.flush() ?? []) processEvent(event);
+				try {
+					for (const event of adapter?.flush() ?? []) processEvent(event);
+				} catch { errorMessage ||= "Worker 协议事件无效"; transcript?.incomplete("protocol_error"); }
 				reapDescendants();
 				if (stop) checkClosedGroup();
 				else finish(closedCode);
@@ -421,18 +425,19 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	report({ status: "running", phase: "解析模型路由", phaseCode: "routing" });
 	try {
 		if (task.sessionMode !== "new" && task.sessionMode !== "fork") throw new Error(`无效 sessionMode: ${String(task.sessionMode)}`);
-		if (task.sessionMode === "fork" && !sessionSnapshot) {
-			stage = "session_snapshot";
-			sessionSnapshot = captureWorkerSession(ctx.sessionManager);
-		}
-		stage = "route_or_contract";
 		route = resolveRoute(task, config, ctx);
 		if (route.backend !== "pi" && task.sessionMode === "fork") {
 			// Only pi can load the parent branch. Run as new, and say so in the contract and result.
+			// The parent session is then never read.
 			forkUnsupported = `${route.backend} 后端不支持 fork：本任务已按 new 执行，未继承主会话上下文`;
 			task = { ...task, sessionMode: "new" };
 			sessionSnapshot = undefined;
 			route.routeReason.push(forkUnsupported);
+			report({ sessionMode: "new" });
+		}
+		if (task.sessionMode === "fork" && !sessionSnapshot) {
+			stage = "session_snapshot";
+			sessionSnapshot = captureWorkerSession(ctx.sessionManager);
 		}
 		report({ resolvedPreset: route.resolvedPreset, modelId: routeModel(route), thinking: route.thinking, phase: "记录 Git 状态", phaseCode: "snapshot_workspace" });
 		stage = "workspace_snapshot";
@@ -441,7 +446,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
 		const failure = failureDetails(stage, reason);
-		return { status: "blocked", execution: baseExecution(task, route, 0, warnings), failure, summary: [reason], changed_files: [], observed_changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [failure.next_action] };
+		return { status: "blocked", execution: baseExecution(task, route, 0, warnings), failure, summary: [reason], changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [] };
 	}
 	const systemPrompt = workerPromptBody(task.mode);
 	report({ status: "running", resolvedPreset: route.resolvedPreset, modelId: routeModel(route), thinking: route.thinking, attempt: 1, phase: "启动 Worker", phaseCode: "starting" });
@@ -470,9 +475,12 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	const actualMismatch = route.backend === "pi" && Boolean(child.actualProvider && child.actualModel && `${child.actualProvider}/${child.actualModel}` !== route.modelId);
 	let status: "completed" | "blocked" | "failed" = parsed?.status === "completed" || parsed?.status === "blocked" || parsed?.status === "failed" ? parsed.status : "failed";
 	const risks = Array.isArray(parsed?.risks) ? [...parsed.risks] : [];
+	if (route.backend === "claude" && task.mode !== "executor") risks.unshift("claude 后端只读模式仅禁用了编辑工具，Bash 未受限，只读仅靠提示词约束。");
+	if (route.backend !== "pi" && task.mode === "executor") risks.unshift(`${route.backend} 后端未强制 allowedPaths/forbiddenPaths，实际修改以 changed_files 为准。`);
 	if (forkUnsupported) risks.unshift(forkUnsupported);
 	if (deltaError) { risks.push(deltaError); status = "failed"; }
-	if (attribution.attributedToDeclaredPaths) risks.unshift("任务与兄弟写任务真实重叠并共享 Git worktree；changed_files 已按本任务规范化 allowedPaths 取交集。observed_changed_files 保留快照观察到的完整原始 delta，其中范围外变化的来源无法由共享 worktree 快照证明。");
+	const overlapRisk = concurrentAttributionRisk(attribution);
+	if (overlapRisk) risks.unshift(overlapRisk);
 	if (child.aborted || child.timedOut || child.exitCode !== 0 || child.errorMessage || !parsed || actualMismatch) status = isBlockedFailure(child) ? "blocked" : "failed";
 	if (actualMismatch) risks.push(`实际模型 ${child.actualProvider}/${child.actualModel} 与请求 ${route.modelId} 不一致`);
 	if (child.truncated) risks.push("Worker 事件输出超过上限，已截断");
@@ -501,13 +509,13 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 		failure,
 		summary,
 		changed_files: attribution.changedFiles,
-		observed_changed_files: attribution.observedChangedFiles,
 		validation: Array.isArray(parsed?.validation) ? parsed.validation : [],
 		acceptance: Array.isArray(parsed?.acceptance) ? parsed.acceptance : [],
 		findings: Array.isArray(parsed?.findings) ? parsed.findings : [],
 		risks,
 		out_of_scope: Array.isArray(parsed?.out_of_scope) ? parsed.out_of_scope : [],
-		recommended_next_action: failure ? [failure.next_action] : Array.isArray(parsed?.recommended_next_action) ? parsed.recommended_next_action : ["主 Agent 检查实际 diff 和验证证据"],
+		// No host placeholder; failure.next_action already carries the failure guidance.
+		recommended_next_action: Array.isArray(parsed?.recommended_next_action) ? parsed.recommended_next_action : [],
 	};
 }
 export function beginWorkerShutdown(owner: WorkerOwner = defaultOwner): void {

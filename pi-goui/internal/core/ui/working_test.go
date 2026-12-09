@@ -68,7 +68,7 @@ func TestWorkingLatestContextWithWorkers(t *testing.T) {
 	w := workingState{NewExtensions: func() workingUsageObserver { return extensionUsage{&hostui.Usage{}} }}
 	workingApply(&w, `{"type":"agent_start"}`, now)
 	workingApply(&w, workingFinal(1, 4), now)
-	workingApply(&w, `{"type":"tool_execution_update","partialResult":{"details":{"kind":"worker-ui","batchId":"a","tasks":[{"index":0,"usage":{"input":100,"cacheRead":900,"output":6}}]}}}`, now)
+	workingApply(&w, `{"type":"tool_execution_update","partialResult":{"details":{"kind":"worker-ui","batchId":"a","tasks":[{"index":0,"usage":{"input":100,"cacheRead":900,"output":6,"turns":1,"lastInput":100}}]}}}`, now)
 	check := func(want string) {
 		t.Helper()
 		if line := ansi.Strip(w.line(now, config.Theme{})); !strings.Contains(line, want) {

@@ -15,7 +15,7 @@ import (
 func workerFixture() session.Item {
 	return session.Item{ID: "w", Role: "tool", ToolName: "worker", HasResult: true, MessageIndex: 7, EstimatedTokens: 6000,
 		Text:    `{"status":"failed","summary":["CONTENT MUST NOT OVERRIDE DETAILS"]}`,
-		Details: json.RawMessage(`{"kind":"worker-ui","batchId":"batch-demo","snapshotAt":12000,"startedAt":1000,"total":2,"completed":1,"tasks":[{"index":0,"mode":"implement","objective":"Improve worker cards","status":"completed","requestedPreset":"normal","modelId":"provider/requested","sessionMode":"fork","startedAt":1000,"finishedAt":11000,"usage":{"input":1200,"output":300,"turns":2},"activities":[{"id":"read-1","type":"tool","status":"completed","label":"read","detail":"render.go"}],"result":{"status":"completed","summary":["Implemented task cards"],"changed_files":[{"path":"worker.go","kind":"added"}],"validation":[{"command":"go test ./internal/core/render","result":"passed","details":"12 checks"}],"execution":{"actual_model_id":"provider/actual","route_debug":"HIDDEN ROUTING"}}},{"index":1,"mode":"test","objective":"Verify widths 中文","status":"blocked","requestedPreset":"fast","startedAt":10000,"usage":{"input":0,"output":0,"turns":0},"result":{"status":"blocked","summary":["Missing fixture"],"error":{"message":"Fixture unavailable"}}}]}`)}
+		Details: json.RawMessage(`{"kind":"worker-ui","batchId":"batch-demo","snapshotAt":12000,"startedAt":1000,"total":2,"completed":1,"tasks":[{"index":0,"mode":"implement","objective":"Improve worker cards","status":"completed","requestedPreset":"normal","modelId":"provider/requested","sessionMode":"fork","startedAt":1000,"finishedAt":11000,"usage":{"input":102,"cacheRead":4052373,"cacheWrite":203797,"lastInput":124879,"output":32477,"turns":2},"activities":[{"id":"read-1","type":"tool","status":"completed","label":"read","detail":"render.go"}],"result":{"status":"completed","summary":["Implemented task cards"],"changed_files":[{"path":"worker.go","kind":"added"}],"validation":[{"command":"go test ./internal/core/render","result":"passed","details":"12 checks"}],"execution":{"actual_model_id":"provider/actual","route_debug":"HIDDEN ROUTING"}}},{"index":1,"mode":"test","objective":"Verify widths 中文","status":"blocked","requestedPreset":"fast","startedAt":10000,"usage":{"input":0,"output":0,"turns":0},"result":{"status":"blocked","summary":["Missing fixture"],"error":{"message":"Fixture unavailable"}}}]}`)}
 }
 
 func TestWorkerTitleAndObjectiveFallback(t *testing.T) {
@@ -155,7 +155,7 @@ func TestWorkerDetailsAuthoritativeAndTaskFolds(t *testing.T) {
 	opts := render.Options{Tools: toolrender.NewViews(), Width: 120, Expanded: map[string]bool{"tool-group:" + item.ID: true, item.ID: true}}
 	doc := render.Transcript([]session.Item{item}, testTheme(), opts)
 	plain := ansi.Strip(doc.FullText())
-	for _, want := range []string{"worker · 2 tasks · blocked", "implement · normal · 2 turns", "test · fast", "• Implemented task cards", "Implemented task cards", "Missing fixture", "↑1k ↓300", "10s", "2s", "Improve worker cards"} {
+	for _, want := range []string{"worker · 2 tasks · blocked", "implement · normal · 2 turns", "test · fast", "• Implemented task cards", "Implemented task cards", "Missing fixture", "↑125k ↓32k", "10s", "2s", "Improve worker cards"} {
 		if !strings.Contains(plain, want) {
 			t.Fatalf("missing %q:\n%s", want, plain)
 		}
@@ -212,10 +212,13 @@ func TestWorkerFallbackEnvelopesAndUnavailableMetrics(t *testing.T) {
 	item := session.Item{ID: "legacy", Role: "tool", ToolName: "worker", HasResult: true, Arguments: json.RawMessage(`{"batchId":"saved-batch"}`), Text: `{"batchId":"saved-batch","status":"completed","tasks":[{"taskId":"a","status":"blocked"}],"result":{"results":[{"status":"blocked","summary":["Need authorization"],"execution":{"resolved_preset":"deep","actual_model_id":"fixture/model","usage":{"input":42,"output":17,"turns":1}}}]}}`}
 	doc := render.Transcript([]session.Item{item}, testTheme(), render.Options{Tools: toolrender.NewViews(), Width: 100, ExpandTools: true})
 	plain := ansi.Strip(doc.FullText())
-	for _, s := range []string{"blocked", "saved-batch", "deep", "↑42 ↓17", "Need authorization"} {
+	for _, s := range []string{"blocked", "saved-batch", "deep", "↓17", "Need authorization"} {
 		if !strings.Contains(plain, s) {
 			t.Fatalf("missing %q:\n%s", s, plain)
 		}
+	}
+	if strings.Contains(plain, "↑42") {
+		t.Fatal("cumulative input shown as last input")
 	}
 	if strings.Contains(plain, "0ms") || strings.Contains(plain, "✓ worker") {
 		t.Fatal("invented metrics or success")

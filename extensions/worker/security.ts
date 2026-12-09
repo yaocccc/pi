@@ -152,11 +152,12 @@ export function filterChangedFilesToBoundary(task: WorkerTask, baseCwd: string, 
 
 export interface ChangedFilesAttribution {
 	changedFiles: string[];
-	observedChangedFiles: string[];
 	attributedToDeclaredPaths: boolean;
+	/** Snapshot paths dropped because they fall outside the task's declared scope. */
+	filteredOutCount: number;
 }
 
-/** Keep the raw snapshot observation even when concurrent attribution is needed. */
+/** Attribute snapshot changes to declared scope only when a sibling writer really overlapped. */
 export function attributeChangedFiles(
 	task: WorkerTask,
 	baseCwd: string,
@@ -164,11 +165,17 @@ export function attributeChangedFiles(
 	hadConcurrentWriter: boolean,
 ): ChangedFilesAttribution {
 	const observed = [...observedChangedFiles];
-	return {
-		changedFiles: hadConcurrentWriter ? filterChangedFilesToBoundary(task, baseCwd, observed) : [...observed],
-		observedChangedFiles: observed,
-		attributedToDeclaredPaths: hadConcurrentWriter,
-	};
+	const changedFiles = hadConcurrentWriter ? filterChangedFilesToBoundary(task, baseCwd, observed) : observed;
+	return { changedFiles, attributedToDeclaredPaths: hadConcurrentWriter, filteredOutCount: observed.length - changedFiles.length };
+}
+
+/** One-sentence risk for an overlapping writer; mentions dropped paths only when any were filtered. */
+export function concurrentAttributionRisk(attribution: ChangedFilesAttribution): string | undefined {
+	if (!attribution.attributedToDeclaredPaths) return undefined;
+	const base = "任务与兄弟写任务真实重叠并共享 Git worktree，changed_files 已按本任务规范化 allowedPaths 取交集";
+	return attribution.filteredOutCount > 0
+		? `${base}，另有 ${attribution.filteredOutCount} 个范围外变更路径被过滤且来源无法判定，请检查 git status。`
+		: `${base}。`;
 }
 
 export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {

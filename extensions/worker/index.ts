@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { MODES, SESSION_MODES, agentDir, loadRoutingConfig, supportedThinking, validateTask } from "./config.ts";
+import { MODES, SESSION_MODES, agentDir, loadRoutingConfig, resolveRoute, supportedThinking, validateTask } from "./config.ts";
 import { WORKER_USAGE_EVENT, type WorkerUsageSnapshot } from "./events.ts";
 import { registerWorkerWriteGuard } from "./guard.ts";
 import { captureWorkerSession, type WorkerSessionSnapshot } from "./session.ts";
@@ -15,29 +15,27 @@ import { WorkerTranscriptReader } from "./transcript-reader.ts";
 import { notifyFrontendEvent } from "./frontend.ts";
 import { PRESETS, WORKER_CAPABILITY, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
 import type { WorkerToolInput, WorkerUiDetails } from "./types";
-import { compactWorkerResult, emptyWorkerUsage, sanitizeStructuredValue, sanitizeUiDetails, serializePayload } from "./data.ts";
+import { compactWorkerResult, emptyWorkerUsage, modelVisibleResult, sanitizeStructuredValue, sanitizeUiDetails, serializePayload } from "./data.ts";
 import { WorkerRuntime, type Batch } from "./runtime.ts";
 import { present } from "./callbacks.ts";
 import { workerBranchSnapshots, WORKER_SNAPSHOT_ENTRY } from "./history.ts";
 
-export const TOOL_DESCRIPTION = `Autonomously delegate bounded, verifiable tasks: normal for ordinary work, deep for difficult work. Every task requires explicit preset and sessionMode. Read worker-orchestration for non-trivial delegation. Choose each task's sessionMode yourself: prefer fork; use new only when little context handoff is needed; do not ask the user. Workers cannot delegate. Handle failures without automatic retries; verify diffs and acceptance evidence yourself.
-ONE unfinished batch per session; parallel tasks go in ONE tasks array. Start: tasks array, even for one task. Continue: {batchId}. Cancel: {batchId,cancel:true}. Do not mix modes. A second start returns activeBatchId; finish or cancel it first.
-Start/continue waits for completion; no polling. Finish or cancel all batches before ending your turn. Do not edit locked paths. Missing information/authorization returns blocked; handle in the main agent, then create a new bounded task if needed. Never infer authorization. Deadlines are fixed. Cancel/abort of an active call waits for cleanup and lock release; abort after return has no effect. Scope changes require cancellation, cleanup and a new task.`;
+export const TOOL_DESCRIPTION = `Autonomously delegate bounded, verifiable tasks. Preset: normal for ordinary work, deep for difficult work. Every task requires explicit preset and sessionMode. Choose each task's sessionMode yourself: prefer fork; use new only when little context handoff is needed; do not ask the user.
+ONE unfinished batch per session. Start: {tasks:[...]}, all parallel tasks in one array, even a single task. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
+Read the worker-orchestration skill for non-trivial delegation.`;
 
 export const TaskSchema = Type.Object({
 	mode: StringEnum(MODES),
-	title: Type.Optional(Type.String({ description: "One-sentence UI task label; aim for 10–30 characters. Write it yourself, not by truncating objective." })),
+	title: Type.Optional(Type.String({ description: "Short UI label (10–30 chars), written yourself, not a truncated objective." })),
 	objective: Type.String({ minLength: 1 }),
 	preset: StringEnum(PRESETS),
-	sessionMode: StringEnum(SESSION_MODES, { description: "Choose explicitly: fork snapshots the current branch at batch start; new is for minimal context handoff." }),
+	sessionMode: StringEnum(SESSION_MODES, { description: "fork snapshots the current branch at batch start; new starts fresh." }),
 	context: Type.Optional(Type.String()),
-	relevantFiles: Type.Optional(Type.Array(Type.String({ description: "Read hints, including outside cwd; no write permission." }))),
-	allowedPaths: Type.Optional(Type.Array(Type.String({ description: "Write modes require scope relative to cwd: exact/new files or globs; directory children use dir/**, not dir or dir/. Guards edit/write only, not a sandbox." }))),
-	forbiddenPaths: Type.Optional(Type.Array(Type.String({ description: "Write exclusions relative to cwd: files or globs; directory children use dir/**, not dir or dir/." }))),
+	relevantFiles: Type.Optional(Type.Array(Type.String({ description: "Read-only hints; may be absolute or outside cwd." }))),
+	allowedPaths: Type.Optional(Type.Array(Type.String({ description: "Required for executor. Relative to cwd: exact (or new) files or globs; directory contents as dir/**, not dir or dir/." }))),
+	forbiddenPaths: Type.Optional(Type.Array(Type.String({ description: "Write exclusions; same syntax as allowedPaths." }))),
 	acceptanceCriteria: Type.Optional(Type.Array(Type.String())),
-	verificationCommands: Type.Optional(Type.Array(Type.String())),
-	outputRequirements: Type.Optional(Type.Array(Type.String())),
-	cwd: Type.Optional(Type.String({ description: "Subdirectory relative to main agent cwd; no absolute paths or escapes." })),
+	cwd: Type.Optional(Type.String({ description: "Existing subdirectory relative to main agent cwd; no absolute paths or escapes." })),
 }, { additionalProperties: false });
 
 export const InputSchema = Type.Object({
@@ -82,17 +80,19 @@ export function batchResponse(batch: Batch) {
 	// The serialized payload is also exposed in UI details: never share runtime results.
 	const results = batch.tasks.map((task) => structuredClone(task.result ?? { status: task.state }));
 	const resultPayload = { status: results.every((item) => item.status === "completed") ? "completed" : "partial", results };
-	const envelope = {
+	// A finished batch is completed/partial, never running/cancelling: status alone marks it done.
+	const envelope = batch.finished ? { batchId: batch.id, status: resultPayload.status, result: null } : {
 		batchId: batch.id,
-		status: batch.finished ? resultPayload.status : batch.cancelled ? "cancelling" : "running",
-		finished: batch.finished,
+		status: batch.cancelled ? "cancelling" : "running",
+		finished: false,
 		tasks: batch.tasks.map((task) => ({ taskId: task.id, status: task.state === "finished" ? task.result?.status : task.state })),
 		result: null,
-		next_action: batch.finished ? "Review results and actual diff." : "Call worker({batchId}) to await completion, or worker({batchId, cancel:true}) to cancel and clean up. Active tasks retain path locks.",
+		next_action: "Call worker({batchId}) to await completion, or worker({batchId, cancel:true}) to cancel and clean up. Active tasks retain path locks.",
 	};
 	// Control metadata must survive, but still counts toward the tool text budget.
 	const overhead = Buffer.byteLength(JSON.stringify(envelope), "utf8") - 4;
-	const compressed = serializePayload(resultPayload, batch.maxOutputBytes - overhead);
+	// UI details keep each task's full result; only the model-facing copy is pruned.
+	const compressed = serializePayload(resultPayload, batch.maxOutputBytes - overhead, (result, index) => modelVisibleResult(result, batch.tasks[index]?.task.mode));
 	const payload = { ...envelope, result: compressed.payload };
 	const details = batchUiSnapshot(batch);
 	details.payload = payload;
@@ -239,9 +239,15 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });
 			const owner = session.runtime; // Session replacement must not redirect old callbacks.
 			let toolActive = true;
+			// External backends cannot load the parent branch: their fork runs as new and is
+			// never snapshotted. A routing error keeps the requested mode; executeTask reports it.
+			const sessionModes = tasks.map((task) => {
+				if (task.sessionMode !== "fork") return task.sessionMode;
+				try { return resolveRoute(task, loaded.config, ctx).backend === "pi" ? "fork" : "new"; } catch { return "fork"; }
+			});
 			const uiDetails: WorkerUiDetails = {
 				kind: "worker-ui", originToolCallId: toolCallId, startedAt: Date.now(), limit: loaded.config.maxConcurrentWorkers, total: tasks.length, completed: 0,
-				tasks: tasks.map((task, index) => ({ index, mode: task.mode, title: task.title, objective: task.objective, status: "queued", requestedPreset: task.preset, sessionMode: task.sessionMode, attempt: 0, phase: "等待执行", activities: [], toolCalls: 0, usage: emptyWorkerUsage() })),
+				tasks: tasks.map((task, index) => ({ index, mode: task.mode, title: task.title, objective: task.objective, status: "queued", requestedPreset: task.preset, sessionMode: sessionModes[index], attempt: 0, phase: "等待执行", activities: [], toolCalls: 0, usage: emptyWorkerUsage() })),
 			};
 			const emitTaskUsage = (task: WorkerUiDetails["tasks"][number]) => {
 				const snapshot: WorkerUsageSnapshot = { taskId: `${toolCallId}:${task.index}`, input: task.usage.input, output: task.usage.output };
@@ -253,7 +259,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			if (blockedAtAdmission) return blockedAtAdmission;
 			let sessionSnapshot: WorkerSessionSnapshot | undefined;
 			try {
-				if (tasks.some((task) => task.sessionMode === "fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager);
+				if (sessionModes.includes("fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager);
 			} catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [`Worker 会话快照失败：${error instanceof Error ? error.message : String(error)}`] }), { status: "blocked" });
 			}
@@ -268,17 +274,18 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 						emitTaskUsage(uiTask);
 						owner.changed();
 						if (toolActive) present(() => onUpdate?.(respond(`${running.task.mode} ${uiTask.phase}`, batchUiSnapshot(running.batch))));
-					}, () => running.overlappedWriter, true, invocationSession.processes, running.task.sessionMode === "fork" ? sessionSnapshot : undefined);
+					}, () => running.overlappedWriter, true, invocationSession.processes, sessionModes[running.index] === "fork" ? sessionSnapshot : undefined);
 					// Preserve the host-produced locator even when no progress callback ran.
 					if (item.transcript) uiTask.transcript = { ...item.transcript };
 					const sanitized = sanitizeStructuredValue(item) as Record<string, any>;
 					const compact = compactWorkerResult(sanitized);
-					compact.observed_changed_files = Array.isArray(sanitized.observed_changed_files) ? sanitized.observed_changed_files : [];
-					if (compact.execution) {
-						uiTask.resolvedPreset = compact.execution.resolved_preset ?? uiTask.resolvedPreset;
-						uiTask.modelId = compact.execution.actual_model_id ?? uiTask.modelId;
-						uiTask.thinking = compact.execution.actual_thinking ?? uiTask.thinking;
-						uiTask.attempt = compact.execution.attempt ?? uiTask.attempt;
+					// Fill UI metadata from the unpruned execution, never from a model-facing copy.
+					const execution = sanitized.execution && typeof sanitized.execution === "object" ? sanitized.execution : undefined;
+					if (execution) {
+						uiTask.resolvedPreset = execution.resolved_preset ?? uiTask.resolvedPreset;
+						uiTask.modelId = execution.actual_model_id ?? execution.resolved_model_id ?? uiTask.modelId;
+						uiTask.thinking = execution.actual_thinking ?? execution.resolved_thinking ?? uiTask.thinking;
+						uiTask.attempt = execution.attempt ?? uiTask.attempt;
 					}
 					if (item.execution?.usage) uiTask.usage = { ...item.execution.usage };
 					emitTaskUsage(uiTask);

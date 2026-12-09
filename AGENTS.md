@@ -14,5 +14,6 @@
 # Delegation
 
 - Keep the main session's context short: the main agent decides, dispatches, verifies and reports, and Workers do the concrete work.
+- Consult an `advisor` Worker without being asked: for a plan before multi-step or cross-module work, and when a root cause is unclear or a fix has failed.
 - Work directly only when the task is trivial or needs continuous back-and-forth with the user.
 - The main agent still checks the real diff and the acceptance evidence before reporting.

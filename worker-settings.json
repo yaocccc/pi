@@ -2,10 +2,10 @@
   "version": 2,
   "normal": {
     "model": "anthropic/claude-opus-5-5",
-    "thinking": "high"
+    "thinking": "medium"
   },
   "deep": {
-    "model": "openai-codex/gpt-6.2-astra",
+    "model": "anthropic/claude-opus-5-5",
     "thinking": "high"
   },
   "overrides": {

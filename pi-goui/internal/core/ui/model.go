@@ -27,6 +27,7 @@ type Options struct {
 	PiArgs                []string
 }
 type tab struct {
+	contextStats                                                                   contextStatsState
 	terminal                                                                       *terminalTab
 	footerPinned                                                                   bool
 	extensions                                                                     extensionSession
@@ -325,6 +326,7 @@ func (m *Model) activate(i int) tea.Cmd {
 	m.finishPanelResize()
 	m.inspector = toolInspector{}
 	m.active = i
+	m.sidebarHistory.tooltip = nil
 	m.restoreSidebarHistory()
 	t := m.current()
 	t.unread = 0
@@ -580,6 +582,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.branchOpenResult(v))
 	case snapshotMetadataMsg:
 		m.applySnapshotMetadata(v)
+	case contextStatsMsg:
+		cmds = append(cmds, m.applyContextStats(v))
 	case snapshotMsg:
 		t := m.byID(v.id)
 		if t == nil || (v.client != nil && (t.client != v.client || t.state.File != v.file || t.state.ID != v.sourceID)) {
@@ -737,6 +741,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
+		if box, ok := m.sidebarHistoryTooltip(m.current()); ok && box.plan != nil && box.contains(v.X, v.Y) {
+			p := box.plan
+			switch v.Button {
+			case tea.MouseWheelUp:
+				p.offset = max(0, p.offset-3)
+			case tea.MouseWheelDown:
+				p.offset = min(p.maxOffset, p.offset+3)
+			}
+			m.sidebarHistory.tooltip = &box
+			m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = v.X, v.Y
+			break
+		}
 		m.sidebarHistory.tooltip = nil
 		m.sidebarHistory.pointerKnown, m.sidebarHistory.pointerX, m.sidebarHistory.pointerY = true, v.X, v.Y
 		if m.footerPopupKind(m.current()) != "" {
@@ -787,7 +803,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.sideContainsX(v.X) {
 				layout := m.sidebarLayout()
 				if m.scrollExtensions(t, layout, v.Y, delta) {
-					// The adapter consumed the wheel event.
+					m.trackRecentTooltip(v.X, v.Y) // Anchor the newly visible step.
 				} else if v.Y >= layout.OpenStart && v.Y < layout.OpenStart+layout.OpenCount*render.SidebarSessionRows {
 					m.sidebarOpenOffset = min(max(0, layout.OpenOffset+delta), len(m.sidebarOpenTabs())-layout.OpenCount)
 				} else if v.Y >= layout.HistoryStart && v.Y < layout.HistoryStart+layout.HistoryCount*render.SidebarHistoryRows {

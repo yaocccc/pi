@@ -319,13 +319,15 @@ test("preflight failures preserve category, routing metadata and result shape wi
 		assert.equal(result.failure.category, available ? "workspace_snapshot" : "route_or_contract");
 		assert.equal(result.failure.retryable, false);
 		assert.deepEqual(result.summary, [result.failure.reason]);
-		assert.deepEqual(result.recommended_next_action, [result.failure.next_action]);
+		// failure.next_action is not duplicated into recommended_next_action.
+		assert.ok(result.failure.next_action);
 		assert.equal(result.execution.attempt, 0);
 		assert.equal(result.execution.requested_preset, "normal");
 		assert.equal(result.execution.resolved_preset, available ? "normal" : null);
 		assert.equal(result.execution.resolved_model_id, available ? "fixture/model" : null);
 		assert.deepEqual(result.execution.warnings, ["warning"]);
-		for (const key of ["changed_files", "observed_changed_files", "validation", "acceptance", "findings", "risks", "out_of_scope"]) {
+		assert.equal("observed_changed_files" in result, false);
+		for (const key of ["changed_files", "validation", "acceptance", "findings", "risks", "out_of_scope", "recommended_next_action"]) {
 			assert.deepEqual(result[key], [], key);
 		}
 	}

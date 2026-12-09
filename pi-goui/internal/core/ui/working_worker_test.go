@@ -17,23 +17,33 @@ func TestWorkingWorkerUsage(t *testing.T) {
 	w := workingState{NewExtensions: func() workingUsageObserver { return extensionUsage{&hostui.Usage{}} }}
 	workingApply(&w, `{"type":"agent_start"}`, now)
 	workingApply(&w, workingFinal(1, 4), now)
-	details := func(input int) string {
-		return fmt.Sprintf(`{"kind":"worker-ui","batchId":"batch-a","tasks":[{"index":0,"usage":{"input":%d,"cacheRead":20,"cacheWrite":5,"output":10}},{"index":1,"usage":{"input":30,"output":6}}]}`, input)
+	details := func(turns, last int) string {
+		return fmt.Sprintf(`{"kind":"worker-ui","batchId":"batch-a","tasks":[{"index":0,"usage":{"input":%d,"cacheRead":20,"cacheWrite":5,"output":10,"turns":%d,"lastInput":%d}},{"index":1,"usage":{"input":30,"output":6}}]}`, 1000*turns, turns, last)
 	}
-	for _, input := range []int{50, 100, 50} {
-		workingApply(&w, `{"type":"tool_execution_update","toolCallId":"start","partialResult":{"details":`+details(input)+`}}`, now)
+	line := func() string { return ansi.Strip(w.line(now.Add(time.Second), config.Theme{})) }
+	// Turn 2 shrinks below turn 1 (compaction); a late turn-1 snapshot is stale.
+	for _, d := range []string{details(1, 500), details(2, 120), details(1, 500)} {
+		workingApply(&w, `{"type":"tool_execution_update","toolCallId":"start","partialResult":{"details":`+d+`}}`, now)
 	}
-	workingApply(&w, `{"type":"tool_execution_end","toolCallId":"continue","result":{"details":`+details(100)+`}}`, now)
-	workingApply(&w, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"continue","details":`+details(100)+`}}`, now)
-	// Separate batches must count even when task indices match.
-	workingApply(&w, `{"type":"tool_execution_end","result":{"details":`+strings.ReplaceAll(details(100), "batch-a", "batch-b")+`}}`, now)
-	line := ansi.Strip(w.line(now.Add(time.Second), config.Theme{}))
-	if !strings.Contains(line, "1 turns · ↑295 ↓36 · 36.0 TPS") {
-		t.Fatal(line)
+	workingApply(&w, `{"type":"tool_execution_end","toolCallId":"continue","result":{"details":`+details(2, 120)+`}}`, now)
+	workingApply(&w, `{"type":"message_end","message":{"role":"toolResult","toolCallId":"continue","details":`+details(2, 120)+`}}`, now)
+	// Main last turn 35 + worker A last turn 120; legacy task 1 has no lastInput.
+	if got := line(); !strings.Contains(got, "1 turns · ↑155 ↓20 · 20.0 TPS") {
+		t.Fatal(got)
+	}
+	// Separate concurrent batches add their own last turn even with equal indices.
+	workingApply(&w, `{"type":"tool_execution_end","result":{"details":`+strings.ReplaceAll(details(3, 70), "batch-a", "batch-b")+`}}`, now)
+	if got := line(); !strings.Contains(got, "↑225 ↓36") {
+		t.Fatal(got)
+	}
+	// A completed turn without reliable usage clears the value, not falls back.
+	workingApply(&w, `{"type":"tool_execution_update","partialResult":{"details":`+strings.ReplaceAll(details(4, 0), `,"lastInput":0`, "")+`}}`, now)
+	if got := line(); !strings.Contains(got, "↑105 ↓36") {
+		t.Fatal(got)
 	}
 	workingApply(&w, `{"type":"agent_settled"}`, now.Add(time.Second))
 	frozen := w.line(now.Add(time.Second), config.Theme{})
-	workingApply(&w, `{"type":"tool_execution_update","partialResult":{"details":`+details(900)+`}}`, now)
+	workingApply(&w, `{"type":"tool_execution_update","partialResult":{"details":`+details(9, 900)+`}}`, now)
 	if w.line(now.Add(time.Hour), config.Theme{}) != frozen {
 		t.Fatal("late worker update changed settled metrics")
 	}

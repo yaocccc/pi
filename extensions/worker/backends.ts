@@ -60,7 +60,9 @@ function claudeAdapter(): BackendAdapter {
 	const toolNames = new Map<string, string>();
 	const flush = (error?: string): PiEvent[] => {
 		if (!pending) return results.splice(0);
-		const { content, usage: raw = {} } = pending;
+		const { content } = pending;
+		// usage may be absent, null or malformed in the stream: count it as empty.
+		const raw: Record<string, unknown> = pending.usage && typeof pending.usage === "object" ? pending.usage : {};
 		pending = undefined;
 		const usage = { input: Number(raw.input_tokens) || 0, output: Number(raw.output_tokens) || 0, cacheRead: Number(raw.cache_read_input_tokens) || 0, cacheWrite: Number(raw.cache_creation_input_tokens) || 0 };
 		return [
@@ -76,7 +78,10 @@ function claudeAdapter(): BackendAdapter {
 			if (!record || typeof record !== "object" || record.parent_tool_use_id) return [];
 			if (record.type === "system" && record.subtype === "init") model = record.model;
 			if (record.type === "stream_event") {
-				if (record.event?.type === "message_delta" && pending && record.event.usage) pending.usage = record.event.usage;
+				// A delta may carry only output_tokens: merge, never drop known input/cache counts.
+				if (record.event?.type === "message_delta" && pending && record.event.usage && typeof record.event.usage === "object") {
+					pending.usage = { ...(pending.usage && typeof pending.usage === "object" ? pending.usage : {}), ...record.event.usage };
+				}
 				return record.event?.type === "message_stop" ? flush() : [];
 			}
 			if (record.type === "assistant" && record.message) {
@@ -118,6 +123,7 @@ function codexAdapter(route: Route): BackendAdapter {
 	let thinking: any[] = [];
 	let pending: any[] | undefined;
 	let lastError: string | undefined;
+	let turnEnded = false;
 	const started = new Set<string>();
 	const message = (content: any[], usage = NO_USAGE, error?: string) => assistant("codex", route.modelId, content, usage, error);
 	const flush = (usage?: Usage, error?: string): PiEvent[] => {
@@ -137,10 +143,12 @@ function codexAdapter(route: Route): BackendAdapter {
 		return undefined;
 	};
 	return {
-		flush: () => flush(),
+		// A stream that ends without a terminal turn record keeps its last reported error.
+		flush: () => flush(undefined, turnEnded || !lastError ? undefined : String(lastError)),
 		translate(record) {
 			if (!record || typeof record !== "object") return [];
 			if (record.type === "error") lastError = record.message;
+			if (record.type === "turn.failed" || record.type === "turn.completed") turnEnded = true;
 			if (record.type === "turn.failed") return flush(NO_USAGE, String(record.error?.message ?? lastError ?? "Codex turn failed"));
 			if (record.type === "turn.completed") {
 				const usage = record.usage ?? {};

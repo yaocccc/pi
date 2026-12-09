@@ -149,6 +149,13 @@ test("a legacy fast preset and its overrides are dropped on load; saves reject t
 	assert.equal(fs.readFileSync(file, "utf8"), text);
 	assert.throws(() => parseSettings({ ...settings(), fast }), (error: any) => error.data.code === "invalid-config");
 	assert.throws(() => parseSettings({ ...settings(), overrides: { scout: { fast } } }), (error: any) => error.data.field === "overrides.scout.fast");
+	// fast under an unknown mode is not migrated away: the mode is rejected and the file kept.
+	for (const legacy of [{}, { fast }]) {
+		const invalid = JSON.stringify({ ...settings(), ...legacy, overrides: { fix: { fast } } });
+		fs.writeFileSync(file, invalid);
+		assert.throws(() => loadRoutingConfig(), /overrides\.fix/);
+		assert.equal(fs.readFileSync(file, "utf8"), invalid);
+	}
 });
 
 test("invalid settings remain untouched rather than persisting defaults", (t) => {

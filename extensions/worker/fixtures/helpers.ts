@@ -14,3 +14,6 @@ export async function until(check: () => boolean, ms = 2_000) {
 	const end = Date.now() + ms;
 	while (!check()) { if (Date.now() > end) throw new Error("condition timed out"); await delay(5); }
 }
+/** A finished batch reply: status completed/partial, without the running-only envelope fields. */
+export const isFinishedPayload = (payload: any): boolean =>
+	["completed", "partial"].includes(payload?.status) && !["finished", "tasks", "next_action"].some((key) => key in payload);

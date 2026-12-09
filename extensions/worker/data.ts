@@ -153,13 +153,35 @@ export function compactWorkerResult(result: Record<string, any>, level: "standar
 	return compact;
 }
 
-export function serializePayload(payload: Record<string, any>, maxBytes: number): { payload: Record<string, any>; text: string } {
-	let bounded = Array.isArray(payload.results) && payload.results.some((item: Record<string, any>) => item.truncated)
-		? { ...payload, truncated: true } : payload;
+/**
+ * Model-facing copy of one task result. UI details keep the full compact result:
+ * completed runs show only warnings, read-only runs list files only as evidence of
+ * an unexpected change, and empty lists are dropped.
+ */
+export function modelVisibleResult(result: Record<string, any>, mode?: string): Record<string, any> {
+	const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
+	const showFiles = mode === "executor" || list(result.changed_files).length > 0;
+	const visible: Record<string, any> = {};
+	for (const [key, value] of Object.entries(result)) {
+		if (key === "status") visible[key] = value;
+		else if (value === undefined) continue;
+		else if (key === "execution") {
+			if (result.status !== "completed") visible[key] = value;
+			else if (list(value?.warnings).length) visible[key] = { warnings: value.warnings };
+		} else if (key === "changed_files") { if (showFiles) visible[key] = value; }
+		else if (!(Array.isArray(value) && !value.length)) visible[key] = value;
+	}
+	return visible;
+}
+
+export function serializePayload(payload: Record<string, any>, maxBytes: number, visible: (result: Record<string, any>, index: number) => Record<string, any> = (result) => result): { payload: Record<string, any>; text: string } {
+	const results = Array.isArray(payload.results) ? payload.results.map((item: Record<string, any>, index: number) => visible(item, index)) : undefined;
+	let bounded = results && results.some((item: Record<string, any>) => item.truncated)
+		? { ...payload, results, truncated: true } : results ? { ...payload, results } : payload;
 	let text = JSON.stringify(bounded);
 	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { payload: bounded, text };
 	bounded = Array.isArray(payload.results)
-		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, any>) => compactWorkerResult(item, "minimal")) }
+		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, any>, index: number) => visible(compactWorkerResult(item, "minimal"), index)) }
 		: { ...compactWorkerResult(payload, "minimal"), truncated: true };
 	text = JSON.stringify(bounded);
 	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { payload: bounded, text };

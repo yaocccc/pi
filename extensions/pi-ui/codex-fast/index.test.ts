@@ -147,11 +147,12 @@ for (const level of levels) {
     test(`routing and payload preservation for ${level}`, async (t) => {
         const fixture = await setup(t, { level });
         const supported = { id: 'gpt-6-astra', provider: 'openai-codex', api: 'openai-codex-responses' };
-        for (const id of ['gpt-6-astra', 'gpt-other', 'gpt-6-astra-preview', 'gpt-6.1-sol', 'o3', 'Gpt-6-astra']) {
+        const astraSuffix = new Set(['gpt-6-astra', 'Gpt-6-astra', 'gpt-7-astra', 'astra']);
+        for (const id of ['gpt-6-astra', 'Gpt-6-astra', 'gpt-7-astra', 'astra', 'gpt-other', 'gpt-6-astra-preview', 'gpt-6-astral', 'gpt-6-ASTRA', 'gpt-6.1-sol', 'o3']) {
             const payload = { model: id, fixture: true, service_tier: 'existing', nested: { keep: true } };
             const original = structuredClone(payload);
             const result = fixture.request({ ...supported, id }, payload);
-            const tier = level === 'ultrafast' && id === 'gpt-6-astra' ? 'ultrafast' : level !== 'normal' ? 'priority' : undefined;
+            const tier = level === 'ultrafast' && astraSuffix.has(id) ? 'ultrafast' : level !== 'normal' ? 'priority' : undefined;
             assert.deepEqual(result, tier ? { ...payload, service_tier: tier } : undefined);
             assert.deepEqual(payload, original);
             if (result) assert.equal(result.nested, payload.nested);

@@ -3,9 +3,9 @@ import test, { type TestContext } from "node:test";
 import workerExtension, { validateWorkerInput, batchResponse, batchUiSnapshot } from "./index.ts";
 import { WorkerRuntime } from "./runtime.ts";
 import { DEFAULT_OPTIONS } from "./config.ts";
-import { compactWorkerResult, serializePayload, sanitizeStructuredValue } from "./data.ts";
+import { compactWorkerResult, modelVisibleResult, serializePayload, sanitizeStructuredValue } from "./data.ts";
 import type { executeTask } from "./process.ts";
-import { until, start, task as writeTask } from "./fixtures/helpers.ts";
+import { isFinishedPayload, until, start, task as writeTask } from "./fixtures/helpers.ts";
 
 const complete = { status: "completed", summary: ["done"] };
 const task = { mode: "scout", preset: "normal", sessionMode: "fork", objective: "fixture" };
@@ -127,7 +127,9 @@ test("registered Worker redacts token credentials while preserving numeric count
 		assert.deepEqual(response.details.tasks[0].result.findings, expected);
 		assert.deepEqual(response.details.payload.result.results[0].findings, expected);
 		assert.deepEqual(response.details.tasks[0].usage, usage);
-		assert.deepEqual(payload(response).result.results[0].execution.usage, { input: 20, output: 10, cacheRead: 3, cacheWrite: 4, turns: 2 });
+		// Completed runs keep usage for the UI only; the model-facing copy drops execution.
+		assert.deepEqual(response.details.tasks[0].result.execution.usage, { input: 20, output: 10, cacheRead: 3, cacheWrite: 4, turns: 2 });
+		assert.equal(payload(response).result.results[0].execution, undefined);
 		for (const secret of [...Object.values(credentials), ...Object.values(credentialCounters)]) {
 			assert.equal(response.content[0].text.includes(secret), false);
 			assert.equal(JSON.stringify(response.details).includes(secret), false);
@@ -195,7 +197,8 @@ test("only tasks-array starts, continuations and cancellations are accepted", ()
 test("continuations preserve completed results and do not reload settings or admit work", async (t) => {
 	let starts = 0;
 	const h = completingHarness(t, async () => { starts++; return structuredClone(batchResultFixture); });
-	const expected = { ...compactWorkerResult(batchResultFixture), observed_changed_files: batchResultFixture.observed_changed_files };
+	const expected = compactWorkerResult(batchResultFixture);
+	const visible = modelVisibleResult(expected, task.mode);
 	assert.deepEqual([...h.tools.keys()], ["worker"]);
 	await assert.rejects(h.call({ task }), /参数错误/);
 	await assert.rejects(h.call({ task, tasks: [task] }), /参数错误/);
@@ -204,14 +207,17 @@ test("continuations preserve completed results and do not reload settings or adm
 	assert.equal(starts, 0);
 	for (const input of [{ tasks: [task] }, { tasks: [task, task] }]) {
 		const first = await h.call(input);
-		assert.deepEqual(first.details.payload.result, { status: "completed", results: input.tasks.map(() => expected) });
+		assert.deepEqual(first.details.tasks.map((item: any) => item.result), input.tasks.map(() => expected));
+		assert.deepEqual(first.details.payload.result, { status: "completed", results: input.tasks.map(() => visible) });
+		for (const item of first.details.tasks) assert.equal("observed_changed_files" in item.result, false);
+		assert.equal(first.content[0].text.includes("observed_changed_files"), false);
 		const loads = h.loads();
 		const calls: number = starts;
 		const continued = await h.call({ batchId: first.details.batchId });
 		assert.deepEqual(continued.content, first.content);
 		assert.equal(first.content[0].text, JSON.stringify(payload(first)));
 		assert.deepEqual(continued.details, { ...first.details, snapshotAt: continued.details.snapshotAt });
-		assert.equal(payload(await h.call({ batchId: first.details.batchId, cancel: true })).finished, true);
+		assert.ok(isFinishedPayload(payload(await h.call({ batchId: first.details.batchId, cancel: true }))));
 		assert.equal(h.loads(), loads);
 		assert.equal(starts, calls);
 	}
@@ -222,12 +228,11 @@ test("continuations preserve completed results and do not reload settings or adm
 test("blocked worker results return immediately without a waiting state or legacy response fields", async (t) => {
 	const h = completingHarness(t, async () => ({ status: "blocked", summary: ["Need a decision"], recommended_next_action: ["Provide context in a new contract"] }));
 	const result = payload(await h.call({ tasks: [task] }));
-	assert.equal(result.finished, true);
+	assert.ok(isFinishedPayload(result));
 	assert.equal(result.status, "partial");
-	assert.equal(result.tasks[0].status, "blocked");
 	assert.equal(result.result.results[0].status, "blocked");
-	assert.deepEqual(Object.keys(result).sort(), ["batchId", "finished", "next_action", "result", "status", "tasks"]);
-	assert.equal(payload(await h.call({ tasks: [task] })).finished, true);
+	assert.deepEqual(Object.keys(result).sort(), ["batchId", "result", "status"]);
+	assert.ok(isFinishedPayload(payload(await h.call({ tasks: [task] }))));
 });
 
 test("cancel waits for cleanup, cancels queued siblings and prevents new admission until released", async () => {
@@ -253,10 +258,10 @@ test("cancel waits for cleanup, cancels queued siblings and prevents new admissi
 		assert.equal(payload(await h.call({ tasks: [write] })).activeBatchId, blocked.activeBatchId);
 		cleanup.resolve();
 		const done = payload(await cancellation);
-		assert.equal(done.finished, true);
-		assert.ok(done.tasks.every((item: any) => item.status === "failed"));
-		assert.equal(payload(await first).finished, true);
-		assert.equal(payload(await h.call({ tasks: [write] })).finished, true);
+		assert.ok(isFinishedPayload(done));
+		assert.ok(done.result.results.every((item: any) => item.status === "failed"));
+		assert.ok(isFinishedPayload(payload(await first)));
+		assert.ok(isFinishedPayload(payload(await h.call({ tasks: [write] }))));
 		assert.equal(starts, 2);
 	} finally { cleanup.resolve(); await h.close(); }
 });
@@ -286,7 +291,7 @@ for (const mode of ["initial", "continue", "pre-continue"] as const) {
 			assert.equal(returned, false);
 			cleanup.resolve();
 			const done = payload(await invocation);
-			assert.equal(done.finished, true);
+			assert.ok(isFinishedPayload(done));
 			assert.equal(done.result.results[0].execution.cancelled, true);
 			await first;
 		} finally { cleanup.resolve(); await h.close(); }
@@ -305,7 +310,7 @@ test("one invalid directory scope rejects the entire batch before routing or sub
 	assert.deepEqual(result.validation_errors[1].errors, []);
 	assert.equal(h.loads(), 0);
 	assert.equal(starts, 0);
-	assert.equal(payload(await h.call({ tasks: [{ mode: "executor", preset: "normal", sessionMode: "fork", objective: "valid", allowedPaths: ["README.md"] }] })).finished, true);
+	assert.ok(isFinishedPayload(payload(await h.call({ tasks: [{ mode: "executor", preset: "normal", sessionMode: "fork", objective: "valid", allowedPaths: ["README.md"] }] }))));
 	assert.equal(starts, 1);
 });
 
@@ -327,7 +332,7 @@ test("a second start is rejected while the first still waits before completion",
 		assert.equal(firstReturned, false);
 		finish.resolve();
 		assert.equal(payload(await first).batchId, second.activeBatchId);
-		assert.equal(payload(await h.call({ tasks: [task] })).finished, true);
+		assert.ok(isFinishedPayload(payload(await h.call({ tasks: [task] }))));
 	} finally { finish.resolve(); await h.close(); }
 });
 
@@ -348,7 +353,7 @@ test("pre-aborted start admits no worker; completion  waits beyond 30 seconds", 
 		await Promise.resolve();
 		assert.equal(returned, false);
 		finish.resolve();
-		assert.equal(payload(await invocation).finished, true);
+		assert.ok(isFinishedPayload(payload(await invocation)));
 		assert.equal(starts, 1);
 	} finally { finish.resolve(); await h.close(); t.mock.timers.reset(); }
 });
@@ -374,7 +379,7 @@ test("session shutdown wakes an indefinite invocation only after cleanup complet
 		assert.equal(returned, false);
 		cleanup.resolve();
 		await closing;
-		assert.equal(payload(await invocation).finished, true);
+		assert.ok(isFinishedPayload(payload(await invocation)));
 		await assert.rejects(h.call({ tasks: [task] }), /会话已关闭/);
 	} finally { cleanup.resolve(); await h.close(); }
 });
@@ -393,7 +398,7 @@ test("task timeout wakes an indefinite tool wait and returns cleanup-complete fa
 		await running.promise;
 		t.mock.timers.tick(DEFAULT_OPTIONS.defaultTimeoutMs);
 		const done = payload(await result);
-		assert.equal(done.finished, true);
+		assert.ok(isFinishedPayload(done));
 		assert.equal(done.result.results[0].failure.category, "timeout");
 		assert.equal(done.result.results[0].execution.timed_out, true);
 	} finally { await h.close(); t.mock.timers.reset(); }
@@ -405,7 +410,6 @@ const batchResultFixture = {
 	failure: null,
 	summary: ["保留中文、空格  和换行\n第二行", 'Quotes: "fixture", path: C:\\fixture'],
 	changed_files: ["src/fixture.ts"],
-	observed_changed_files: ["src/fixture.ts", "tests/fixture.ts"],
 	validation: [{ command: "fixture test", result: "passed", details: "2 checks" }],
 	acceptance: [{ criterion: "preserve data", result: "passed", evidence: "fixture" }],
 	findings: [{ severity: "info", file: "src/fixture.ts", location: "1", problem: "fixture only", evidence: "none", impact: "none", recommendation: "none", confidence: 1 }],
@@ -417,9 +421,11 @@ const batchResultFixture = {
 test("final tool text includes control metadata within its byte budget", async (t) => {
 	const runtime = new WorkerRuntime(() => false);
 	t.after(() => runtime.dispose());
-	const batch = start(runtime, [writeTask("budget.ts")], async () => ({ status: "completed", summary: ["x".repeat(8000)] }));
+	const batch = start(runtime, [writeTask("budget.ts")], async () => ({ status: "completed", summary: ["x".repeat(8100)] }));
 	await runtime.wait(batch.id);
 	batch.maxOutputBytes = 8192;
+	// The result alone fits; only the counted envelope pushes it over budget.
+	assert.ok(Buffer.byteLength(JSON.stringify({ status: "completed", results: [{ status: "completed", summary: ["x".repeat(8100)] }] })) < batch.maxOutputBytes);
 	const response = batchResponse(batch);
 	assert.ok(Buffer.byteLength(response.content[0].text) <= batch.maxOutputBytes);
 	assert.equal(payload(response).batchId, batch.id);
@@ -433,11 +439,10 @@ test("single and multi batch JSON is compact and preserves fields and detached U
 	for (const count of [1, 2]) {
 		const batch = start(runtime, Array.from({ length: count }, (_, i) => writeTask(`fixture${i}.ts`)), async () => structuredClone(batchResultFixture));
 		await runtime.wait(batch.id);
+		const { execution: _execution, ...visible } = batchResultFixture;
 		const expectedPayload = {
-			batchId: batch.id, status: "completed", finished: true,
-			tasks: batch.tasks.map((item) => ({ taskId: item.id, status: "completed" })),
-			result: { status: "completed", results: Array(count).fill(batchResultFixture) },
-			next_action: "Review results and actual diff.",
+			batchId: batch.id, status: "completed",
+			result: { status: "completed", results: Array(count).fill(visible) },
 		};
 		const expectedDetails = { ...batchUiSnapshot(batch), payload: expectedPayload };
 		const beforeUi = structuredClone(batch.ui);
@@ -447,4 +452,69 @@ test("single and multi batch JSON is compact and preserves fields and detached U
 		assert.deepEqual(result.details, expectedDetails);
 		assert.deepEqual(batch.ui, beforeUi);
 	}
+});
+
+test("model-facing results drop completed execution and empty lists", () => {
+	const execution = { session_mode: "fork", resolved_preset: "normal", actual_model_id: "fixture/local", actual_thinking: "high", attempt: 1, usage: { input: 1, output: 2 }, exit_code: 0, timed_out: false, cancelled: false, warnings: [] as string[] };
+	const base = { status: "completed", execution, summary: ["done"], changed_files: [] as string[], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [] };
+	for (const mode of ["scout", "review", "advisor"]) {
+		assert.deepEqual(modelVisibleResult(base, mode), { status: "completed", summary: ["done"] }, mode);
+		// A read-only task's Git delta is the only evidence of an unexpected change: keep it.
+		assert.deepEqual(modelVisibleResult({ ...base, changed_files: ["a.ts"] }, mode).changed_files, ["a.ts"]);
+	}
+	assert.deepEqual(modelVisibleResult(base, "executor"), { status: "completed", summary: ["done"], changed_files: [] });
+	assert.deepEqual(modelVisibleResult({ ...base, changed_files: ["a.ts"] }, "executor").changed_files, ["a.ts"]);
+	assert.deepEqual(modelVisibleResult({ ...base, execution: { ...execution, warnings: ["w"] } }, "scout").execution, { warnings: ["w"] });
+	for (const status of ["blocked", "failed"]) {
+		const failure = { category: "worker_failed", reason: "x", retryable: false, next_action: "inspect" };
+		const visible = modelVisibleResult({ ...base, status, failure }, "executor");
+		assert.deepEqual(visible.execution, execution, status);
+		assert.deepEqual(visible.failure, failure);
+		assert.equal("recommended_next_action" in visible, false);
+	}
+	const clipped = modelVisibleResult({ ...base, truncated: true, omitted: { findings: 2 } }, "scout");
+	assert.deepEqual([clipped.status, clipped.truncated, clipped.omitted], ["completed", true, { findings: 2 }]);
+	assert.deepEqual(base.execution, execution, "input is not mutated");
+});
+
+test("finished replies drop the running envelope; unfinished replies keep it", async (t) => {
+	const runtime = new WorkerRuntime(() => false);
+	t.after(() => runtime.dispose());
+	const gate = deferred();
+	const batch = start(runtime, [writeTask("envelope.ts")], async () => { await gate.promise; return { status: "completed", summary: ["done"], changed_files: [] }; });
+	const running = payload(batchResponse(batch));
+	assert.deepEqual(Object.keys(running), ["batchId", "status", "finished", "tasks", "result", "next_action"]);
+	assert.equal(running.finished, false);
+	assert.equal(running.status, "running");
+	assert.deepEqual(running.tasks, [{ taskId: batch.tasks[0].id, status: "running" }]);
+	assert.equal(running.next_action, "Call worker({batchId}) to await completion, or worker({batchId, cancel:true}) to cancel and clean up. Active tasks retain path locks.");
+	gate.resolve();
+	await runtime.wait(batch.id);
+	const done = payload(batchResponse(batch));
+	assert.deepEqual(done, { batchId: batch.id, status: "completed", result: { status: "completed", results: [{ status: "completed", summary: ["done"], changed_files: [] }] } });
+});
+
+test("UI tasks keep model, thinking, preset, attempt and usage when the model copy drops execution", async (t) => {
+	const usage = { input: 42, output: 17, cacheRead: 1, cacheWrite: 0, contextTokens: 59, turns: 1 };
+	const h = completingHarness(t, async () => ({
+		status: "completed", summary: ["done"], changed_files: [],
+		execution: { session_mode: "fork", resolved_preset: "deep", resolved_model_id: "fixture/local", actual_model_id: "fixture/actual", actual_thinking: "xhigh", attempt: 1, usage, warnings: [] },
+	}));
+	const response = await h.call({ tasks: [task] });
+	const ui = response.details.tasks[0];
+	assert.deepEqual([ui.resolvedPreset, ui.modelId, ui.thinking, ui.attempt], ["deep", "fixture/actual", "xhigh", 1]);
+	assert.deepEqual(ui.usage, usage);
+	assert.equal(ui.result.execution.actual_model_id, "fixture/actual", "UI result keeps execution for history usage");
+	assert.deepEqual(ui.result.changed_files, []);
+	assert.deepEqual(payload(response).result.results[0], { status: "completed", summary: ["done"] });
+	assert.deepEqual(response.details.payload, payload(response));
+});
+
+test("minimal byte compression keeps the model-facing pruning", () => {
+	const long = { status: "completed", execution: { attempt: 1, warnings: [] }, summary: ["x".repeat(2000)], changed_files: [], findings: Array.from({ length: 10 }, () => "y".repeat(500)) };
+	const serialized = serializePayload({ status: "completed", results: [long] }, 3000, (result) => modelVisibleResult(result, "scout"));
+	const [item] = JSON.parse(serialized.text).results;
+	assert.equal(JSON.parse(serialized.text).truncated, true);
+	assert.equal(item.truncated, true);
+	for (const key of ["execution", "changed_files", "validation", "risks"]) assert.equal(key in item, false, key);
 });

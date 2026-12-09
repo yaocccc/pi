@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { until } from "./fixtures/helpers.ts";
+import { isFinishedPayload, until } from "./fixtures/helpers.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/parent.mjs", import.meta.url));
 const task = (objective = "hang") => ({ tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective }] });
@@ -130,9 +130,12 @@ test("model-free child returns blocked without interaction and next batch can ru
 	try {
 		await p.call("load");
 		const result = await p.call("call", { input: task("blocked") });
-		assert.equal(result.finished, true);
+		assert.ok(isFinishedPayload(result));
 		assert.equal(result.result.results[0].status, "blocked");
 		assert.equal(result.result.results[0].failure.category, "worker_blocked");
+		assert.ok(result.result.results[0].failure.next_action);
+		assert.equal(result.result.results[0].recommended_next_action, undefined, "failure guidance is not duplicated");
+		assert.deepEqual(result.result.results[0].execution.warnings, [], "blocked runs keep their full execution");
 		assertReleased(await p.call("stats"));
 		assert.equal((await p.call("call", { input: task("done") })).result.results[0].status, "completed");
 	} finally { await p.dispose(); repo.dispose(); }
@@ -197,7 +200,7 @@ for (const scenario of [
 		}
 		const result = await work;
 		const elapsed = Date.now() - started;
-		assert.equal(result.finished, true);
+		assert.ok(isFinishedPayload(result));
 		assert.equal(result.result.results[0].status, scenario.cancel ? "failed" : "completed");
 		if (scenario.cancel) assert.equal(result.result.results[0].execution.cancelled, true);
 		assert.ok(elapsed < 2_500, `no unnecessary three-second grace: ${elapsed}ms`);

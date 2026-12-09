@@ -28,11 +28,13 @@ export function createWorkerEventProgress(activities: WorkerUiActivity[], emit: 
 	let settledUsage = emptyWorkerUsage();
 	let streamUsage = emptyWorkerUsage();
 	let streamChars = 0;
+	let lastInput: number | undefined;
 	let currentTurn = 1;
 	let activeTurn = true;
 	const usageSnapshot = (): WorkerUsage => {
 		const usage = addWorkerUsage(settledUsage, streamUsage);
 		usage.turns = Math.max(settledUsage.turns, activeTurn ? currentTurn : 0);
+		if (lastInput !== undefined) usage.lastInput = lastInput;
 		return usage;
 	};
 	const upsertTool = (id: string, name: string, status: WorkerUiActivityStatus, detail?: string, contextSizeEstimate?: number) => {
@@ -73,6 +75,9 @@ export function createWorkerEventProgress(activities: WorkerUiActivity[], emit: 
 			const reported = event.message.usage != null ? messageUsage(event.message, 1) : {
 				...streamUsage, turns: 1, output: Math.max(streamUsage.output, estimateMessageTokens(event.message)),
 			};
+			// Only a per-call total proves the usage belongs to this call; Codex reports run totals.
+			const raw = event.message.usage;
+			lastInput = Number(raw?.totalTokens) > 0 ? reported.input + reported.cacheRead + reported.cacheWrite : undefined;
 			streamChars = 0;
 			settledUsage = addWorkerUsage(settledUsage, reported);
 			currentTurn = Math.max(currentTurn, settledUsage.turns);

@@ -39,7 +39,6 @@ func TestSidebarActionsAndHoverFollowTheme(t *testing.T) {
 		theme.Accent = tc.accent
 		for _, line := range []string{
 			NewSessionLabel(theme), SidebarHoverText("+ Add Project…", theme),
-			sidebarHistoryRow("Recent", 20, true, workbenchAccent(theme)),
 			ProjectCard("Project", "/project", 24, true, false, false, false, theme)[0],
 		} {
 			if !strings.Contains(line, tc.sgr) {

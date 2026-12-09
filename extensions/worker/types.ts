@@ -18,8 +18,6 @@ export interface WorkerTask {
 	allowedPaths?: string[];
 	forbiddenPaths?: string[];
 	acceptanceCriteria?: string[];
-	verificationCommands?: string[];
-	outputRequirements?: string[];
 	cwd?: string;
 }
 
@@ -91,6 +89,8 @@ export interface WorkerUsage {
 	cacheWrite: number;
 	contextTokens: number;
 	turns: number;
+	/** Full input of the latest completed model call; absent when the backend does not report it. */
+	lastInput?: number;
 }
 
 export interface WorkerUiActivity {

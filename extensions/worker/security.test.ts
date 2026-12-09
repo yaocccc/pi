@@ -6,6 +6,7 @@ import { join } from "node:path";
 import {
 	attributeChangedFiles,
 	changedSince,
+	concurrentAttributionRisk,
 	fileHash,
 	runCommand,
 	snapshotWorkspace,
@@ -142,7 +143,7 @@ test("dangling symlink boundaries are unknown and conflict conservatively", asyn
 	assert.equal(workerTasksConflict(writeTask(["dangling/**"]), writeTask(["other/**"]), root), true);
 });
 
-test("changed_files attribution preserves raw observations and only filters real overlap", async (t) => {
+test("changed_files attribution keeps the full delta alone and filters only real overlap", async (t) => {
 	const root = await workspace(t);
 	await mkdir(join(root, "packages", "a", "src"), { recursive: true });
 	await mkdir(join(root, "packages", "b", "src"), { recursive: true });
@@ -150,16 +151,22 @@ test("changed_files attribution preserves raw observations and only filters real
 	const observed = ["src/own.ts", "../b/src/sibling.ts", "../shared.ts"];
 
 	assert.deepEqual(filterChangedFilesToBoundary(task, root, observed), ["src/own.ts"]);
-	assert.deepEqual(attributeChangedFiles(task, root, observed, false), {
-		changedFiles: observed,
-		observedChangedFiles: observed,
-		attributedToDeclaredPaths: false,
-	});
-	assert.deepEqual(attributeChangedFiles(task, root, observed, true), {
-		changedFiles: ["src/own.ts"],
-		observedChangedFiles: observed,
-		attributedToDeclaredPaths: true,
-	});
+	const solo = attributeChangedFiles(task, root, observed, false);
+	assert.deepEqual(solo, { changedFiles: observed, attributedToDeclaredPaths: false, filteredOutCount: 0 });
+	assert.equal(concurrentAttributionRisk(solo), undefined);
+	const shared = attributeChangedFiles(task, root, observed, true);
+	assert.deepEqual(shared, { changedFiles: ["src/own.ts"], attributedToDeclaredPaths: true, filteredOutCount: 2 });
+	const risk = concurrentAttributionRisk(shared)!;
+	assert.match(risk, /^任务与兄弟写任务真实重叠并共享 Git worktree/);
+	assert.match(risk, /2 个范围外变更路径/);
+	assert.match(risk, /git status/);
+	assert.doesNotMatch(risk, /observed_changed_files/);
+	assert.equal(risk.split("。").filter(Boolean).length, 1);
+	const clean = attributeChangedFiles(task, root, ["src/own.ts"], true);
+	assert.deepEqual(clean, { changedFiles: ["src/own.ts"], attributedToDeclaredPaths: true, filteredOutCount: 0 });
+	const cleanRisk = concurrentAttributionRisk(clean)!;
+	assert.match(cleanRisk, /^任务与兄弟写任务真实重叠并共享 Git worktree/);
+	assert.doesNotMatch(cleanRisk, /范围外|observed_changed_files/);
 });
 
 test("changed-file filtering matches exact literal and glob guard semantics", async (t) => {

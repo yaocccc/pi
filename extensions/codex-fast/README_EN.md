@@ -40,7 +40,7 @@ Pi 1.5.2 supplies the SDK, `pi-tui` and `typebox`; you do not need this reposito
 
 The capability owns validation, legacy `fast`/`ultrafast` boolean migration, atomic persistence and provider-request `service_tier` mapping. It defaults to normal and leaves unrelated providers unchanged. Supply your own authentication and models.
 
-`codex-fast.json` lives in the current Pi agent directory, in the format `{"level":"fast"}`, supporting normal / fast / ultrafast. Only requests with provider=openai-codex, api=openai-codex-responses, and a non-array object payload are affected: normal leaves the payload unchanged (including any existing service_tier); fast uses priority; ultrafast uses ultrafast only for the exact model ID gpt-6-astra, falling back to priority for other models. The display always reflects the configured level.
+`codex-fast.json` lives in the current Pi agent directory, in the format `{"level":"fast"}`, supporting normal / fast / ultrafast. Only requests with provider=openai-codex, api=openai-codex-responses, and a non-array object payload are affected: normal leaves the payload unchanged (including any existing service_tier); fast uses priority; ultrafast uses ultrafast only when the model ID ends with `astra` (case-sensitive, e.g. gpt-6-astra), falling back to priority for other models. The display always reflects the configured level.
 
 Discover the `codex-fast` service with `getCapability<CodexFastService>(pi, CODEX_FAST_CAPABILITY)`:
 

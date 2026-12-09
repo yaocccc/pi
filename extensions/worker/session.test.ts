@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_OPTIONS, validateTask } from "./config.ts";
 import { THINKING_LEVELS } from "./api.ts";
-import { until } from "./fixtures/helpers.ts";
+import { isFinishedPayload, until } from "./fixtures/helpers.ts";
 import workerExtension, { validateWorkerInput } from "./index.ts";
 import { acquireSlot, baseExecution, createWorkerOwner, runPiWorker } from "./process.ts";
 import { buildTaskPrompt } from "./prompt.ts";
@@ -240,7 +240,7 @@ test("mixed queued tasks share admission snapshot; new tasks do not inherit it",
 	});
 	t.after(() => handlers.get("session_shutdown")({}));
 	const result = await tools.get("worker").execute("session-fixture", { tasks: [task, { ...task, sessionMode: "new" }, { ...task, sessionMode: "fork" }] }, undefined, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: manager });
-	assert.equal(JSON.parse(result.content[0].text).finished, true);
+	assert.ok(isFinishedPayload(JSON.parse(result.content[0].text)));
 	assert.equal(seen.length, 3);
 	assert.ok(seen[0]?.branchJsonl.includes("at-admission"));
 	assert.ok(!seen[0]?.branchJsonl.includes("after-admission"));
@@ -253,4 +253,38 @@ test("execution compaction preserves the fork indicator", () => {
 	for (const level of ["standard", "minimal"] as const) {
 		assert.equal(compactWorkerResult({ status: "completed", execution: baseExecution({ ...task, sessionMode: "fork" }, route, 1, []) }, level).execution.session_mode, "fork");
 	}
+});
+
+test("external-backend fork tasks never read the session and show their actual mode; pi fork keeps its snapshot", async (t) => {
+	const tools = new Map<string, any>();
+	const handlers = new Map<string, any>();
+	const oldDepth = process.env.PI_WORKER_DEPTH;
+	process.env.PI_WORKER_DEPTH = "0";
+	t.after(() => { if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth; });
+	const config = { ...DEFAULT_OPTIONS, maxConcurrentWorkers: 1, normal: { model: "fixture/local", thinking: "high" as const }, deep: { backend: "codex" as const, model: "gpt-test", thinking: "low" as const } };
+	const seen: Array<WorkerSessionSnapshot | undefined> = [];
+	workerExtension({ on: (event: string, handler: any) => handlers.set(event, handler), registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {}, events: { emit() {}, on() { return () => {}; } } } as any, {
+		loadRoutingConfig: () => ({ config, warnings: [], path: "fixture" }),
+		executeTask: async (...args) => { seen.push(args[9]); return { status: "completed", summary: ["fixture"] }; },
+	});
+	t.after(() => handlers.get("session_shutdown")({}));
+	const modelRegistry = { getAvailable: () => [{ provider: "fixture", id: "local", reasoning: true }] };
+	const external = { ...task, preset: "deep" as const };
+	// Only external forks: the session manager must not be touched at all.
+	const untouchable = new Proxy({}, { get: () => assert.fail("external fork read the parent session") });
+	const only = await tools.get("worker").execute("external-fork", { tasks: [external] }, undefined, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: untouchable, modelRegistry });
+	assert.ok(isFinishedPayload(JSON.parse(only.content[0].text)));
+	assert.equal(seen.length, 1);
+	assert.equal(seen[0], undefined);
+	assert.deepEqual(only.details.tasks.map((item: any) => item.sessionMode), ["new"]);
+	// Mixed batch: the pi fork still receives the snapshot.
+	seen.splice(0);
+	const manager = SessionManager.inMemory(process.cwd());
+	manager.appendMessage(message("mixed-parent"));
+	const mixed = await tools.get("worker").execute("mixed-fork", { tasks: [task, external] }, undefined, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: manager, modelRegistry });
+	assert.ok(isFinishedPayload(JSON.parse(mixed.content[0].text)));
+	const [piSnapshot, externalSnapshot] = [...seen];
+	assert.ok(piSnapshot?.branchJsonl.includes("mixed-parent"));
+	assert.equal(externalSnapshot, undefined);
+	assert.deepEqual(mixed.details.tasks.map((item: any) => item.sessionMode), ["fork", "new"]);
 });

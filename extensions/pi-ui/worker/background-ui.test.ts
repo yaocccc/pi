@@ -150,7 +150,8 @@ test("snapshots are detached and redact secrets while preserving routing IDs out
 	const payload = JSON.parse(response.content[0].text);
 	assert.equal(payload.result.truncated, true);
 	assert.equal(payload.batchId, batch.id);
-	assert.equal(payload.tasks[0].taskId, batch.tasks[0].id);
+	assert.equal("tasks" in payload, false);
+	assert.equal(response.details.tasks[0].result?.status, "completed");
 	assert.equal(response.details.originToolCallId, batch.ui.originToolCallId);
 	assert.equal(response.details.controlErrors![0].toolCallId, batch.ui.controlErrors[0].toolCallId);
 	assert.doesNotMatch(JSON.stringify(response), /password-fixture-hidden/);

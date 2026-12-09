@@ -22,11 +22,12 @@ export async function configureWorkerSettings(ctx: ExtensionContext, service: Se
 			try { parsed = JSON.parse(response); } catch { throw new SettingsError({ code: "invalid-config" }); }
 			if (parsed && typeof parsed === "object") {
 				// A frontend that only round-trips model/thinking must not erase mode overrides,
-				// nor the backend of a route it left untouched. An edited route is taken as sent.
+				// nor the backend of a route whose model it kept (thinking may change). A route
+				// with a changed model is taken as sent, i.e. as a pi route.
 				if (current.overrides && !Object.hasOwn(parsed, "overrides")) parsed.overrides = structuredClone(current.overrides);
 				for (const preset of PRESETS) {
 					const kept = current[preset], sent = parsed[preset];
-					if (kept.backend && sent && typeof sent === "object" && !Object.hasOwn(sent, "backend") && sent.model === kept.model && sent.thinking === kept.thinking) sent.backend = kept.backend;
+					if (kept.backend && sent && typeof sent === "object" && !Object.hasOwn(sent, "backend") && sent.model === kept.model) sent.backend = kept.backend;
 				}
 			}
 			draft = parseSettings(parsed);

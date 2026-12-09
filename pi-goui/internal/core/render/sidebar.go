@@ -54,6 +54,7 @@ type SidebarContext struct {
 	Todo                  []session.PlanStep
 	TodoScroll            int    // Rows back from the latest steps; zero follows the end.
 	TodoFrame             int    // Shared working-message animation frame.
+	TodoHovered           int    // Hovered step's absolute index plus one; zero for none.
 	NewHover              string // Pointer on the New session row: "chat", "more" or "".
 }
 type SidebarLayout struct {
@@ -232,7 +233,7 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 		if i < len(ctx.HistoryDepth) {
 			depth = ctx.HistoryDepth[i]
 		}
-		line := sidebarHistoryRow(ctx.History[i], contentWidth, hovered, accent, depth)
+		line := sidebarHistoryRow(ctx.History[i], contentWidth, depth)
 
 		if scrollbar {
 			visibleRows := historyRows
@@ -243,6 +244,9 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 				mark = "┃"
 			}
 			line += strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(line))+1) + ScrollbarMark(mark)
+		}
+		if hovered {
+			line = rowHighlight(line, inner)
 		}
 		rows = append(rows, cell(line))
 	}
@@ -308,6 +312,9 @@ func Sidebar(state session.State, sessions []SessionRow, theme config.Theme, wid
 					bar = "┃"
 				}
 				line += strings.Repeat(" ", max(0, contentWidth-ansi.StringWidth(line))+1) + ScrollbarMark(bar)
+			}
+			if ctx.TodoHovered == layout.TodoOffset+row+1 {
+				line = rowHighlight(line, inner)
 			}
 			rows = append(rows, cell(line))
 		}

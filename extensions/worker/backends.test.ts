@@ -78,7 +78,7 @@ test("claude stream becomes pi events in pi order with the stream's exact usage"
 		"start", "assistant:stop",
 	]);
 	const total = records.at(-1).usage;
-	assert.deepEqual(usage, { input: total.input_tokens, output: total.output_tokens, cacheRead: total.cache_read_input_tokens, cacheWrite: total.cache_creation_input_tokens, contextTokens: 2 + 11 + 23100 + 2124, turns: 2 });
+	assert.deepEqual(usage, { input: total.input_tokens, output: total.output_tokens, cacheRead: total.cache_read_input_tokens, cacheWrite: total.cache_creation_input_tokens, contextTokens: 2 + 11 + 23100 + 2124, turns: 2, lastInput: 2 + 23100 + 2124 });
 	assert.equal(toolCalls, 2);
 	const first = events[1].message;
 	assert.deepEqual(first.content.map((part: any) => [part.type, part.name, part.arguments?.command]), [["toolCall", "Bash", "cat a.txt"], ["toolCall", "Bash", "cat b.txt"]]);
@@ -135,11 +135,14 @@ test("an external task runs end to end; fork is reported as the new session it a
 	process.env.PATH = `${bin}${path.delimiter}${oldPath ?? ""}`;
 	const preset = { backend: "codex" as const, model: "gpt-test", thinking: "low" as const };
 	const config: RoutingConfig = { ...DEFAULT_OPTIONS, normal: preset, deep: preset };
-	const ctx = { cwd, sessionManager: { getBranch: () => [] }, modelRegistry: { getAvailable: () => [] } } as any;
+	// An external fork never reads the parent session.
+	const sessionManager = new Proxy({}, { get: () => assert.fail("external fork read the parent session") });
+	const ctx = { cwd, sessionManager, modelRegistry: { getAvailable: () => [] } } as any;
 	const patches: any[] = [];
 	const result = await executeTask({ mode: "scout", sessionMode: "fork", objective: "inspect", preset: "normal" }, config, [], ctx, undefined, (patch) => patches.push(patch));
 	assert.equal(result.status, "completed", JSON.stringify(result.failure));
 	assert.deepEqual(result.summary, ["fixture"]);
+	assert.deepEqual(result.recommended_next_action, [], "no host placeholder when the child gives none");
 	// The CLI was really launched read-only, and its contract names the session it got.
 	assert.deepEqual(result.findings.slice(0, 6), ["exec", "--json", "--ephemeral", "--skip-git-repo-check", "-s", "read-only"]);
 	assert.match(result.findings.at(-1), /^[^{]*只读[\s\S]*"mode":"scout","sessionMode":"new","objective":"inspect"/);
@@ -150,6 +153,77 @@ test("an external task runs end to end; fork is reported as the new session it a
 	assert.ok(result.execution.route_reason.includes(result.risks[0]));
 	assert.deepEqual({ ...result.execution.usage, turns: 0 }, { input: 600, output: 50, cacheRead: 400, cacheWrite: 0, contextTokens: 0, turns: 0 });
 	assert.ok(patches.some((patch) => patch.modelId === "codex/gpt-test"));
+	assert.ok(patches.some((patch) => patch.sessionMode === "new"));
 	assert.equal(patches.filter((patch) => patch.toolCalls !== undefined).at(-1).toolCalls, 2);
 	assert.equal(result.transcript.incomplete, undefined);
+});
+
+test("claude usage: null is empty and an output-only delta keeps input and cache counts", () => {
+	const text = (id: string, usage: unknown) => ({ type: "assistant", message: { id, content: [{ type: "text", text: "x" }], usage } });
+	const delta = (usage: unknown) => ({ type: "stream_event", event: { type: "message_delta", usage } });
+	const stop = { type: "stream_event", event: { type: "message_stop" } };
+	for (const records of [[text("a", null)], [text("a", null), delta(null), stop], [text("a", "bad"), delta({ output_tokens: 3 }), stop]]) {
+		const { usage } = translateAll("claude", records);
+		assert.equal(usage.input + usage.cacheRead + usage.cacheWrite, 0);
+	}
+	const merged = translateAll("claude", [text("a", { input_tokens: 2, output_tokens: 1, cache_read_input_tokens: 100, cache_creation_input_tokens: 50 }), delta({ output_tokens: 30 }), stop]);
+	assert.deepEqual(lastAssistant(merged.events).usage, { input: 2, output: 30, cacheRead: 100, cacheWrite: 50, totalTokens: 182 });
+});
+
+test("codex: an error after the answer fails a stream that ends without a terminal turn record", () => {
+	const answer = { type: "item.completed", item: { id: "a", type: "agent_message", text: "{\"status\":\"completed\"}" } };
+	const lost = translateAll("codex", [answer, { type: "error", message: "stream disconnected" }]);
+	assert.deepEqual([lastAssistant(lost.events).stopReason, lastAssistant(lost.events).errorMessage], ["error", "stream disconnected"]);
+	// A recovered transient error does not fail a completed turn.
+	const recovered = translateAll("codex", [{ type: "error", message: "Reconnecting... 1/5" }, answer, { type: "turn.completed", usage: {} }]);
+	assert.deepEqual([lastAssistant(recovered.events).stopReason, lastAssistant(recovered.events).errorMessage], ["stop", undefined]);
+});
+
+// Model-free stand-in CLI on PATH: a node script printing fixed records, run through executeTask.
+async function runFakeCli(t: any, backend: "codex" | "claude", script: string, task: Partial<WorkerTask> = {}) {
+	settingsFile(t);
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "worker-backend-"));
+	const bin = fs.mkdtempSync(path.join(os.tmpdir(), "worker-backend-bin-"));
+	const oldPath = process.env.PATH;
+	t.after(() => { process.env.PATH = oldPath; fs.rmSync(cwd, { recursive: true, force: true }); fs.rmSync(bin, { recursive: true, force: true }); });
+	execFileSync("git", ["init", "-q"], { cwd });
+	fs.writeFileSync(path.join(bin, backend), `#!${process.execPath}\nconst emit = (record) => console.log(JSON.stringify(record));\n${script}\n`, { mode: 0o700 });
+	process.env.PATH = `${bin}${path.delimiter}${oldPath ?? ""}`;
+	const preset = { backend, model: "m-test", thinking: "low" as const };
+	const ctx = { cwd, sessionManager: { getBranch: () => [] }, modelRegistry: { getAvailable: () => [] } } as any;
+	return executeTask({ mode: "scout", sessionMode: "new", objective: "inspect", preset: "normal", ...task }, { ...DEFAULT_OPTIONS, normal: preset, deep: preset }, [], ctx, undefined);
+}
+const ANSWER = JSON.stringify(JSON.stringify({ status: "completed", summary: ["ok"] }));
+const CLAUDE_ANSWER = `emit({ type: "assistant", message: { id: "m", content: [{ type: "text", text: ${ANSWER} }], usage: null } }); emit({ type: "result", subtype: "success", is_error: false });`;
+
+test("a close-time flush failure ends the task as a protocol failure instead of crashing", async (t) => {
+	// A tool name the progress projection cannot render, left buffered until the process closes.
+	const result = await runFakeCli(t, "claude", `emit({ type: "assistant", message: { id: "m", content: [{ type: "tool_use", id: "t1", name: 7, input: {} }] } });`);
+	assert.equal(result.status, "failed");
+	assert.match(result.failure.reason, /Worker 协议事件无效/);
+	assert.deepEqual([result.transcript.incomplete, result.transcript.error], [true, "protocol_error"]);
+});
+
+test("a CLI that fails only on stderr reports a bounded stderr tail", async (t) => {
+	const result = await runFakeCli(t, "claude", `process.stderr.write("noise ".repeat(1000) + "\\nOAuth token has expired. Please run /login\\n"); process.exit(1);`);
+	assert.notEqual(result.status, "completed");
+	assert.equal(result.failure.category, "process_exit");
+	assert.match(result.failure.reason, /Worker 子进程异常退出 \[code=EXIT_1[^\]]*\]: [a-z ]*OAuth token has expired\. Please run \/login$/);
+	assert.ok(Buffer.byteLength(result.failure.reason) < 600, result.failure.reason);
+});
+
+test("codex: an answer followed by an error and a bare end is a failure carrying the error", async (t) => {
+	const result = await runFakeCli(t, "codex", `emit({ type: "turn.started" }); emit({ type: "item.completed", item: { id: "a", type: "agent_message", text: ${ANSWER} } }); emit({ type: "error", message: "stream disconnected before completion" });`);
+	assert.equal(result.status, "failed");
+	assert.match(result.failure.reason, /stream disconnected before completion/);
+});
+
+test("external results state the permissions the CLI did not enforce", async (t) => {
+	const readOnly = await runFakeCli(t, "claude", CLAUDE_ANSWER, { mode: "review" });
+	assert.equal(readOnly.status, "completed", JSON.stringify(readOnly.failure));
+	assert.ok(readOnly.risks.some((risk: string) => /claude 后端只读模式仅禁用了编辑工具，Bash 未受限/.test(risk)), JSON.stringify(readOnly.risks));
+	const executor = await runFakeCli(t, "codex", `await import(${JSON.stringify(fixture("codex-cli.mjs"))});`, { mode: "executor", allowedPaths: ["a.txt"] });
+	assert.equal(executor.status, "completed", JSON.stringify(executor.failure));
+	assert.ok(executor.risks.some((risk: string) => /codex 后端未强制 allowedPaths\/forbiddenPaths，实际修改以 changed_files 为准/.test(risk)), JSON.stringify(executor.risks));
+	assert.ok(!executor.risks.some((risk: string) => /只读模式/.test(risk)));
 });

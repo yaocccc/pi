@@ -99,6 +99,7 @@ func (m *Model) applySingleEvent(t *tab, event rpc.Event) (cmds []tea.Cmd, rende
 	if t.state.Apply(event.Data) {
 		cmds = append(cmds, m.refresh(t))
 	}
+	cmds = append(cmds, m.contextStatsEvent(t, env.Type))
 	t.invalidateStream()
 	if env.Type == "message_start" || env.Type == "message_end" {
 		renderNow = t.confirmPromptEcho()

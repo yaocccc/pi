@@ -14,7 +14,7 @@ npm ci --prefix "$SRC"
 pi install "$SRC"
 ```
 
-[package.json](package.json) declares entries in `pi.extensions`. Installation registers the local package without copying the author's settings, upgrading global Pi, or installing other packages from the root settings. Authenticate with `/login` in native Pi first; configure all three Worker model presets yourself.
+[package.json](package.json) declares entries in `pi.extensions`. Installation registers the local package without copying the author's settings, upgrading global Pi, or installing other packages from the root settings. Authenticate with `/login` in native Pi first; configure both Worker model presets (normal/deep) yourself.
 
 If Pi already discovers the code in the agent's `extensions/`, do not also `pi install` or load it explicitly. Pi discovers top-level .ts files and directories containing index.ts; internal entries, maintenance helpers, and tests are not additional extensions.
 
