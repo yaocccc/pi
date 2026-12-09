@@ -10,7 +10,7 @@ import { until } from "./fixtures/helpers.ts";
 import { gitChangedPaths, runCommand } from "./security.ts";
 import type { ChildProgress, Route, RoutingConfig, WorkerTask } from "./types.ts";
 
-const route: Route = { requestedPreset: "fast", resolvedPreset: "fast", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 const launch = (owner: WorkerOwner, scenario: string, signal?: AbortSignal, timeout = 10_000, progress?: (progress: ChildProgress) => void) => runPiWorker(
 	{ mode: "scout", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", signal, timeout, 1, progress,
@@ -139,7 +139,7 @@ test("normal leader exit reaps resistant descendants before releasing ownership 
 				process.stdout.write(JSON.stringify(message)+"\\n", () => process.exit(0));
 			});
 		`;
-		const work = runPiWorker({ mode: "scout", preset: "fast", sessionMode: "new", objective: "descendants" }, route, process.cwd(), "fixture", "fixture", controller.signal, 8_000, 1, (progress) => {
+		const work = runPiWorker({ mode: "scout", preset: "normal", sessionMode: "new", objective: "descendants" }, route, process.cwd(), "fixture", "fixture", controller.signal, 8_000, 1, (progress) => {
 			if (pipes === "cancel" && progress.phase === "清理子进程") controller.abort();
 		}, {
 			owner, invocation: { command: process.execPath, args: ["-e", script] },
@@ -309,9 +309,9 @@ test("parallel Git checks wait for every command cleanup and reject failed evide
 test("preflight failures preserve category, routing metadata and result shape without launching a worker", async (t) => {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "worker-preflight-"));
 	t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-	const task: WorkerTask = { mode: "scout", sessionMode: "fork", objective: "inspect", preset: "fast" };
+	const task: WorkerTask = { mode: "scout", sessionMode: "fork", objective: "inspect", preset: "normal" };
 	const preset = { model: "fixture/model", thinking: "high" as const };
-	const config: RoutingConfig = { ...DEFAULT_OPTIONS, fast: preset, normal: preset, deep: preset };
+	const config: RoutingConfig = { ...DEFAULT_OPTIONS, normal: preset, deep: preset };
 	for (const available of [false, true]) {
 		const ctx = { cwd, sessionManager: { getBranch: () => [] }, modelRegistry: { getAvailable: () => available ? [{ provider: "fixture", id: "model", reasoning: true }] : [] } } as any;
 		const result = await executeTask(task, config, ["warning"], ctx, undefined);
@@ -321,8 +321,8 @@ test("preflight failures preserve category, routing metadata and result shape wi
 		assert.deepEqual(result.summary, [result.failure.reason]);
 		assert.deepEqual(result.recommended_next_action, [result.failure.next_action]);
 		assert.equal(result.execution.attempt, 0);
-		assert.equal(result.execution.requested_preset, "fast");
-		assert.equal(result.execution.resolved_preset, available ? "fast" : null);
+		assert.equal(result.execution.requested_preset, "normal");
+		assert.equal(result.execution.resolved_preset, available ? "normal" : null);
 		assert.equal(result.execution.resolved_model_id, available ? "fixture/model" : null);
 		assert.deepEqual(result.execution.warnings, ["warning"]);
 		for (const key of ["changed_files", "observed_changed_files", "validation", "acceptance", "findings", "risks", "out_of_scope"]) {

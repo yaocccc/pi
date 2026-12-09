@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { compactWorkerResult } from "./data.ts";
 import { InputSchema, TOOL_DESCRIPTION } from "./index.ts";
 import { buildTaskPrompt, workerPromptBody } from "./prompt.ts";
 import type { WorkerTask } from "./types.ts";
@@ -24,7 +25,7 @@ test("minimal task prompts omit empty context and host-owned route metadata", ()
 
 test("compact contracts preserve all supplied evidence, boundaries and relative existing changes", () => {
 	const task: WorkerTask = {
-		mode: "implement", objective: "Implement\nwith evidence", sessionMode: "fork", preset: "deep",
+		mode: "executor", objective: "Implement\nwith evidence", sessionMode: "fork", preset: "deep",
 		context: 'Keep  spaces and "quotes"\n二行', relevantFiles: ["/external/hint.ts"],
 		allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"],
 		acceptanceCriteria: ["preserve API"], verificationCommands: ["npm test"], outputRequirements: ["report uncertainty"],
@@ -47,7 +48,7 @@ test("always-loaded tool metadata and worker system prompt stay within compact b
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 	});
-	const modes = ["scout", "implement", "test", "review", "fix"] as const;
+	const modes = ["scout", "executor", "review", "advisor"] as const;
 	for (const mode of modes) {
 		const body = workerPromptBody(mode);
 		assert.ok(Buffer.byteLength(body) <= 3600, `${mode} prompt budget`);
@@ -69,8 +70,8 @@ test("role resources do not depend on the current agent installation directory",
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 	});
-	const role = fs.readFileSync(new URL("./agents/fix.md", import.meta.url), "utf8").trim();
-	assert.ok(workerPromptBody("fix").includes(role));
+	const role = fs.readFileSync(new URL("./agents/executor.md", import.meta.url), "utf8").trim();
+	assert.ok(workerPromptBody("executor").includes(role));
 });
 
 test("dispatch instructions preserve session, authority and routing guidance within budget", () => {
@@ -84,7 +85,13 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.doesNotMatch(skill, /thinking|worker-settings\.json|思考强度/i);
 	assert.doesNotMatch(skill, /manual|automaticDelegationEnabled/);
 	assert.deepEqual(Object.keys(InputSchema.properties).sort(), ["batchId", "cancel", "tasks"]);
-	assert.match(skill, /implement\/test\/fix 均要求非空 `allowedPaths`/);
+	assert.match(skill, /`executor`：.*须有非空 `allowedPaths`，只跑测试时也是/);
+	assert.match(skill, /`advisor`：只读顾问，出实施方案/);
+	// The advisor prompt states the host limits its plan must fit; keep the two in step.
+	const advisor = fs.readFileSync(new URL("./agents/advisor.md", import.meta.url), "utf8");
+	const kept = compactWorkerResult({ status: "completed", recommended_next_action: Array.from({ length: 20 }, (_, step) => ({ objective: `step ${step}` })) }).recommended_next_action;
+	assert.match(advisor, new RegExp(`至多 ${kept.length} 个可独立派发、可验收的步骤，按执行顺序写入 recommended_next_action`));
+	assert.deepEqual(kept[0], { objective: "step 0" });
 	assert.match(skill, /Worker 不自动加载 skills 或项目上下文文件/);
 	assert.match(skill, /不默认追加 Review/);
 });

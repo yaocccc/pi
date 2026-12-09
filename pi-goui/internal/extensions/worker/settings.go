@@ -9,7 +9,6 @@ type PresetSettings struct {
 }
 type RoutingSettings struct {
 	Version              int            `json:"version"`
-	Fast                 PresetSettings `json:"fast"`
 	Normal               PresetSettings `json:"normal"`
 	Deep                 PresetSettings `json:"deep"`
 	MaxConcurrentWorkers int            `json:"maxConcurrentWorkers"`

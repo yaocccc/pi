@@ -13,8 +13,8 @@ test("child invocation explicitly loads the module-local guard independently of 
 	process.argv[1] = fileURLToPath(new URL("./fixtures/session-probe.mjs", import.meta.url));
 	t.after(() => { process.argv[1] = originalArgv; fs.rmSync(root, { recursive: true, force: true }); });
 	const child = await runPiWorker(
-		{ mode: "fix", preset: "normal", sessionMode: "new", objective: "probe", allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"] },
-		{ requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] }, root, "system", "prompt", undefined, 5000, 1, undefined,
+		{ mode: "executor", preset: "normal", sessionMode: "new", objective: "probe", allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"] },
+		{ requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] }, root, "system", "prompt", undefined, 5000, 1, undefined,
 		{ owner: createWorkerOwner(), transcriptRoot: path.join(root, "recordings") },
 	);
 	assert.equal(child.exitCode, 0, child.stderr);
@@ -24,7 +24,7 @@ test("child invocation explicitly loads the module-local guard independently of 
 	assert.equal(report.args[index + 1], fileURLToPath(new URL("./guard-entry.ts", import.meta.url)));
 	assert.ok(fs.existsSync(report.args[index + 1]));
 	assert.equal(report.env.PI_WORKER_DEPTH, "1");
-	assert.equal(report.env.PI_WORKER_MODE, "fix");
+	assert.equal(report.env.PI_WORKER_MODE, "executor");
 	assert.deepEqual(JSON.parse(report.env.PI_WORKER_ALLOWED_PATHS), ["src/**"]);
 	assert.deepEqual(JSON.parse(report.env.PI_WORKER_FORBIDDEN_PATHS), ["src/private.ts"]);
 	assert.ok(report.args.includes("--no-skills"));

@@ -23,11 +23,13 @@ UI 可选，执行与校验仍归能力层；不支持的交互必须不可用�
 
 ## 调度契约
 
-[SKILL.md](SKILL.md) 定义委派策略。每次启动子进程前，`prompt.ts` 从实际模块所在目录注入 `agents/worker.md` 及 `agents/{mode}.md`（scout/implement/test/review/fix），不依赖 agent 目录中的固定安装路径；缺失即失败，复制时不可丢弃。配置和历史仍归 agent 目录。提示修改只影响后续任务；任务契约独立传入。
+[SKILL.md](SKILL.md) 定义委派策略。每次启动子进程前，`prompt.ts` 从实际模块所在目录注入 `agents/worker.md` 及 `agents/{mode}.md`（scout/executor/review/advisor），不依赖 agent 目录中的固定安装路径；缺失即失败，复制时不可丢弃。配置和历史仍归 agent 目录。提示修改只影响后续任务；任务契约独立传入。
 
-每任务必须提供 objective、mode、显式 `preset: fast|normal|deep` 和 `sessionMode: new|fork`，由调度模型选择，不需例行询问用户。可选 title 是简短有意义的标签；空缺时显示完整 objective，不改变执行目标。
+四个 mode：`scout` 只读调查，`review` 只读审查，`advisor` 只读顾问（出实施方案并拆成可派发的步骤，或为疑难问题定根因与取舍；不实现），`executor` 是唯一的写模式，按方案执行：实现、定向修复和运行或补充测试。原先的 `implement`、`fix`、`test` 已合并为 `executor`；任务或 `overrides` 中再使用这三个名称会被拒绝。要让顾问使用更强的模型，为 `overrides.advisor` 的各档配置路由。
+
+每任务必须提供 objective、mode、显式 `preset: normal|deep` 和 `sessionMode: new|fork`，由调度模型选择，不需例行询问用户。可选 title 是简短有意义的标签；空缺时显示完整 objective，不改变执行目标。
 ~~~js
-worker({ tasks: [{ mode: "scout", objective: "Trace the call chain", preset: "fast", sessionMode: "fork" }] })
+worker({ tasks: [{ mode: "scout", objective: "Trace the call chain", preset: "normal", sessionMode: "fork" }] })
 worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
@@ -49,9 +51,39 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 ## 设置与进度
 
-可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 fast/normal/deep 模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位、启用开关或 manual 参数。运行默认项：并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
+可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位、启用开关或 manual 参数。运行默认项：并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
 
-首次没有配置文件时，设置界面提供模型为空、Thinking 为 off 的未保存草稿。分别为 fast/normal/deep 选择可用模型和兼容 Thinking，再保存；取消不创建文件。执行任务仍要求完整配置；已有损坏配置报错并保留原文件，不会作为首次安装重置。
+原先的 `fast` 档已移除：任务里的 `preset: "fast"` 被拒绝；旧配置文件中的 `fast` 和 `overrides.*.fast` 在加载时删除并写回，设置保存接口则拒绝带 `fast` 的配置。
+
+可选 `overrides` 按 `mode × preset` 覆盖路由，例如让 `review + deep` 使用另一模型；每项须是完整的 model/thinking 对，未覆盖的组合沿用该 preset 的路由。工具参数不变，任务仍只填 `mode` 和 `preset`：
+~~~jsonc
+"overrides": { "review": { "deep": { "model": "provider/other-model", "thinking": "high" } } }
+~~~
+保存时覆盖项与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.review.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
+
+每条路由（两档及每个覆盖项）可带可选 `backend`，由另一个本机 CLI 执行该路由；缺省为 `pi`：
+
+~~~jsonc
+"deep": { "backend": "codex", "model": "<codex 模型名>", "thinking": "high" },
+"overrides": { "review": { "deep": { "backend": "claude", "model": "opus", "thinking": "max" } } }
+~~~
+
+| backend | 调用 | model | thinking |
+| --- | --- | --- | --- |
+| `pi`（缺省） | `pi --mode json --print` | 模型注册表中的 `provider/id` | 由模型决定 |
+| `codex` | `codex exec --json` | 该 CLI 的模型名 | minimal / low / medium / high / xhigh |
+| `claude` | `claude -p --output-format stream-json` | 该 CLI 的模型名或别名 | low / medium / high / xhigh / max |
+
+外部后端使用各自 CLI 的登录、配置和项目说明文件；CLI 须已安装并登录，未登录或模型名、Thinking 不被该模型接受时，任务以该 CLI 的报错失败。外部模型不在 pi 的模型注册表中，保存时只校验 Thinking 取值，不校验模型名。与 pi 后端的差异：
+
+- **不校验写入范围**：写模式 executor 以 `codex -s danger-full-access`、`claude --permission-mode bypassPermissions` 运行，allowedPaths/forbiddenPaths 只写入任务契约，不在写入前拦截；宿主仍按 Git 快照报告 changed_files。
+- 只读模式（scout/review/advisor）仍只读：`codex -s read-only`（同时无网络）、`claude` 禁用 Edit/Write/NotebookEdit。
+- **不支持 fork**：fork 任务按 new 执行，不继承主会话上下文；结果的 session_mode 为 new，并在 risks 中说明。
+- 进度、用量和记录由 CLI 输出换算为同一事件格式。codex 只在结束时报告整次运行的用量，不提供上下文大小。
+
+原生 TUI 的路由菜单可切换后端；切换后需重新填写模型。pi-goui 只编辑 model/thinking：未改动的路由保留原 backend，在其中改过的路由按 pi 路由保存。
+
+首次没有配置文件时，设置界面提供模型为空、Thinking 为 off 的未保存草稿。分别为 normal/deep 选择可用模型和兼容 Thinking，再保存；取消不创建文件。执行任务仍要求完整配置；已有损坏配置报错并保留原文件，不会作为首次安装重置。
 
 结果字段达到数量上限时带 `truncated: true` 和 `omitted` 省略计数（`.bytes`/`.keys` 表示文本字节/对象字段裁剪）；明确失败及高严重度项优先保留。后续字节压缩保留截断提示，完整输出可通过现有 Worker transcript 入口查看。
 
@@ -76,12 +108,12 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 ~~~
 
 ~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"fast\":{\"model\":\"provider/model\",\"thinking\":\"low\"},\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"fast\":{\"model\":\"provider/model\",\"thinking\":\"low\"},\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
+{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
 ~~~
 
-解析 placeholder：config 为草稿，original 为已提交基线，models 给出精确 ID/Thinking 选项，error 可选。示例模型只是占位符，不是默认值。返回**整个配置的 JSON 字符串**，不加包装：
+解析 placeholder：config 为草稿，original 为已提交基线，models 给出精确 ID/Thinking 选项，error 可选。示例模型只是占位符，不是默认值。返回**整个配置的 JSON 字符串**，不加包装；config 可能带 `overrides`，响应省略该键时保留已有覆盖，带该键时以响应为准：
 ~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"fast\":{\"model\":\"provider/model\",\"thinking\":\"low\"},\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
+{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
 ~~~
 
 ~~~json

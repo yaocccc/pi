@@ -98,7 +98,7 @@ test("worker details omit batch and scheduling rows while retaining task and tim
 		kind: "worker-ui", batchId, startedAt: 1, limit: 1, total: 1, completed: 0,
 		controlErrors: [{ toolCallId: "call-1", message: "真正控制错误" }],
 		tasks: [{
-			index: 0, mode: "scout", objective: "保留目标", status: "running", requestedPreset: "fast", attempt: 0,
+			index: 0, mode: "scout", objective: "保留目标", status: "running", requestedPreset: "normal", attempt: 0,
 			phase: "等待执行槽位", phaseCode: "waiting_slot", activities: [
 				{ id: "phase:slot", type: "phase", phaseCode: "waiting_slot", status: "running", label: "等待执行槽位", at: 1 },
 				{ id: "phase:timeout", type: "phase", phaseCode: "timed_out", status: "failed", label: "等待执行槽位超时", at: 2 },
@@ -126,7 +126,7 @@ test("worker details retain status icons and render session icons in the preset 
 				kind: "worker-ui", startedAt: 1, limit: 1, total: 1, completed: 0,
 				tasks: [{
 					index: 0, mode: "scout", objective: "inspect", status, sessionMode,
-					requestedPreset: "fast", attempt: 0, phase: "fixture", toolCalls: 0,
+					requestedPreset: "normal", attempt: 0, phase: "fixture", toolCalls: 0,
 					activities: [{ id: "thinking:1", type: "thinking", status: "completed", label: "思考", detail: "hidden Worker thinking", at: 1 }],
 					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextTokens: 0, turns: 0 },
 				}],
@@ -140,10 +140,10 @@ test("worker details retain status icons and render session icons in the preset 
 					assert.equal(details.tasks[0].activities[0].detail, "hidden Worker thinking", "hide presentation, not recorded activity");
 					const icon = sessionMode === "fork" ? "" : "󰐖";
 					const statusIcon = { queued: "○", running: "◌", completed: "✓", blocked: "!", failed: "✗" }[status];
-					assert.ok(header.startsWith(`${statusIcon} scout ${icon} · fast`), `${sessionMode}/${status}/${expanded}/${snapshot}: ${header}`);
+					assert.ok(header.startsWith(`${statusIcon} scout ${icon} · normal`), `${sessionMode}/${status}/${expanded}/${snapshot}: ${header}`);
 					assert.ok(!header.includes(` · ${icon}`), "session icon must not be a dot-separated runtime field");
 					assert.equal(colors.find(([, text]) => text === icon)?.[0], "muted");
-					assert.equal(colors.find(([, text]) => text.startsWith(" · fast"))?.[0], "muted");
+					assert.equal(colors.find(([, text]) => text.startsWith(" · normal"))?.[0], "muted");
 				}
 			}
 		}
@@ -163,7 +163,7 @@ test("worker details prefer title and fall back to the complete objective", () =
 			mode: "scout",
 			objective,
 			status: "queued",
-			requestedPreset: "fast",
+			requestedPreset: "normal",
 			attempt: 0,
 			phase: "等待执行",
 			activities: [],
@@ -188,7 +188,7 @@ test("worker details prefer title and fall back to the complete objective", () =
 test("result compaction preserves every field's standard and minimal limits", () => {
 	const limits = {
 		summary: [4, 2], changed_files: [50, 20], validation: [8, 3], acceptance: [8, 3],
-		findings: [10, 4], risks: [6, 3], out_of_scope: [4, 2], recommended_next_action: [4, 2],
+		findings: [10, 4], risks: [6, 3], out_of_scope: [4, 2], recommended_next_action: [8, 2],
 	};
 	const source = {
 		status: "completed", extra: "omitted",
@@ -214,7 +214,7 @@ test("result compaction preserves every field's standard and minimal limits", ()
 
 test("both compaction levels preserve fixed execution diagnostics through serialization", () => {
 	const execution = {
-		resolved_preset: "fast", actual_model_id: "fixture/local", actual_thinking: "high", attempt: 1,
+		resolved_preset: "normal", actual_model_id: "fixture/local", actual_thinking: "high", attempt: 1,
 		usage: { input: 42, output: 17, cacheRead: 0, cacheWrite: 0, turns: 1 }, exit_code: 1,
 		timed_out: false, cancelled: true,
 		termination: { stage: "process", code: "session_shutdown", source: "session_shutdown", parentPid: 1, workerPid: 2, ownerId: "fixture" },

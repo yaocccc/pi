@@ -11,8 +11,8 @@ export const WORKER_CWD_ENV = "PI_WORKER_CWD";
 export const WORKER_ALLOWED_PATHS_ENV = "PI_WORKER_ALLOWED_PATHS";
 export const WORKER_FORBIDDEN_PATHS_ENV = "PI_WORKER_FORBIDDEN_PATHS";
 
-const MODES = new Set<WorkerMode>(["scout", "implement", "test", "review", "fix"]);
-const WRITE_MODES = new Set<WorkerMode>(["implement", "test", "fix"]);
+const MODES = new Set<WorkerMode>(["scout", "executor", "review", "advisor"]);
+const WRITE_MODES = new Set<WorkerMode>(["executor"]);
 
 interface WorkerWritePolicy {
 	mode: WorkerMode;

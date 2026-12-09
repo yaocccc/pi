@@ -11,7 +11,7 @@ import (
 func workerSettingsFixture() workerSettingsRequest {
 	preset := workerPresetSettings{Model: "test/model", Thinking: "high"}
 	return workerSettingsRequest{
-		Config: workerRoutingSettings{Version: 2, Fast: preset, Normal: preset, Deep: preset, MaxConcurrentWorkers: 3, DefaultTimeoutMs: 900000, MaxOutputBytes: 65536},
+		Config: workerRoutingSettings{Version: 2, Normal: preset, Deep: preset, MaxConcurrentWorkers: 3, DefaultTimeoutMs: 900000, MaxOutputBytes: 65536},
 		Models: []workerModelOption{{ID: "test/model", Thinking: []string{"off", "high"}}, {ID: "test/plain", Thinking: []string{"off"}}},
 	}
 }
@@ -46,10 +46,10 @@ func TestWorkerSettingsGoOwnsFlowAndDirtyCancellation(t *testing.T) {
 	if !strings.Contains(d.Title, "Worker 设置") || d.Kind != "select" {
 		t.Fatal("missing local menu")
 	}
-	chooseSetting(t, h, d, "fast")
+	chooseSetting(t, h, d, "normal")
 	chooseSetting(t, h, d, "model")
 	chooseSetting(t, h, d, "test/plain")
-	if d.WorkerSettings.Draft.Fast.Thinking != "high" || !strings.Contains(d.Message, "不支持") {
+	if d.WorkerSettings.Draft.Normal.Thinking != "high" || !strings.Contains(d.Message, "不支持") {
 		t.Fatal("model change silently downgraded thinking")
 	}
 	chooseSetting(t, h, d, "thinking")
@@ -63,7 +63,7 @@ func TestWorkerSettingsGoOwnsFlowAndDirtyCancellation(t *testing.T) {
 		t.Fatal("dirty Escape must request consent")
 	}
 	chooseSetting(t, h, d, "no")
-	if d.WorkerSettings.Page != "main" || d.WorkerSettings.Draft.Fast.Model != "test/plain" {
+	if d.WorkerSettings.Page != "main" || d.WorkerSettings.Draft.Normal.Model != "test/plain" {
 		t.Fatal("continue editing lost draft")
 	}
 	chooseSetting(t, h, d, "cancel")
@@ -100,7 +100,7 @@ func TestWorkerSettingsNumericValidationAndEscape(t *testing.T) {
 	if d.WorkerSettings.Draft.MaxOutputBytes != 8192 {
 		t.Fatal("KiB not converted to bytes")
 	}
-	chooseSetting(t, h, d, "fast")
+	chooseSetting(t, h, d, "normal")
 	h.CancelWorkerSettings(d)
 	if *closed || d.WorkerSettings.Page != "main" {
 		t.Fatal("subpage Escape must return, not cancel RPC")

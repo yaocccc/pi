@@ -3,13 +3,13 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
-import { PRESETS, THINKING_LEVELS } from "./api.ts";
+import { BACKENDS, MODES, PRESETS, THINKING_LEVELS, backendThinking, invalidOverride, validRouteModel } from "./api.ts";
 import type { PresetConfig, Route, RoutingConfig, Thinking, WorkerMode, WorkerTask } from "./types";
 
 
-export const MODES = ["scout", "implement", "test", "review", "fix"] as const;
+export { MODES };
 export const SESSION_MODES = ["new", "fork"] as const;
-export const WRITE_MODES = new Set<WorkerMode>(["implement", "test", "fix"]);
+export const WRITE_MODES = new Set<WorkerMode>(["executor"]);
 
 export const DEFAULT_OPTIONS = {
 	version: 2,
@@ -29,21 +29,43 @@ export function atomicWriteJson(filePath: string, value: unknown): void {
 	fs.renameSync(temp, filePath);
 }
 
+/** The former fast preset: removed from a legacy file rather than failing it. */
+function dropLegacyFast(config: unknown): boolean {
+	if (!config || typeof config !== "object") return false;
+	const record = config as { fast?: unknown; overrides?: unknown };
+	let dropped = "fast" in record;
+	delete record.fast;
+	if (record.overrides && typeof record.overrides === "object" && !Array.isArray(record.overrides)) {
+		for (const [mode, routes] of Object.entries(record.overrides as Record<string, unknown>)) {
+			if (!routes || typeof routes !== "object" || !("fast" in routes)) continue;
+			delete (routes as { fast?: unknown }).fast;
+			dropped = true;
+			if (Object.keys(routes).length === 0) delete (record.overrides as Record<string, unknown>)[mode];
+		}
+		if (dropped && Object.keys(record.overrides).length === 0) delete record.overrides;
+	}
+	return dropped;
+}
+
 export function validateConfig(raw: RoutingConfig): { config: RoutingConfig; warnings: string[] } {
 	const warnings: string[] = [];
 	const config = structuredClone(raw);
 	delete (config as RoutingConfig & { maxAutomaticRetries?: unknown }).maxAutomaticRetries;
 	delete (config as RoutingConfig & { automaticDelegationEnabled?: unknown }).automaticDelegationEnabled;
 	delete (config as RoutingConfig & { max?: unknown }).max;
+	dropLegacyFast(config);
 	config.maxConcurrentWorkers = Math.max(1, Math.min(16, Number(config.maxConcurrentWorkers) || 3));
 	config.defaultTimeoutMs = Math.max(1_000, Math.min(3_600_000, Number(config.defaultTimeoutMs) || 900_000));
 	config.maxOutputBytes = Math.max(8_192, Math.min(1_048_576, Number(config.maxOutputBytes) || 65_536));
 	for (const preset of PRESETS) {
 		const item = config[preset];
-		if (!item || typeof item.model !== "string" || !splitModelId(item.model)) throw new Error(`worker-settings.json 缺少有效的 ${preset}.model`);
+		if (item?.backend !== undefined && !BACKENDS.includes(item.backend)) throw new Error(`worker-settings.json 无效的 ${preset}.backend: ${String(item.backend)}`);
+		if (!item || !validRouteModel(item)) throw new Error(`worker-settings.json 缺少有效的 ${preset}.model`);
 		if (!THINKING_LEVELS.includes(item.thinking)) throw new Error(`worker-settings.json 无效的 ${preset}.thinking: ${String(item.thinking)}`);
 		delete (item as PresetConfig & { maxOutputBytes?: unknown }).maxOutputBytes;
 	}
+	const override = invalidOverride(config.overrides);
+	if (override) throw new Error(`worker-settings.json 无效的 ${override}`);
 	return { config, warnings };
 }
 
@@ -65,10 +87,10 @@ export function supportedThinking(model: Model<any>): Thinking[] {
 export function loadRoutingConfig(options: { allowMissing?: boolean } = {}): { config: RoutingConfig; warnings: string[]; path: string } {
 	const configPath = path.join(agentDir(), "worker-settings.json");
 	if (!fs.existsSync(configPath)) {
-		if (!options.allowMissing) throw new Error(`缺少 Worker 路由配置：${configPath}；请打开 Worker 设置，为 fast/normal/deep 选择模型后保存`);
+		if (!options.allowMissing) throw new Error(`缺少 Worker 路由配置：${configPath}；请打开 Worker 设置，为 normal/deep 选择模型后保存`);
 		// An unsaved settings draft, never a runnable default route. Saving still
 		// validates every model/thinking pair against the available registry.
-		return { config: { ...DEFAULT_OPTIONS, fast: { model: "", thinking: "off" }, normal: { model: "", thinking: "off" }, deep: { model: "", thinking: "off" } }, warnings: [], path: configPath };
+		return { config: { ...DEFAULT_OPTIONS, normal: { model: "", thinking: "off" }, deep: { model: "", thinking: "off" } }, warnings: [], path: configPath };
 	}
 	let current: unknown;
 	try {
@@ -83,10 +105,11 @@ export function loadRoutingConfig(options: { allowMissing?: boolean } = {}): { c
 	const hadLegacyRetrySetting = Boolean(current && typeof current === "object" && "maxAutomaticRetries" in current);
 	const hadLegacyDelegationSetting = Boolean(current && typeof current === "object" && "automaticDelegationEnabled" in current);
 	const hadLegacyMaxPreset = Boolean(current && typeof current === "object" && "max" in current);
+	const hadLegacyFastPreset = dropLegacyFast(structuredClone(current));
 	// Defaults are flat and parsed JSON cannot contain undefined values.
 	const missingDefaults = Object.keys(DEFAULT_OPTIONS).some((key) => !Object.hasOwn(current ?? {}, key));
 	const validated = validateConfig({ ...DEFAULT_OPTIONS, ...current as RoutingConfig });
-	if (missingDefaults || hadPresetOutputLimits || hadLegacyRetrySetting || hadLegacyDelegationSetting || hadLegacyMaxPreset) atomicWriteJson(configPath, validated.config);
+	if (missingDefaults || hadPresetOutputLimits || hadLegacyRetrySetting || hadLegacyDelegationSetting || hadLegacyMaxPreset || hadLegacyFastPreset) atomicWriteJson(configPath, validated.config);
 	return { config: validated.config, warnings: validated.warnings, path: configPath };
 }
 
@@ -153,18 +176,28 @@ export function findConfiguredModel(ctx: ExtensionContext, modelId: string): Mod
 export function resolveRoute(task: WorkerTask, config: RoutingConfig, ctx: ExtensionContext): Route {
 	const preset = task.preset;
 	if (!PRESETS.includes(preset)) throw new Error(`无效 preset: ${String(preset)}`);
-	const setting = config[preset];
+	const override = config.overrides?.[task.mode]?.[preset];
+	const setting = override ?? config[preset];
+	const field = override ? `overrides.${task.mode}.${preset}` : preset;
 	const thinking = setting.thinking;
+	const routeReason = [`任务显式指定 ${preset}`, ...(override ? [`${task.mode} 模式覆盖 ${preset} 路由`] : [])];
+	const external = backendThinking(setting);
+	if (setting.backend && external) {
+		// The CLI owns its models and login; only the effort vocabulary is known here.
+		if (!external.includes(thinking)) throw new Error(`${field}：${setting.backend} 后端不支持 thinking ${thinking}；可选 ${external.join(" / ")}`);
+		return { requestedPreset: preset, resolvedPreset: preset, backend: setting.backend, modelId: setting.model, provider: setting.backend, thinking, routeReason: [...routeReason, `由 ${setting.backend} CLI 执行`] };
+	}
 	const model = findConfiguredModel(ctx, setting.model);
-	if (!model) throw new Error(`${preset}.model 配置的模型不可用：${setting.model}`);
+	if (!model) throw new Error(`${field}.model 配置的模型不可用：${setting.model}`);
 	const levels = supportedThinking(model);
 	if (!levels.includes(thinking)) throw new Error(`${setting.model} 不支持 thinking ${thinking}；当前最高为 ${levels.at(-1)}`);
 	return {
 		requestedPreset: preset,
 		resolvedPreset: preset,
+		backend: "pi",
 		modelId: setting.model,
 		provider: model.provider,
 		thinking,
-		routeReason: [`任务显式指定 ${preset}`],
+		routeReason,
 	};
 }

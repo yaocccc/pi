@@ -25,7 +25,7 @@ function fixture(t: test.TestContext, actualRouting = false, taskResult: Record<
 	const handlers = new Map<string, any>();
 	const tools = new Map<string, any>();
 	const preset = { model: "fixture/local", thinking: "off" as const };
-	let config: RoutingConfig = { ...DEFAULT_OPTIONS, fast: preset, normal: preset, deep: preset };
+	let config: RoutingConfig = { ...DEFAULT_OPTIONS, normal: preset, deep: preset };
 	const pi = {
 		events: { emit: (name: string, value: unknown) => events.emit(name, value), on: (name: string, handler: any) => { events.on(name, handler); return () => { events.off(name, handler); }; } },
 		on: (name: string, handler: any) => handlers.set(name, handler),
@@ -47,7 +47,7 @@ test("first-run settings can cancel without writing or explicitly select and sav
 	const file = join(h.dir, "worker-settings.json");
 	assert.throws(() => loadRoutingConfig(), /缺少 Worker 路由配置/);
 	const draft = h.capability.getSettings();
-	assert.equal(draft.fast.model, "");
+	assert.equal(draft.normal.model, "");
 	assert.throws(() => h.capability.saveSettings(h.ctx, draft));
 	assert.equal(existsSync(file), false);
 	const choices: Array<string | undefined> = [undefined];
@@ -63,11 +63,11 @@ test("first-run settings can cancel without writing or explicitly select and sav
 	} } as any;
 	assert.equal(await runWorkerSettings(ctx, h.capability), undefined);
 	assert.equal(existsSync(file), false);
-	for (const preset of ["Fast", "Normal", "Deep"]) choices.push(`${preset} ·`, "模型 ·", "fixture/local", "返回");
+	for (const preset of ["Normal", "Deep"]) choices.push(`${preset} ·`, "模型 ·", "fixture/local", "返回");
 	choices.push("保存并退出");
 	const saved = await runWorkerSettings(ctx, h.capability);
 	assert.equal(choices.length, 0);
-	for (const preset of ["fast", "normal", "deep"] as const) assert.deepEqual(saved?.[preset], { model: "fixture/local", thinking: "off" });
+	for (const preset of ["normal", "deep"] as const) assert.deepEqual(saved?.[preset], { model: "fixture/local", thinking: "off" });
 	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), saved);
 	assert.throws(() => h.capability.saveSettings(ctx, { ...saved, deep: { model: "fixture/local", thinking: "high" } }), /thinking-unsupported/);
 	for (const corrupt of ["{broken", JSON.stringify({ ...saved, deep: { model: "fixture/local", thinking: "invalid" } })]) {
@@ -106,8 +106,8 @@ test("headless capability exposes validated settings operations without UI or re
 	assert.equal(tool.renderResult, undefined);
 	assert.equal(tool.renderCall, undefined);
 	const settings = h.capability.getSettings();
-	settings.fast.model = "mutated/value";
-	assert.equal(h.capability.getSettings().fast.model, "fixture/local");
+	settings.normal.model = "mutated/value";
+	assert.equal(h.capability.getSettings().normal.model, "fixture/local");
 	assert.deepEqual(h.capability.getModels(h.ctx), [{ id: "fixture/local", thinking: ["off"] }]);
 	const value = { ...h.capability.getSettings(), maxConcurrentWorkers: 4 };
 	assert.deepEqual(h.capability.saveSettings(h.ctx, value), value);
@@ -133,8 +133,8 @@ test("headless saves publish one fact only after a changed configuration is pers
 	h.capability.saveSettings(h.ctx, structuredClone(changed));
 	assert.equal(observed.length, 1);
 	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, maxConcurrentWorkers: "5" }), /invalid-number/);
-	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, fast: { model: "unknown/model", thinking: "off" } }), /model-unavailable/);
-	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, fast: { model: "fixture/local", thinking: "high" } }), /thinking-unsupported/);
+	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, normal: { model: "unknown/model", thinking: "off" } }), /model-unavailable/);
+	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, normal: { model: "fixture/local", thinking: "high" } }), /thinking-unsupported/);
 	assert.equal(observed.length, 1);
 	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), changed);
 });

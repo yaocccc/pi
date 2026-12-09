@@ -47,11 +47,11 @@ async function load(root: string, entries: string[]) {
 }
 
 test("copied Worker resolves bundled roles and installs exactly one guard in either load order", async (t) => {
-	const { root, copied } = fixture(t, "fix");
+	const { root, copied } = fixture(t, "executor");
 	const marker = "copied-role-resource-marker";
-	fs.appendFileSync(path.join(copied, "agents", "fix.md"), `\n${marker}\n`);
+	fs.appendFileSync(path.join(copied, "agents", "executor.md"), `\n${marker}\n`);
 	const probe = path.join(copied, "probe.ts");
-	fs.writeFileSync(probe, 'import { workerPromptBody } from "./prompt.ts";\nexport default function(pi) { pi.registerCommand("role-probe", {description: workerPromptBody("fix"), handler: async () => {}}); }\n');
+	fs.writeFileSync(probe, 'import { workerPromptBody } from "./prompt.ts";\nexport default function(pi) { pi.registerCommand("role-probe", {description: workerPromptBody("executor"), handler: async () => {}}); }\n');
 	for (const order of [["guard-entry.ts", "index.ts"], ["index.ts", "guard-entry.ts"]]) {
 		const { loaded, call, failures } = await load(root, [...order.map((name) => path.join(copied, name)), probe]);
 		assert.equal(loaded.extensions.reduce((count: number, ext: any) => count + (ext.handlers.get("tool_call")?.length ?? 0), 0), 1);
@@ -68,9 +68,9 @@ test("copied Worker resolves bundled roles and installs exactly one guard in eit
 });
 
 for (const [label, mode, invalidAllowed] of [
-	["scout", "scout", false], ["review", "review", false],
+	["scout", "scout", false], ["review", "review", false], ["advisor", "advisor", false],
 	["missing contract", undefined, false], ["invalid mode", "invalid", false],
-	["malformed write scope", "fix", true],
+	["malformed write scope", "executor", true],
 ] as const) {
 	test(`standalone copied guard fails closed for ${label} without exposing Worker`, async (t) => {
 		const { root, copied } = fixture(t, mode);
@@ -79,7 +79,7 @@ for (const [label, mode, invalidAllowed] of [
 		for (const tool of ["edit", "write"]) {
 			const response = await call(tool, { path: "src/allowed.ts", content: "denied", edits: [] });
 			assert.equal(response?.block, true);
-			assert.match(response?.reason ?? "", invalidAllowed ? /PI_WORKER_ALLOWED_PATHS 格式无效/ : mode === "scout" || mode === "review" ? /禁止调用 edit\/write/ : /缺少有效的 Worker mode/);
+			assert.match(response?.reason ?? "", invalidAllowed ? /PI_WORKER_ALLOWED_PATHS 格式无效/ : mode === "scout" || mode === "review" || mode === "advisor" ? /禁止调用 edit\/write/ : /缺少有效的 Worker mode/);
 		}
 		// The documented contract is not a bash/filesystem sandbox.
 		assert.equal(await call("bash", { command: "true" }), undefined);

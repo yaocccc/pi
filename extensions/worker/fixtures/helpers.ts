@@ -3,7 +3,7 @@ import type { WorkerRuntime, Batch } from "../runtime.ts";
 import { emptyWorkerUsage } from "../data.ts";
 import type { WorkerTask } from "../types.ts";
 
-export const task = (path: string): WorkerTask => ({ mode: "implement", preset: "normal", sessionMode: "fork", objective: path, allowedPaths: [path] });
+export const task = (path: string): WorkerTask => ({ mode: "executor", preset: "normal", sessionMode: "fork", objective: path, allowedPaths: [path] });
 export function start(runtime: WorkerRuntime, tasks: WorkerTask[], execute: Batch["execute"], limit = 2, timeoutMs = 2_000): Batch {
 	return runtime.start({
 		limit, timeoutMs, maxOutputBytes: 65536, execute,

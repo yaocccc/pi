@@ -1,9 +1,5 @@
 {
   "version": 2,
-  "fast": {
-    "model": "anthropic/claude-opus-5-5",
-    "thinking": "medium"
-  },
   "normal": {
     "model": "anthropic/claude-opus-5-5",
     "thinking": "high"
@@ -11,6 +7,32 @@
   "deep": {
     "model": "openai-codex/gpt-6.2-astra",
     "thinking": "high"
+  },
+  "overrides": {
+    "review": {
+      "normal": {
+        "backend": "pi",
+        "model": "openai-codex/gpt-6.2-astra",
+        "thinking": "medium"
+      },
+      "deep": {
+        "backend": "pi",
+        "model": "openai-codex/gpt-6.2-astra",
+        "thinking": "high"
+      }
+    },
+    "advisor": {
+      "normal": {
+        "backend": "pi",
+        "model": "anthropic/claude-fable-5-2",
+        "thinking": "medium"
+      },
+      "deep": {
+        "backend": "pi",
+        "model": "anthropic/claude-fable-5-2",
+        "thinking": "high"
+      }
+    }
   },
   "maxConcurrentWorkers": 5,
   "defaultTimeoutMs": 3600000,

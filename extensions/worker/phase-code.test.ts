@@ -8,7 +8,7 @@ import { cloneUiDetails } from "./data.ts";
 import { WORKER_SNAPSHOT_ENTRY, workerBranchSnapshots } from "./history.ts";
 import type { ChildProgress, Route } from "./types.ts";
 
-const route: Route = { requestedPreset: "fast", resolvedPreset: "fast", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 
 test("slot phase codes survive progress, runtime details, cloning and restored history", async () => {
@@ -51,7 +51,7 @@ test("slot timeout and cancellation have non-slot codes", async () => {
 		const controller = new AbortController();
 		const snapshots: ChildProgress[] = [];
 		try {
-			const pending = runPiWorker({ mode: "scout", preset: "fast", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", controller.signal, cancelled ? 5000 : 100, 1, progress => snapshots.push(progress), { owner });
+			const pending = runPiWorker({ mode: "scout", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", controller.signal, cancelled ? 5000 : 100, 1, progress => snapshots.push(progress), { owner });
 			await until(() => owner.waiters.length === 1);
 			if (cancelled) controller.abort();
 			const result = await pending;

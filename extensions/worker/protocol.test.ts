@@ -29,7 +29,7 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 			events: { emit() {}, on() { return () => {}; } }, sendMessage() { throw new Error("no queued continuations"); },
 		} as any, {
 			executeTask: execute,
-			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, fast: preset, normal: preset, deep: preset }, warnings: [], path: "fixture" }; },
+			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, normal: preset, deep: preset }, warnings: [], path: "fixture" }; },
 		});
 	} finally {
 		if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth;
@@ -242,7 +242,7 @@ test("cancel waits for cleanup, cancels queued siblings and prevents new admissi
 		return complete;
 	}, 1);
 	try {
-		const write = { mode: "implement", preset: "normal", sessionMode: "fork", objective: "same", allowedPaths: ["same.ts"] };
+		const write = { mode: "executor", preset: "normal", sessionMode: "fork", objective: "same", allowedPaths: ["same.ts"] };
 		const first = h.call({ tasks: [write, write] });
 		await running.promise;
 		const blocked = payload(await h.call({ tasks: [write] }));
@@ -297,15 +297,15 @@ test("one invalid directory scope rejects the entire batch before routing or sub
 	let starts = 0;
 	const h = completingHarness(t, async () => { starts++; return complete; });
 	const result = payload(await h.call({ tasks: [
-		{ mode: "implement", preset: "normal", sessionMode: "fork", objective: "backend", allowedPaths: ["extensions/worker"] },
-		{ mode: "implement", preset: "normal", sessionMode: "fork", objective: "frontend", allowedPaths: ["README.md"] },
+		{ mode: "executor", preset: "normal", sessionMode: "fork", objective: "backend", allowedPaths: ["extensions/worker"] },
+		{ mode: "executor", preset: "normal", sessionMode: "fork", objective: "frontend", allowedPaths: ["README.md"] },
 	] }));
 	assert.equal(result.status, "failed");
 	assert.match(result.validation_errors[0].errors[0], /extensions\/worker\/\*\*/);
 	assert.deepEqual(result.validation_errors[1].errors, []);
 	assert.equal(h.loads(), 0);
 	assert.equal(starts, 0);
-	assert.equal(payload(await h.call({ tasks: [{ mode: "implement", preset: "normal", sessionMode: "fork", objective: "valid", allowedPaths: ["README.md"] }] })).finished, true);
+	assert.equal(payload(await h.call({ tasks: [{ mode: "executor", preset: "normal", sessionMode: "fork", objective: "valid", allowedPaths: ["README.md"] }] })).finished, true);
 	assert.equal(starts, 1);
 });
 
@@ -401,7 +401,7 @@ test("task timeout wakes an indefinite tool wait and returns cleanup-complete fa
 
 const batchResultFixture = {
 	status: "completed",
-	execution: { requested_preset: "fast", resolved_preset: "fast", actual_model_id: "fixture/local", actual_thinking: "high", attempt: 1, warnings: [], usage: { input: 42, output: 17, cacheRead: 0, cacheWrite: 0, contextTokens: 59, turns: 1 } },
+	execution: { requested_preset: "normal", resolved_preset: "normal", actual_model_id: "fixture/local", actual_thinking: "high", attempt: 1, warnings: [], usage: { input: 42, output: 17, cacheRead: 0, cacheWrite: 0, contextTokens: 59, turns: 1 } },
 	failure: null,
 	summary: ["保留中文、空格  和换行\n第二行", 'Quotes: "fixture", path: C:\\fixture'],
 	changed_files: ["src/fixture.ts"],

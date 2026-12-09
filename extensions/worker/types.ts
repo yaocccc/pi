@@ -1,9 +1,9 @@
 
 
 
-export type WorkerMode = "scout" | "implement" | "test" | "review" | "fix";
+export type WorkerMode = "scout" | "executor" | "review" | "advisor";
 export type WorkerSessionMode = "new" | "fork";
-export type WorkerPreset = "fast" | "normal" | "deep";
+export type WorkerPreset = "normal" | "deep";
 export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface WorkerTask {
@@ -29,21 +29,32 @@ export interface WorkerToolInput {
 	cancel?: true;
 }
 
+/** The CLI that executes a route. Only pi enforces allowedPaths and supports fork. */
+export type WorkerBackend = "pi" | "codex" | "claude";
+
 export interface PresetConfig {
+	/** pi: provider/id from the model registry. codex/claude: that CLI's own model name. */
 	model: string;
 	thinking: Thinking;
+	/** Absent means pi. */
+	backend?: WorkerBackend;
 }
+
+/** Optional per-mode routes; a missing mode/preset pair falls back to the preset route. */
+export type RouteOverrides = Partial<Record<WorkerMode, Partial<Record<WorkerPreset, PresetConfig>>>>;
 
 export type RoutingConfig = Record<WorkerPreset, PresetConfig> & {
 	version: number;
 	maxConcurrentWorkers: number;
 	defaultTimeoutMs: number;
 	maxOutputBytes: number;
+	overrides?: RouteOverrides;
 };
 
 export interface Route {
 	requestedPreset: WorkerPreset;
 	resolvedPreset: WorkerPreset;
+	backend: WorkerBackend;
 	modelId: string;
 	provider: string;
 	thinking: Thinking;

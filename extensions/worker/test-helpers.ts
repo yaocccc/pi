@@ -7,7 +7,6 @@ import type { RoutingConfig, Thinking } from "./types.ts";
 
 export const settings = (thinking: Thinking = "high"): RoutingConfig => ({
 	...DEFAULT_OPTIONS,
-	fast: { model: "fixture/fast", thinking: "high" },
 	normal: { model: "fixture/normal", thinking: "high" },
 	deep: { model: "fixture/deep", thinking },
 });

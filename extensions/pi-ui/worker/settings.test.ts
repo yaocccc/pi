@@ -14,7 +14,7 @@ const configureWorkerSettings = (ctx: any, current: any, path: string) => config
 	saveSettings: (_ctx, value) => saveWorkerSettings(ctx, value, path),
 });
 
-const settings = () => ({ ...DEFAULT_OPTIONS, fast: { model: "test/model", thinking: "off" as const }, normal: { model: "test/model", thinking: "off" as const }, deep: { model: "test/model", thinking: "off" as const } });
+const settings = () => ({ ...DEFAULT_OPTIONS, normal: { model: "test/model", thinking: "off" as const }, deep: { model: "test/model", thinking: "off" as const } });
 const registry = { getAvailable: () => [{ provider: "test", id: "model", reasoning: false }] };
 const setup = (t: any) => {
 	const dir = mkdtempSync(join(tmpdir(), "worker-settings-ui-"));
@@ -56,10 +56,47 @@ test("Go submits explicit responses without duplicating capability completion no
 	assert.equal(current.maxConcurrentWorkers, DEFAULT_OPTIONS.maxConcurrentWorkers);
 });
 
+test("an external backend survives a model/thinking-only frontend unless that route was edited", async (t) => {
+	const fixture = setup(t);
+	const current = { ...settings(), normal: { backend: "codex" as const, model: "gpt-test", thinking: "low" as const } };
+	const ctx = (response: object, requests = { count: 0 }) => ({ requests, mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
+		input: async (_: string, payload: string) => { assert.equal(JSON.parse(payload).config.normal.backend, "codex"); return requests.count++ ? undefined : JSON.stringify(response); },
+	} });
+	// pi-goui's fixed struct drops the backend key; an untouched route keeps its CLI.
+	const untouched = { ...current, normal: { model: "gpt-test", thinking: "low" }, maxConcurrentWorkers: 4 };
+	assert.deepEqual(await configureWorkerSettings(ctx(untouched) as any, current, fixture.path), { ...current, maxConcurrentWorkers: 4 });
+	// A route re-pointed at one of the offered (pi) models is saved as sent.
+	const edited = { ...current, normal: { model: "test/model", thinking: "off" } };
+	assert.deepEqual((await configureWorkerSettings(ctx(edited) as any, current, fixture.path))?.normal, { model: "test/model", thinking: "off" });
+	// Half an edit is neither route: rejected and re-prompted, never silently run by pi.
+	const half = ctx({ ...current, normal: { model: "gpt-test", thinking: "high" } });
+	assert.equal(await configureWorkerSettings(half as any, current, fixture.path), undefined);
+	assert.equal(half.requests.count, 2);
+	assert.deepEqual(JSON.parse(readFileSync(fixture.path, "utf8")).normal, { model: "test/model", thinking: "off" });
+});
+
+test("mode overrides survive a frontend that returns only the flat fields and are validated on save", async (t) => {
+	const fixture = setup(t);
+	const overrides = { review: { deep: { model: "test/model", thinking: "off" as const } } };
+	const current = { ...settings(), overrides };
+	const ctx = (response: object) => ({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
+		input: async (_: string, payload: string) => { assert.deepEqual(JSON.parse(payload).config.overrides, overrides); return JSON.stringify(response); },
+	} });
+	// pi-goui decodes into a fixed struct, so its response has no overrides key.
+	const flat = { ...settings(), maxConcurrentWorkers: 4 };
+	assert.deepEqual(await configureWorkerSettings(ctx(flat) as any, current, fixture.path), { ...flat, overrides });
+	assert.deepEqual(JSON.parse(readFileSync(fixture.path, "utf8")), { ...flat, overrides });
+	// A frontend that understands overrides stays authoritative, including removal.
+	assert.deepEqual(await configureWorkerSettings(ctx({ ...flat, overrides: {} }) as any, current, fixture.path), { ...flat, overrides: {} });
+	const save = (value: unknown) => saveWorkerSettings({ modelRegistry: registry } as any, value, fixture.path);
+	assert.throws(() => save({ ...flat, overrides: { review: { deep: { model: "missing/model", thinking: "off" } } } }), (error: any) => error.data.code === "model-unavailable" && error.data.field === "overrides.review.deep");
+	assert.throws(() => save({ ...flat, overrides: { advisor: { normal: { model: "test/model", thinking: "high" } } } }), (error: any) => error.data.code === "thinking-unsupported" && error.data.field === "overrides.advisor.normal");
+});
+
 test("Go retries unsupported model/thinking with draft and original intact", async (t) => {
 	const fixture = setup(t);
 	const current = settings();
-	const draft = { ...current, fast: { model: "test/model", thinking: "high" } };
+	const draft = { ...current, normal: { model: "test/model", thinking: "high" } };
 	let requests = 0;
 	const ctx = { mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
 		input: async (_: string, payload: string) => {
@@ -67,7 +104,7 @@ test("Go retries unsupported model/thinking with draft and original intact", asy
 			const request = JSON.parse(payload);
 			assert.deepEqual(request.config, draft);
 			assert.deepEqual(request.original, current);
-			assert.deepEqual(request.error, { code: "thinking-unsupported", field: "fast", model: "test/model", thinking: "high" });
+			assert.deepEqual(request.error, { code: "thinking-unsupported", field: "normal", model: "test/model", thinking: "high" });
 			return undefined;
 		}, notify: () => assert.fail("invalid settings must not emit saved"),
 	} };
@@ -78,7 +115,7 @@ test("Go retries unsupported model/thinking with draft and original intact", asy
 test("structured save errors survive separate extension module identities", async (t) => {
 	setup(t);
 	let calls = 0;
-	const error = { code: "thinking-unsupported", field: "fast", model: "test/model", thinking: "high" };
+	const error = { code: "thinking-unsupported", field: "normal", model: "test/model", thinking: "high" };
 	const ctx: any = { mode: "rpc", hasUI: true, ui: { input: async (_title: string, payload: string) => {
 		if (++calls === 1) return JSON.stringify(settings());
 		assert.deepEqual(JSON.parse(payload).error, error);
@@ -92,11 +129,11 @@ test("strict saves reject malformed shape, coercions, ranges and unavailable mod
 	const fixture = setup(t);
 	writeFileSync(fixture.path, "original");
 	const current = settings();
-	for (const raw of [null, [], {}, { ...current, extra: true }, { ...current, version: 1 }, { ...current, maxConcurrentWorkers: "3" }, { ...current, maxConcurrentWorkers: 1.5 }, { ...current, defaultTimeoutMs: 0 }, { ...current, maxOutputBytes: 1048577 }, { ...current, fast: { model: "test/model", thinking: "off", extra: true } }, { ...current, fast: { model: "test/model", thinking: "unknown" } }]) {
+	for (const raw of [null, [], {}, { ...current, extra: true }, { ...current, version: 1 }, { ...current, maxConcurrentWorkers: "3" }, { ...current, maxConcurrentWorkers: 1.5 }, { ...current, defaultTimeoutMs: 0 }, { ...current, maxOutputBytes: 1048577 }, { ...current, normal: { model: "test/model", thinking: "off", extra: true } }, { ...current, normal: { model: "test/model", thinking: "unknown" } }]) {
 		assert.throws(() => parseSettings(raw));
 		assert.throws(() => saveWorkerSettings({ modelRegistry: registry } as any, raw, fixture.path));
 	}
-	assert.throws(() => saveWorkerSettings({ modelRegistry: registry } as any, { ...current, fast: { model: "missing/model", thinking: "off" } }, fixture.path), /model-unavailable/);
+	assert.throws(() => saveWorkerSettings({ modelRegistry: registry } as any, { ...current, normal: { model: "missing/model", thinking: "off" } }, fixture.path), /model-unavailable/);
 	assert.equal(readFileSync(fixture.path, "utf8"), "original");
 });
 
@@ -129,9 +166,9 @@ test("native mode retains native menu without protocol flags", async (t) => {
 });
 
 test("native menus consume only capability model choices and defer saving validation", async () => {
-	const current = { ...settings(), fast: { model: "fixture/model", thinking: "high" as const } };
+	const current = { ...settings(), normal: { model: "fixture/model", thinking: "high" as const } };
 	const choose = (prefix: string) => (options: string[]) => options.find(value => value.startsWith(prefix));
-	const steps = [choose("Fast ·"), choose("模型 ·"),
+	const steps = [choose("Normal ·"), choose("模型 ·"),
 		(options: string[]) => { assert.ok(options.includes("○ service/only")); return "○ service/only"; },
 		choose("Thinking ·"), (options: string[]) => { assert.deepEqual(options, ["○ low"]); return options[0]; },
 		choose("返回"), choose("保存并退出")];
@@ -148,8 +185,8 @@ test("native menus consume only capability model choices and defer saving valida
 	});
 	assert.equal(lookups, 2);
 	assert.equal(saves, 1);
-	assert.deepEqual(saved?.fast, { model: "service/only", thinking: "low" });
-	assert.equal(current.fast.model, "fixture/model");
+	assert.deepEqual(saved?.normal, { model: "service/only", thinking: "low" });
+	assert.equal(current.normal.model, "fixture/model");
 	assert.equal(steps.length, 0);
 	assert.match(notices[0], /保留原值/);
 });
@@ -163,11 +200,11 @@ test("native save errors keep the draft open and render capability error data", 
 	} };
 	const result = await configureSettings(ctx as any, {
 		getSettings: settings, getModels: () => [],
-		saveSettings: () => { saves++; throw new SettingsError({ code: "thinking-unsupported", field: "fast", thinking: "high" }); },
+		saveSettings: () => { saves++; throw new SettingsError({ code: "thinking-unsupported", field: "normal", thinking: "high" }); },
 	});
 	assert.equal(result, undefined);
 	assert.equal(saves, 1);
-	assert.deepEqual(notices, ["Fast 模型不支持 high"]);
+	assert.deepEqual(notices, ["Normal 模型不支持 high"]);
 });
 
 test("malformed JSON response is retried without overwriting configuration", async (t) => {

@@ -16,7 +16,7 @@ import type { Route, WorkerTask } from "./types.ts";
 import { compactWorkerResult } from "./data.ts";
 
 const task: WorkerTask = { mode: "scout", preset: "normal", sessionMode: "fork", objective: "fixture" };
-const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const message = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
 const probe = fileURLToPath(new URL("./fixtures/session-probe.mjs", import.meta.url));
 const parentState = (manager: SessionManager) => JSON.stringify({ header: manager.getHeader(), entries: manager.getEntries(), leaf: manager.getLeafId(), file: manager.getSessionFile() });
@@ -231,7 +231,7 @@ test("mixed queued tasks share admission snapshot; new tasks do not inherit it",
 	t.after(() => { if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth; });
 	const preset = { model: "fixture/local", thinking: "high" as const };
 	workerExtension({ on: (event: string, handler: any) => handlers.set(event, handler), registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {}, events: { emit() {}, on() { return () => {}; } } } as any, {
-		loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers: 1, fast: preset, normal: preset, deep: preset }, warnings: [], path: "fixture" }),
+		loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers: 1, normal: preset, deep: preset }, warnings: [], path: "fixture" }),
 		executeTask: async (...args) => {
 			seen.push(args[9]);
 			manager.appendMessage(message("after-admission"));

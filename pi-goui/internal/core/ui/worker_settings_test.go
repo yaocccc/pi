@@ -15,7 +15,7 @@ import (
 func workerSettingsFixture() worker.SettingsRequest {
 	preset := worker.PresetSettings{Model: "test/model", Thinking: "high"}
 	return worker.SettingsRequest{
-		Config: worker.RoutingSettings{Version: 2, Fast: preset, Normal: preset, Deep: preset, MaxConcurrentWorkers: 3, DefaultTimeoutMs: 900000, MaxOutputBytes: 65536},
+		Config: worker.RoutingSettings{Version: 2, Normal: preset, Deep: preset, MaxConcurrentWorkers: 3, DefaultTimeoutMs: 900000, MaxOutputBytes: 65536},
 		Models: []worker.ModelOption{{ID: "test/model", Thinking: []string{"off", "high"}}, {ID: "test/plain", Thinking: []string{"off"}}},
 	}
 }

@@ -42,7 +42,7 @@ function harness(execute: typeof executeTask, adapterFirst = false) {
 			sendMessage: () => { throw new Error("must not inject messages"); },
 		};
 		if (adapterFirst) registerWorkerUI(pi as any);
-		workerExtension(pi as any, { executeTask: execute, loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, fast: preset, normal: preset, deep: preset }, warnings: [], path: "fixture" }) });
+		workerExtension(pi as any, { executeTask: execute, loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, normal: preset, deep: preset }, warnings: [], path: "fixture" }) });
 		if (!adapterFirst) registerWorkerUI(pi as any);
 	} finally {
 		if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth;

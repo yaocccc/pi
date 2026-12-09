@@ -1,5 +1,6 @@
 import { createWorkerEventProgress } from "./event-progress.ts";
 import { WorkerEventLines } from "./event-lines.ts";
+import { backendInvocation, createBackendAdapter } from "./backends.ts";
 import { WorkerTranscriptWriter } from "./transcript.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { present } from "./callbacks.ts";
@@ -160,10 +161,15 @@ export async function runPiWorker(
 	try {
 		const systemPath = path.join(tempDir, "worker-system.md");
 		await fs.promises.writeFile(systemPath, systemPrompt, { encoding: "utf8", mode: 0o600 });
-		const sessionArgs = await workerSessionArgs(task, cwd, tempDir, control?.sessionSnapshot);
-		const guardEntry = fileURLToPath(new URL("./guard-entry.ts", import.meta.url));
-		const args = ["--mode", "json", "--print", ...sessionArgs, "-e", guardEntry, "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt];
-		const invocation = control?.invocation ?? getPiInvocation(args);
+		const adapter = createBackendAdapter(route);
+		let invocation = control?.invocation;
+		if (!adapter) {
+			const sessionArgs = await workerSessionArgs(task, cwd, tempDir, control?.sessionSnapshot);
+			const guardEntry = fileURLToPath(new URL("./guard-entry.ts", import.meta.url));
+			invocation ??= getPiInvocation(["--mode", "json", "--print", ...sessionArgs, "-e", guardEntry, "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt]);
+		} else {
+			invocation ??= backendInvocation(route, task, systemPrompt, systemPath, prompt);
+		}
 		const deadline = Date.now() + timeoutMs;
 		try {
 			release = await acquireSlot(concurrencyLimit, signal, timeoutMs, owner);
@@ -198,7 +204,7 @@ export async function runPiWorker(
 			let groupCheckTimer: NodeJS.Timeout | undefined;
 			let closedCode: number | undefined;
 			let timeout: NodeJS.Timeout | undefined;
-			const child = spawn(invocation.command, invocation.args, {
+			const child = spawn(invocation!.command, invocation!.args, {
 				cwd,
 				shell: false,
 				detached: process.platform !== "win32",
@@ -306,8 +312,10 @@ export async function runPiWorker(
 				eventProgress.record(event);
 			};
 			const processLine = (line: string) => {
-				try { processEvent(JSON.parse(line)); }
-				catch { errorMessage ||= "Worker 协议事件无效"; transcript?.incomplete("protocol_error"); }
+				try {
+					const record = JSON.parse(line);
+					for (const event of adapter ? adapter.translate(record) : [record]) processEvent(event);
+				} catch { errorMessage ||= "Worker 协议事件无效"; transcript?.incomplete("protocol_error"); }
 			};
 			child.stdout!.on("data", (chunk: Buffer) => {
 				if (settled) return;
@@ -345,6 +353,7 @@ export async function runPiWorker(
 					errorMessage ||= `Worker 子进程异常退出 [code=${diagnostic.code} source=child_exit parent=${process.pid} worker=${child.pid ?? "unknown"} owner=${owner.id}]`;
 				}
 				stdoutLines.end(processLine);
+				for (const event of adapter?.flush() ?? []) processEvent(event);
 				reapDescendants();
 				if (stop) checkClosedGroup();
 				else finish(closedCode);
@@ -377,12 +386,15 @@ export function isBlockedFailure(child: ChildResult): boolean {
 	return /(permission denied|unauthorized|authentication|not found|no such file|command not found|missing dependency|external service|network is unreachable|allowedpaths|git 工作区|权限|认证|不存在|缺少依赖)/i.test(text);
 }
 
+/** pi model ids already read provider/id; external routes get their backend as the provider. */
+const routeModel = (route: Route): string => route.backend === "pi" ? route.modelId : `${route.backend}/${route.modelId}`;
+
 export function baseExecution(task: WorkerTask, route: Route | null, attempt: number, warnings: string[]) {
 	return {
 		session_mode: task.sessionMode,
 		requested_preset: task.preset,
 		resolved_preset: route?.resolvedPreset ?? null,
-		resolved_model_id: route?.modelId ?? null,
+		resolved_model_id: route ? routeModel(route) : null,
 		resolved_thinking: route?.thinking ?? null,
 		attempt,
 		route_reason: route?.routeReason ?? [],
@@ -405,6 +417,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	let route: Route | null = null;
 	let before: WorkspaceSnapshot;
 	let stage = "route_or_contract";
+	let forkUnsupported: string | undefined;
 	report({ status: "running", phase: "解析模型路由", phaseCode: "routing" });
 	try {
 		if (task.sessionMode !== "new" && task.sessionMode !== "fork") throw new Error(`无效 sessionMode: ${String(task.sessionMode)}`);
@@ -414,7 +427,14 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 		}
 		stage = "route_or_contract";
 		route = resolveRoute(task, config, ctx);
-		report({ resolvedPreset: route.resolvedPreset, modelId: route.modelId, thinking: route.thinking, phase: "记录 Git 状态", phaseCode: "snapshot_workspace" });
+		if (route.backend !== "pi" && task.sessionMode === "fork") {
+			// Only pi can load the parent branch. Run as new, and say so in the contract and result.
+			forkUnsupported = `${route.backend} 后端不支持 fork：本任务已按 new 执行，未继承主会话上下文`;
+			task = { ...task, sessionMode: "new" };
+			sessionSnapshot = undefined;
+			route.routeReason.push(forkUnsupported);
+		}
+		report({ resolvedPreset: route.resolvedPreset, modelId: routeModel(route), thinking: route.thinking, phase: "记录 Git 状态", phaseCode: "snapshot_workspace" });
 		stage = "workspace_snapshot";
 		before = await snapshotWorkspace(cwd, new Set(), signal);
 		report({ phase: "Git 状态记录完成", phaseCode: "workspace_snapshotted" });
@@ -424,7 +444,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 		return { status: "blocked", execution: baseExecution(task, route, 0, warnings), failure, summary: [reason], changed_files: [], observed_changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [failure.next_action] };
 	}
 	const systemPrompt = workerPromptBody(task.mode);
-	report({ status: "running", resolvedPreset: route.resolvedPreset, modelId: route.modelId, thinking: route.thinking, attempt: 1, phase: "启动 Worker", phaseCode: "starting" });
+	report({ status: "running", resolvedPreset: route.resolvedPreset, modelId: routeModel(route), thinking: route.thinking, attempt: 1, phase: "启动 Worker", phaseCode: "starting" });
 	const child = await runPiWorker(
 		task,
 		route,
@@ -446,9 +466,11 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	// Evaluate overlap after the snapshot delta: the scheduler mutates this
 	// execution context when a sibling starts after this task.
 	const attribution = attributeChangedFiles(task, ctx.cwd, delta.changed, hadConcurrentWriter());
-	const actualMismatch = Boolean(child.actualProvider && child.actualModel && `${child.actualProvider}/${child.actualModel}` !== route.modelId);
+	// An external CLI resolves its own aliases (e.g. opus); only pi's registry id is comparable.
+	const actualMismatch = route.backend === "pi" && Boolean(child.actualProvider && child.actualModel && `${child.actualProvider}/${child.actualModel}` !== route.modelId);
 	let status: "completed" | "blocked" | "failed" = parsed?.status === "completed" || parsed?.status === "blocked" || parsed?.status === "failed" ? parsed.status : "failed";
 	const risks = Array.isArray(parsed?.risks) ? [...parsed.risks] : [];
+	if (forkUnsupported) risks.unshift(forkUnsupported);
 	if (deltaError) { risks.push(deltaError); status = "failed"; }
 	if (attribution.attributedToDeclaredPaths) risks.unshift("任务与兄弟写任务真实重叠并共享 Git worktree；changed_files 已按本任务规范化 allowedPaths 取交集。observed_changed_files 保留快照观察到的完整原始 delta，其中范围外变化的来源无法由共享 worktree 快照证明。");
 	if (child.aborted || child.timedOut || child.exitCode !== 0 || child.errorMessage || !parsed || actualMismatch) status = isBlockedFailure(child) ? "blocked" : "failed";
@@ -475,7 +497,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	return {
 		status,
 		transcript: child.transcript,
-		execution: { ...baseExecution(task, route, 1, warnings), actual_model_id: child.actualProvider && child.actualModel ? `${child.actualProvider}/${child.actualModel}` : route.modelId, actual_thinking: route.thinking, usage: child.usage, exit_code: child.exitCode, timed_out: child.timedOut, cancelled: child.aborted, termination: child.termination },
+		execution: { ...baseExecution(task, route, 1, warnings), actual_model_id: child.actualProvider && child.actualModel ? `${child.actualProvider}/${child.actualModel}` : routeModel(route), actual_thinking: route.thinking, usage: child.usage, exit_code: child.exitCode, timed_out: child.timedOut, cancelled: child.aborted, termination: child.termination },
 		failure,
 		summary,
 		changed_files: attribution.changedFiles,

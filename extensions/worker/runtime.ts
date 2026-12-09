@@ -74,7 +74,7 @@ export class WorkerRuntime {
 				if (index < 0) break;
 				const [task] = this.queue.splice(index, 1);
 				for (const other of this.active) {
-					if (["implement", "test", "fix"].includes(task.task.mode) && ["implement", "test", "fix"].includes(other.task.mode)) task.overlappedWriter = other.overlappedWriter = true;
+					if (task.task.mode === "executor" && other.task.mode === "executor") task.overlappedWriter = other.overlappedWriter = true;
 				}
 				task.state = "running";
 				const ui = task.batch.ui.tasks[task.index];

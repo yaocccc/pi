@@ -4,12 +4,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { DEFAULT_OPTIONS, loadRoutingConfig, resolveRoute, validateConfig, validateTask } from "./config.ts";
-import { PRESETS, THINKING_LEVELS } from "./api.ts";
+import { PRESETS, THINKING_LEVELS, parseSettings } from "./api.ts";
 import type { RoutingConfig, WorkerTask } from "./types.ts";
 import { context, settings, settingsFile } from "./test-helpers.ts";
 
-test("three-tier config requires no max preset and drops legacy max without mutating input", () => {
-	assert.deepEqual(PRESETS, ["fast", "normal", "deep"]);
+test("two-tier config requires no max preset and drops legacy max without mutating input", () => {
+	assert.deepEqual(PRESETS, ["normal", "deep"]);
 	const original = { ...settings(), max: { model: "fixture/old", thinking: "max" } };
 	const validated = validateConfig(original).config;
 	assert.equal("max" in validated, false);
@@ -129,9 +129,31 @@ test("legacy retry and per-preset output limits are removed and persisted", (t) 
 	}
 });
 
+test("a legacy fast preset and its overrides are dropped on load; saves reject them", (t) => {
+	const file = settingsFile(t);
+	const fast = { model: "fixture/fast", thinking: "high" };
+	const kept = { review: { deep: { model: "fixture/fast", thinking: "low" } } };
+	for (const [overrides, expected] of [
+		[undefined, undefined], [{ scout: { fast } }, undefined],
+		[{ scout: { fast }, review: { fast, ...kept.review } }, kept],
+	] as const) {
+		const wanted = { ...settings(), ...(expected ? { overrides: expected } : {}) };
+		fs.writeFileSync(file, JSON.stringify({ ...settings(), fast, ...(overrides ? { overrides } : {}) }));
+		assert.deepEqual(loadRoutingConfig().config, wanted);
+		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), wanted);
+	}
+	// A current file is not rewritten.
+	const text = JSON.stringify({ ...settings(), overrides: kept });
+	fs.writeFileSync(file, text);
+	loadRoutingConfig();
+	assert.equal(fs.readFileSync(file, "utf8"), text);
+	assert.throws(() => parseSettings({ ...settings(), fast }), (error: any) => error.data.code === "invalid-config");
+	assert.throws(() => parseSettings({ ...settings(), overrides: { scout: { fast } } }), (error: any) => error.data.field === "overrides.scout.fast");
+});
+
 test("invalid settings remain untouched rather than persisting defaults", (t) => {
 	const file = settingsFile(t);
-	for (const text of ["{", "null", "[]", "42", '"text"', "{}", JSON.stringify({ fast: settings().fast })]) {
+	for (const text of ["{", "null", "[]", "42", '"text"', "{}", JSON.stringify({ normal: settings().normal })]) {
 		fs.writeFileSync(file, text);
 		assert.throws(() => loadRoutingConfig());
 		assert.equal(fs.readFileSync(file, "utf8"), text);
@@ -142,7 +164,7 @@ test("preset is required and explicit routes never infer a tier", (t) => {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "worker-route-tiers-"));
 	t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 	const base: WorkerTask = { mode: "scout", objective: "ordinary work", preset: "normal", sessionMode: "new" };
-	for (const preset of [undefined, null, "", "auto", "max", "FAST", false, 0]) {
+	for (const preset of [undefined, null, "", "auto", "max", "fast", "FAST", false, 0]) {
 		const invalid = { ...base, preset } as WorkerTask;
 		assert.match(validateTask(invalid, root).join(" "), /无效 preset/);
 		assert.throws(() => resolveRoute(invalid, settings(), context()), /无效 preset/);
@@ -161,6 +183,37 @@ test("preset is required and explicit routes never infer a tier", (t) => {
 	}
 });
 
+test("mode overrides replace only the matching mode/preset route and fall back to the preset otherwise", (t) => {
+	const file = settingsFile(t);
+	const config: RoutingConfig = { ...settings(), overrides: { review: { deep: { model: "fixture/fast", thinking: "low" } } } };
+	const task = (mode: WorkerTask["mode"], preset: WorkerTask["preset"]): WorkerTask => ({ mode, objective: "work", preset, sessionMode: "new" });
+	const overridden = resolveRoute(task("review", "deep"), config, context());
+	assert.equal(overridden.modelId, "fixture/fast");
+	assert.equal(overridden.thinking, "low");
+	assert.equal(overridden.resolvedPreset, "deep");
+	assert.deepEqual(overridden.routeReason, ["任务显式指定 deep", "review 模式覆盖 deep 路由"]);
+	for (const [mode, preset] of [["review", "normal"], ["scout", "deep"]] as const) {
+		const route = resolveRoute(task(mode, preset), config, context());
+		assert.equal(route.modelId, config[preset].model);
+		assert.deepEqual(route.routeReason, [`任务显式指定 ${preset}`]);
+	}
+	assert.throws(() => resolveRoute(task("review", "deep"), { ...config, overrides: { review: { deep: { model: "fixture/missing", thinking: "low" } } } }, context()), /overrides\.review\.deep\.model 配置的模型不可用/);
+
+	// Valid overrides load untouched; malformed ones are rejected rather than silently dropped.
+	const text = JSON.stringify(config);
+	fs.writeFileSync(file, text);
+	assert.deepEqual(loadRoutingConfig().config, config);
+	assert.equal(fs.readFileSync(file, "utf8"), text);
+	for (const [overrides, field] of [
+		[[], "overrides"], [{ audit: {} }, "overrides.audit"], [{ fix: {} }, "overrides.fix"], [{ test: {} }, "overrides.test"], [{ implement: {} }, "overrides.implement"], [{ review: { max: { model: "fixture/fast", thinking: "low" } } }, "overrides.review.max"],
+		[{ review: { deep: { model: "fixture/fast" } } }, "overrides.review.deep"], [{ review: { deep: { model: "nomodel", thinking: "low" } } }, "overrides.review.deep"],
+	] as const) {
+		assert.throws(() => validateConfig({ ...settings(), overrides } as any), new RegExp(`无效的 ${field.replaceAll(".", "\\.")}$`));
+		assert.throws(() => parseSettings({ ...settings(), overrides }), (error: any) => error.data.code === "invalid-config" && error.data.field === field);
+	}
+	assert.deepEqual(parseSettings(config), config);
+});
+
 test("max and xhigh thinking need model support, not an explicit-authorization flag", () => {
 	const task: WorkerTask = { mode: "scout", objective: "work", preset: "deep", sessionMode: "new" };
 	assert.equal(resolveRoute(task, settings("max"), context()).thinking, "max");
@@ -174,7 +227,7 @@ test("directory literals are rejected relative to task.cwd, including ./ and tra
 	fs.mkdirSync(path.join(root, "package", "backend"), { recursive: true });
 	fs.mkdirSync(path.join(root, "package", "frontend"));
 	fs.writeFileSync(path.join(root, "package", "backend", "existing.ts"), "");
-	const base: WorkerTask = { mode: "implement", objective: "scoped", preset: "normal", sessionMode: "new", cwd: "package", allowedPaths: ["backend/**"] };
+	const base: WorkerTask = { mode: "executor", objective: "scoped", preset: "normal", sessionMode: "new", cwd: "package", allowedPaths: ["backend/**"] };
 	for (const declaration of ["backend", "./backend", "backend/", "./backend/"]) {
 		const errors = validateTask({ ...base, allowedPaths: [declaration] }, root);
 		assert.equal(errors.length, 1, declaration);

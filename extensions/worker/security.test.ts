@@ -19,7 +19,7 @@ import { validateWorkerWritePath } from "./guard.ts";
 const workerTasksConflict = (left: WorkerTask, right: WorkerTask, cwd: string) => workerTaskScopesConflict(left, cwd, right, cwd);
 
 const readTask = (cwd?: string): WorkerTask => ({ mode: "scout", preset: "normal", sessionMode: "fork", objective: "read", cwd });
-const writeTask = (allowedPaths: string[], cwd?: string): WorkerTask => ({ mode: "implement", preset: "normal", sessionMode: "fork", objective: "write", allowedPaths, cwd });
+const writeTask = (allowedPaths: string[], cwd?: string): WorkerTask => ({ mode: "executor", preset: "normal", sessionMode: "fork", objective: "write", allowedPaths, cwd });
 
 async function workspace(t: test.TestContext): Promise<string> {
 	const root = await mkdtemp(join(tmpdir(), "worker-security-"));
@@ -128,7 +128,7 @@ test("path boundaries preserve filename whitespace and distinguish dot names fro
 	assert.equal(workerTasksConflict(writeTask([" spaced/**"]), writeTask(["new.ts"], " spaced"), root), true);
 	assert.equal(workerTasksConflict(writeTask(["..cache/**"]), writeTask(["new.ts"], "..cache"), root), true);
 	assert.equal(workerTasksConflict(writeTask(["..cache/**"]), writeTask(["..cache/..file.ts"]), root), true);
-	const policy = { mode: "implement" as const, cwd: root, allowedPaths: ["..cache/**", " spaced/**"], forbiddenPaths: [] };
+	const policy = { mode: "executor" as const, cwd: root, allowedPaths: ["..cache/**", " spaced/**"], forbiddenPaths: [] };
 	assert.equal(validateWorkerWritePath(policy, "..cache/..file.ts"), undefined);
 	assert.equal(validateWorkerWritePath(policy, " spaced/new.ts"), undefined);
 	assert.match(validateWorkerWritePath(policy, "../escape.ts")!, /越出/);
@@ -177,7 +177,7 @@ test("nested aliases cannot escape canonical write scopes or forbidden targets",
 	await writeFile(join(root, "right", "existing.ts"), "");
 	await symlink(join(root, "right"), join(root, "left", "link"), "dir");
 	await symlink(join(root, "right", "existing.ts"), join(root, "left", "file-alias"), "file");
-	const policy = { mode: "implement" as const, cwd: root, allowedPaths: ["left/**"], forbiddenPaths: [] as string[] };
+	const policy = { mode: "executor" as const, cwd: root, allowedPaths: ["left/**"], forbiddenPaths: [] as string[] };
 	for (const file of ["left/link/existing.ts", "left/link/new/deep.ts", "left/file-alias"]) {
 		assert.match(validateWorkerWritePath(policy, file)!, /超出 allowedPaths/);
 		assert.match(validateWorkerWritePath({ ...policy, allowedPaths: ["left/**", "right/**"], forbiddenPaths: ["right/**"] }, file)!, /命中 forbiddenPaths/);
@@ -197,7 +197,7 @@ test("nested aliases cannot escape canonical write scopes or forbidden targets",
 test("write guard keeps exact file and subtree glob semantics without widening bare paths", async (t) => {
 	const root = await workspace(t);
 	await mkdir(join(root, "backend"));
-	const base = { mode: "implement" as const, cwd: root, forbiddenPaths: [] };
+	const base = { mode: "executor" as const, cwd: root, forbiddenPaths: [] };
 	assert.match(validateWorkerWritePath({ ...base, allowedPaths: ["backend"] }, "backend/new.ts")!, /超出 allowedPaths/);
 	assert.equal(validateWorkerWritePath({ ...base, allowedPaths: ["backend/**"] }, "backend/new.ts"), undefined);
 	assert.equal(validateWorkerWritePath({ ...base, allowedPaths: ["backend/new.ts"] }, "backend/new.ts"), undefined);

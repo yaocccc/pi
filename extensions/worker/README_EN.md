@@ -23,11 +23,13 @@ UI is optional; execution/validation remains capability-owned. Unsupported inter
 
 ## Dispatch contract
 
-[SKILL.md](SKILL.md) defines dispatch policy. Before every child, `prompt.ts` resolves `agents/worker.md` plus `agents/{mode}.md` (`scout/implement/test/review/fix`) relative to the actual module, not a fixed installation path under the agent directory; missing roles fail the task. Keep these files when copying. Configuration and history remain agent-directory-owned. Prompt edits affect subsequent tasks only; the task contract is separate.
+[SKILL.md](SKILL.md) defines dispatch policy. Before every child, `prompt.ts` resolves `agents/worker.md` plus `agents/{mode}.md` (`scout/executor/review/advisor`) relative to the actual module, not a fixed installation path under the agent directory; missing roles fail the task. Keep these files when copying. Configuration and history remain agent-directory-owned. Prompt edits affect subsequent tasks only; the task contract is separate.
 
-Every task requires `objective`, `mode`, explicit `preset: fast|normal|deep` and `sessionMode: new|fork`, selected by the dispatching model, not routinely by the user. Optional `title` is a short meaningful label; blank/missing titles display the full objective, without changing the execution goal.
+There are four modes: `scout` investigates read-only, `review` reviews read-only, `advisor` is a read-only adviser that produces an implementation plan broken into dispatchable steps, or settles the root cause and trade-offs of a hard problem, without implementing it, and `executor` is the only write mode, carrying out the work: implementation, targeted fixes, and running or adding tests. The former `implement`, `fix` and `test` modes are merged into `executor`; a task or `overrides` entry using any of those names is rejected. To give the adviser a stronger model, configure routes under `overrides.advisor`.
+
+Every task requires `objective`, `mode`, explicit `preset: normal|deep` and `sessionMode: new|fork`, selected by the dispatching model, not routinely by the user. Optional `title` is a short meaningful label; blank/missing titles display the full objective, without changing the execution goal.
 ~~~js
-worker({ tasks: [{ mode: "scout", objective: "Trace the call chain", preset: "fast", sessionMode: "fork" }] })
+worker({ tasks: [{ mode: "scout", objective: "Trace the call chain", preset: "normal", sessionMode: "fork" }] })
 worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
@@ -49,9 +51,39 @@ worker({ batchId: "<returned batchId>", cancel: true })
 
 ## Settings and progress
 
-Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply all fast/normal/deep model routes: there is no portable default model ID, keyword routing, auto preset, enable switch or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to backend model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
+Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset, enable switch or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to backend model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
 
-When the configuration file is missing, settings opens an unsaved draft with empty model IDs and `off` thinking. Select available models and compatible thinking for all three routes before saving; cancelling creates no file. Execution still requires complete routes. Existing malformed configuration is reported and preserved, never reset as a first installation.
+The former `fast` preset is removed: a task with `preset: "fast"` is rejected. Loading an older configuration file deletes `fast` and `overrides.*.fast` and writes the file back, while the settings save API rejects a configuration that still carries `fast`.
+
+Optional `overrides` replace a route per `mode × preset`, for example a different model for `review + deep`. Each entry is a complete model/thinking pair; combinations without an override use that preset's route. Tool parameters are unchanged: tasks still supply only `mode` and `preset`:
+~~~jsonc
+"overrides": { "review": { "deep": { "model": "provider/other-model", "thinking": "high" } } }
+~~~
+Saving validates overrides for model availability and thinking support exactly like the two preset routes, reporting fields such as `overrides.review.deep`; malformed overrides are rejected, never ignored. The native TUI "模式覆盖" menu adds, edits and clears overrides.
+
+Every route (the two presets and each override) may carry an optional `backend`, so another local CLI executes that route. The default is `pi`:
+
+~~~jsonc
+"deep": { "backend": "codex", "model": "<codex model name>", "thinking": "high" },
+"overrides": { "review": { "deep": { "backend": "claude", "model": "opus", "thinking": "max" } } }
+~~~
+
+| backend | invocation | model | thinking |
+| --- | --- | --- | --- |
+| `pi` (default) | `pi --mode json --print` | `provider/id` from the model registry | decided by the model |
+| `codex` | `codex exec --json` | that CLI's model name | minimal / low / medium / high / xhigh |
+| `claude` | `claude -p --output-format stream-json` | that CLI's model name or alias | low / medium / high / xhigh / max |
+
+An external backend uses its own CLI's login, configuration and project instruction files. The CLI must be installed and logged in; when it is not, or the model rejects the model name or thinking value, the task fails with that CLI's error. External models are not in pi's model registry, so saving validates only the thinking value, not the model name. Differences from the pi backend:
+
+- **No write-scope enforcement**: the write mode executor runs as `codex -s danger-full-access` and `claude --permission-mode bypassPermissions`. allowedPaths/forbiddenPaths are only stated in the task contract and nothing blocks a write beforehand; the host still reports changed_files from the Git snapshot.
+- Read-only modes (scout/review/advisor) stay read-only: `codex -s read-only` (also without network), and `claude` with Edit/Write/NotebookEdit disabled.
+- **No fork**: a fork task runs as new without the parent session context; the result reports session_mode new and says so in risks.
+- Progress, usage and recordings are converted from the CLI's output into the same event format. codex reports usage once, for the whole run, and no context size.
+
+The native TUI route menu switches backends; the model must be entered again after a switch. pi-goui edits model/thinking only: an untouched route keeps its backend, and a route edited there is saved as a pi route.
+
+When the configuration file is missing, settings opens an unsaved draft with empty model IDs and `off` thinking. Select available models and compatible thinking for both routes before saving; cancelling creates no file. Execution still requires complete routes. Existing malformed configuration is reported and preserved, never reset as a first installation.
 
 Field limits produce `truncated: true` and `omitted` counts (`.bytes`/`.keys` indicate text-byte/object-key clipping). Explicit failures and high-severity findings take priority. Further byte compression retains a truncation notice; use the existing Worker transcript viewer for full output.
 
@@ -76,12 +108,12 @@ After discovery:
 ~~~
 
 ~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"fast\":{\"model\":\"provider/model\",\"thinking\":\"low\"},\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"fast\":{\"model\":\"provider/model\",\"thinking\":\"low\"},\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
+{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
 ~~~
 
-Parse placeholder: config is draft, original is committed baseline, models lists exact IDs/thinking choices; error is optional. Example model IDs are placeholders, not defaults. Return the **whole config JSON string**, not a wrapper:
+Parse placeholder: config is draft, original is committed baseline, models lists exact IDs/thinking choices; error is optional. Example model IDs are placeholders, not defaults. Return the **whole config JSON string**, not a wrapper. config may carry `overrides`: a response omitting that key keeps the existing overrides, a response including it is authoritative:
 ~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"fast\":{\"model\":\"provider/model\",\"thinking\":\"low\"},\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
+{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
 ~~~
 
 ~~~json

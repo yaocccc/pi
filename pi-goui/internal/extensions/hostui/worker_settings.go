@@ -22,14 +22,10 @@ type WorkerSettings struct {
 }
 
 func (s *WorkerSettings) setting() *workerPresetSettings {
-	switch s.Preset {
-	case "fast":
-		return &s.Draft.Fast
-	case "normal":
+	if s.Preset == "normal" {
 		return &s.Draft.Normal
-	default:
-		return &s.Draft.Deep
 	}
+	return &s.Draft.Deep
 }
 func workerSettingsErrorText(e *workerSettingsError) string {
 	if e == nil {
@@ -78,7 +74,7 @@ func (h DialogHost) RefreshWorkerSettings(d *Dialog) {
 		for _, preset := range []struct {
 			name  string
 			value workerPresetSettings
-		}{{"fast", s.Draft.Fast}, {"normal", s.Draft.Normal}, {"deep", s.Draft.Deep}} {
+		}{{"normal", s.Draft.Normal}, {"deep", s.Draft.Deep}} {
 			add(fmt.Sprintf("%s · %s · %s", preset.name, preset.value.Model, preset.value.Thinking), preset.name)
 		}
 		add(fmt.Sprintf("并发上限 · %d", s.Draft.MaxConcurrentWorkers), "maxConcurrentWorkers")
@@ -177,7 +173,7 @@ func (h DialogHost) SubmitWorkerSettings(d *Dialog, value string) tea.Cmd {
 	switch s.Page {
 	case "main":
 		switch value {
-		case "fast", "normal", "deep":
+		case "normal", "deep":
 			s.Page, s.Preset = "preset", value
 		case "maxConcurrentWorkers", "defaultTimeoutMs", "maxOutputBytes":
 			s.Page, s.Field = "number", value

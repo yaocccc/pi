@@ -88,8 +88,8 @@ test("size cap and unsafe/unwritable storage explicitly mark incomplete without 
  assert.equal(unavailable.descriptor.incomplete, true);
 });
 
-const task: WorkerTask = { mode: "scout", objective: "inspect", preset: "fast", sessionMode: "new" };
-const route = { requestedPreset: "fast" as const, resolvedPreset: "fast" as const, routeReason: ["fixture"], provider: "fixture", modelId: "fixture/model", thinking: "low" as const };
+const task: WorkerTask = { mode: "scout", objective: "inspect", preset: "normal", sessionMode: "new" };
+const route = { requestedPreset: "normal" as const, resolvedPreset: "normal" as const, backend: "pi" as const, routeReason: ["fixture"], provider: "fixture", modelId: "fixture/model", thinking: "low" as const };
 const fixture = fileURLToPath(new URL("./fixtures/transcript-child.mjs", import.meta.url));
 
 test("real process pipeline publishes live descriptor and preserves UTF-8 chunks/new/fork/end states", { timeout: 15000 }, async (t) => {
@@ -135,7 +135,7 @@ test("SDK retry result determines task, process phase and transcript; previous 4
  process.argv[1] = fileURLToPath(new URL("./fixtures/retry-child.mjs", import.meta.url));
  const ctx = { cwd, modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "model", reasoning: true }] } } as any;
  const preset = { model: "fixture/model", thinking: "low" as const };
- const config = { ...DEFAULT_OPTIONS, fast: preset, normal: preset, deep: preset };
+ const config = { ...DEFAULT_OPTIONS, normal: preset, deep: preset };
  for (const failed of [false, true]) {
   const status = failed ? "failed" : "completed";
   const phases: unknown[] = [];
@@ -228,7 +228,7 @@ test("default and custom storage stay beside the resolved agent directory", (t) 
 
 test("snapshot metadata survives sanitization and parent history persistence", () => {
  const transcript = { version: 1 as const, id: "12345678-1234-4234-8234-123456789abc", incomplete: true, error: "size_limit" as const };
- const batch: any = { id: "batch", ui: { kind: "worker-ui", originToolCallId: "call", startedAt: 1, total: 1, completed: 1, limit: 1, tasks: [{ index: 0, mode: "scout", objective: "inspect", status: "completed", requestedPreset: "fast", attempt: 1, phase: "done", activities: [], usage: {}, toolCalls: 0, transcript }] } };
+ const batch: any = { id: "batch", ui: { kind: "worker-ui", originToolCallId: "call", startedAt: 1, total: 1, completed: 1, limit: 1, tasks: [{ index: 0, mode: "scout", objective: "inspect", status: "completed", requestedPreset: "normal", attempt: 1, phase: "done", activities: [], usage: {}, toolCalls: 0, transcript }] } };
  const snapshot = batchUiSnapshot(batch);
  assert.deepEqual(snapshot.tasks[0].transcript, transcript);
  assert.notEqual(snapshot.tasks[0].transcript, transcript);

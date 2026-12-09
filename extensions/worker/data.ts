@@ -66,7 +66,7 @@ type ResultCompactProfile = {
 };
 
 const RESULT_COMPACT_PROFILES: Record<"standard" | "minimal", ResultCompactProfile> = {
-	standard: { stringBytes: 768, nestedItems: 10, objectKeys: 10, fields: { summary: 4, changed_files: 50, validation: 8, acceptance: 8, findings: 10, risks: 6, out_of_scope: 4, recommended_next_action: 4 } },
+	standard: { stringBytes: 768, nestedItems: 10, objectKeys: 10, fields: { summary: 4, changed_files: 50, validation: 8, acceptance: 8, findings: 10, risks: 6, out_of_scope: 4, recommended_next_action: 8 } },
 	minimal: { stringBytes: 256, nestedItems: 5, objectKeys: 8, fields: { summary: 2, changed_files: 20, validation: 3, acceptance: 3, findings: 4, risks: 3, out_of_scope: 2, recommended_next_action: 2 } },
 };
 

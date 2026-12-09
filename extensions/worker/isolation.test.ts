@@ -143,7 +143,7 @@ test("cancel retains original PGID, slot and runtime lock after leader closes un
 	let group: { leader: number; grandchild: number } | undefined;
 	try {
 		await p.call("load");
-		const work = p.call("call", { input: { tasks: [{ mode: "fix", preset: "normal", sessionMode: "fork", objective: "group-stubborn", allowedPaths: ["fixture-group.json"] }] } });
+		const work = p.call("call", { input: { tasks: [{ mode: "executor", preset: "normal", sessionMode: "fork", objective: "group-stubborn", allowedPaths: ["fixture-group.json"] }] } });
 		void work.catch(() => {});
 		await waitReady(p);
 		group = JSON.parse(readFileSync(join(repo.cwd, "fixture-group.json"), "utf8"));
