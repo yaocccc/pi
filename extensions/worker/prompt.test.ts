@@ -17,8 +17,7 @@ test("minimal task prompts omit empty context and host-owned route metadata", ()
 	assert.doesNotMatch(prompt, /工作、验证及限制/);
 	assert.match(prompt, /不输出隐藏思考/);
 	assert.match(prompt, /历史上下文不扩大权限/);
-	// pi-goui recognises worker contracts by this exact prefix
-	// (pi-goui/internal/extensions/hostui/worker_input.go WorkerContractPrefix); keep them identical.
+	// Structured frontends may recognise worker contracts by this exact prefix; keep it stable.
 	assert.ok(prompt.startsWith("仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n"));
 	const format = JSON.parse(prompt.split("\n").at(-1)!);
 	assert.equal(format.status, "completed | blocked | failed");

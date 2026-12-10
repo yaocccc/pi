@@ -81,7 +81,7 @@ An external backend uses its own CLI's login, configuration and project instruct
 - **No fork**: external backends do not inherit the parent session history; a fork task runs as new without copying a session snapshot, the result and UI show the actual session mode new, and risks say so.
 - Progress, usage and recordings are converted from the CLI's output into the same event format. codex reports usage once, for the whole run, and no context size.
 
-The native TUI route menu switches backends; the model must be entered again after a switch. pi-goui edits model/thinking only: when a returned route carries no backend, it keeps its original backend if the model is unchanged (even if thinking changed), and is saved as a pi route if the model changed.
+The native TUI route menu switches backends; the model must be entered again after a switch. Structured frontends that return only model/thinking: when a returned route carries no backend, it keeps its original backend if the model is unchanged (even if thinking changed), and is saved as a pi route if the model changed.
 
 When the configuration file is missing, settings opens an unsaved draft with empty model IDs and `off` thinking. Select available models and compatible thinking for both routes before saving; cancelling creates no file. Execution still requires complete routes. Existing malformed configuration is reported and preserved, never reset as a first installation.
 

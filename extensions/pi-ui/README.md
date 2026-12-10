@@ -7,7 +7,7 @@
 ## 归属与进程内接口
 
 - 能力拥有执行、权威校验、配置保存、取消、请求生命周期、历史与结构化状态；不得导入 pi-ui/pi-tui、调用 ctx.ui 或注册渲染器。
-- UI 只消费接口，使用 `pi.registerToolRenderer` 附加展示，不覆盖工具或 execute。Go/Web 前端自行绘制，不能直接复用原生组件。
+- UI 只消费接口，使用 `pi.registerToolRenderer` 附加展示，不覆盖工具或 execute。RPC 前端（如 Mogu）自行绘制，不能直接复用原生组件。
 - 各模块 capabilities.ts 的 `registerCapability/getCapability` 使用宿主事件总线 `pi:capability:discover:v1`，无模块全局 registry；按需发现，不依赖加载顺序。它是进程内方法接口，**不是远程 RPC**。
 - 各能力 frontend.ts 发布 `pi:frontend-event:v1` 的 `{context,event}` 事实；发布不判断前端身份，事实数据发布为独立、深度只读的快照，归属信封不可替换；宿主 context 保留原引用而不冻结。观察者故障不得改变业务结果。UI 决定通知/文案，设置成功事实必须在后端保存之后发布。
 - shared 与 pi-ui/shared 是发现、传输、会话策略、token helper 的维护模板/兼容聚合；副本随模块分发。主会话/Worker 策略显式判断，不以 hasUI 决定业务执行。
@@ -76,6 +76,6 @@
 
 ## 扩展与验证
 
-Go 实现在 [pi-goui/internal/extensions](../../pi-goui/internal/extensions/README.md)，通过 core 定义的接口按实例装配；不读写 Codex 配置或 Worker 私有文件。其他前端应保留相同后端归属和安全降级边界。
+前端实现不在本仓库（UI 见独立项目 [Mogu](https://github.com/yaocccc/mogu)）；前端不读写 Codex 配置或 Worker 私有文件，应保留相同后端归属和安全降级边界。
 
-新增能力先定义能力自己的接口/事实，再增加 UI 适配；执行、授权和持久化仍留后端。通用开发与测试命令见[扩展总览](../README.md#更新卸载与维护)；边界调整需同时检查原生 TUI、Go RPC、普通 RPC 与无 UI 路径，不能仅以一套渲染快照证明兼容。
+新增能力先定义能力自己的接口/事实，再增加 UI 适配；执行、授权和持久化仍留后端。通用开发与测试命令见[扩展总览](../README.md#更新卸载与维护)；边界调整需同时检查原生 TUI、结构化 UI 的 RPC、普通 RPC 与无 UI 路径，不能仅以一套渲染快照证明兼容。

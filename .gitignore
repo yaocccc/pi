@@ -11,6 +11,9 @@
 /sessions/
 *.jsonl
 
+# Independently maintained UI checkout, until it is moved out
+/mogu/
+
 # Packages installed and managed by pi
 /git/
 /npm/

@@ -58,11 +58,11 @@ Telegram is not one of these six pairs and needs an external dependency; follow 
 | telegram | Environment-configured outbound notifications, no remote control | [Dependency and data disclosure](telegram/README_EN.md) |
 | pi-ui | Optional host adapter for these capabilities; does not replace execution | [Boundaries, discovery, and RPC](pi-ui/README_EN.md) |
 
-Each capability guide owns its usage, configuration, and wire examples; no reverse-engineering of Go is needed. Disable specialized controls without the capability/bridge, fall back to generic rendering for unknown payloads, and never invent remote methods or read extension-private files directly.
+Each capability guide owns its usage, configuration, and wire examples; no reverse-engineering of a frontend is needed. Disable specialized controls without the capability/bridge, fall back to generic rendering for unknown payloads, and never invent remote methods or read extension-private files directly.
 
 ## Update, uninstall, and maintain
 
-- After updating local source, rerun `npm ci --prefix "$SRC"`. Use `/reload` in native Pi or restart the Go/RPC backend; Go's `/reload` only rereads frontend preferences.
+- After updating local source, rerun `npm ci --prefix "$SRC"`. Use `/reload` in native Pi or restart the backend of an RPC frontend.
 - Unregister the whole package with `pi remove "$SRC"`; for explicit/copy installations, remove the relevant settings and UI registration. Configuration, recordings, and archives require separate cleanup as documented by each module.
 - [shared/](shared/) and [pi-ui/shared/](pi-ui/shared/) contain maintenance templates, type aggregation, and compatibility helpers, not standalone entries. After changing portable helpers, run `npm --prefix extensions run sync:portable` and inspect the diff; consumers do not run it.
 - Maintain bilingual READMEs only for this overview, capabilities, and pi-ui—not duplicate guides in shared or UI subdirectories. Skills and role prompts are runtime resources, not disposable duplicate documentation.
@@ -75,4 +75,4 @@ npm --prefix extensions run typecheck
 npm --prefix extensions test
 ```
 
-The default runner discovers all `.test.ts` and `.test.mjs` files, including historical SoL-Pi suites. Coverage includes documentation JSON/real schemas, copy layouts, helper synchronization, capability boundaries, RPC and native-session differentials; only the existing archived-UI interaction test is skipped. It uses temporary HOME/agent directories, filters caller credentials and session environment, and never calls a real model. See [SoL-Pi validation](sol-pi/README_EN.md#compatibility-and-validation) for the separate offline global-SDK runner and version boundaries, and [frontend validation](../pi-goui/README_EN.md#verification) for Go/PTY/Web coverage. These checks do not replace physical-terminal, other-platform or real-model acceptance.
+The default runner discovers all `.test.ts` and `.test.mjs` files, including historical SoL-Pi suites. Coverage includes documentation JSON/real schemas, copy layouts, helper synchronization, capability boundaries, RPC and native-session differentials; only the existing archived-UI interaction test is skipped. It uses temporary HOME/agent directories, filters caller credentials and session environment, and never calls a real model. See [SoL-Pi validation](sol-pi/README_EN.md#compatibility-and-validation) for the separate offline global-SDK runner and version boundaries; frontend validation lives in [Mogu](https://github.com/yaocccc/mogu). These checks do not replace physical-terminal, other-platform or real-model acceptance.

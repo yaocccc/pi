@@ -62,7 +62,7 @@ test("an external backend survives a model/thinking-only frontend unless that ro
 	const ctx = (response: object, requests = { count: 0 }) => ({ requests, mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
 		input: async (_: string, payload: string) => { assert.equal(JSON.parse(payload).config.normal.backend, "codex"); return requests.count++ ? undefined : JSON.stringify(response); },
 	} });
-	// pi-goui's fixed struct drops the backend key; an untouched route keeps its CLI.
+	// A fixed-struct frontend drops the backend key; an untouched route keeps its CLI.
 	const untouched = { ...current, normal: { model: "gpt-test", thinking: "low" }, maxConcurrentWorkers: 4 };
 	assert.deepEqual(await configureWorkerSettings(ctx(untouched) as any, current, fixture.path), { ...current, maxConcurrentWorkers: 4 });
 	// A route re-pointed at one of the offered (pi) models is saved as sent.
@@ -86,7 +86,7 @@ test("mode overrides survive a frontend that returns only the flat fields and ar
 	const ctx = (response: object) => ({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
 		input: async (_: string, payload: string) => { assert.deepEqual(JSON.parse(payload).config.overrides, overrides); return JSON.stringify(response); },
 	} });
-	// pi-goui decodes into a fixed struct, so its response has no overrides key.
+	// A fixed-struct frontend omits overrides, so its response has no overrides key.
 	const flat = { ...settings(), maxConcurrentWorkers: 4 };
 	assert.deepEqual(await configureWorkerSettings(ctx(flat) as any, current, fixture.path), { ...flat, overrides });
 	assert.deepEqual(JSON.parse(readFileSync(fixture.path, "utf8")), { ...flat, overrides });

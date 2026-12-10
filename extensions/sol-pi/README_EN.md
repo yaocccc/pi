@@ -73,7 +73,7 @@ Implementation: [OCC entry](extensions/online-context-compact/extension.ts), [Ob
 
 ## Third-party UI: observe, do not control compaction
 
-See [pi-ui](../pi-ui/README_EN.md) for common transport. Historical `pi-goui:*` names require no Go frontend. There are no `sol-pi.compact`, `plan.get/set` or `observation.read` remote methods; standard Pi compact is a separate host operation. `get_commands` lists neither tools nor services and cannot detect presence. Do not send /update_plan, /obs_recall or a model prompt to probe availability. Keep the ordinary view until recognized state arrives.
+See [pi-ui](../pi-ui/README_EN.md) for common transport. Historical `pi-goui:*` names require no specific frontend. There are no `sol-pi.compact`, `plan.get/set` or `observation.read` remote methods; standard Pi compact is a separate host operation. `get_commands` lists neither tools nor services and cannot detect presence. Do not send /update_plan, /obs_recall or a model prompt to probe availability. Keep the ordinary view until recognized state arrives.
 
 For successful `tool_execution_end` with toolName=update_plan, read result.details (details on historical successful toolResult):
 ```json

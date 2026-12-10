@@ -7,7 +7,7 @@ Optional adapter for native tool rendering, questionnaires, settings menus, noti
 ## Ownership and in-process interfaces
 
 - Capabilities own execution, authoritative validation, configuration persistence, cancellation, request lifecycles, history, and structured state. They must not import pi-ui/pi-tui, call ctx.ui, or register renderers.
-- UI consumes interfaces and adds presentation with `pi.registerToolRenderer`, without replacing tools or execute. Go/Web frontends render independently; native components are not directly reusable.
+- UI consumes interfaces and adds presentation with `pi.registerToolRenderer`, without replacing tools or execute. RPC frontends (such as Mogu) render independently; native components are not directly reusable.
 - Each module's capabilities.ts uses `registerCapability/getCapability` over the host event bus `pi:capability:discover:v1`, with no module-global registry. Discovery is on demand and load-order independent. These are in-process methods, **not remote RPC**.
 - Capability-owned frontend.ts files publish `pi:frontend-event:v1` facts as `{context,event}`, without checking frontend identity. Facts are detached, deeply read-only snapshots with an immutable ownership envelope; the live host context retains its identity and is not frozen. Observer failures must not affect business outcomes. UI owns wording/notifications; successful-save facts follow backend persistence.
 - shared and pi-ui/shared provide maintenance templates/compatibility aggregation for discovery, transport, session policy, and token helpers; copies ship with modules. Primary/Worker execution policy is explicit, not inferred from hasUI.
@@ -76,6 +76,6 @@ The backend serializes, cancels, and validates questionnaires. Preserve request 
 
 ## Extension work and verification
 
-Go implementations live in [pi-goui/internal/extensions](../../pi-goui/internal/extensions/README_EN.md), assembled per instance through core-owned interfaces. They do not read/write Codex configuration or Worker-private files. Other frontends must preserve the same backend ownership and safe fallback boundaries.
+Frontend implementations live outside this repository (the UI is the separate [Mogu](https://github.com/yaocccc/mogu) project). Frontends do not read/write Codex configuration or Worker-private files, and must preserve the same backend ownership and safe fallback boundaries.
 
-Define a new capability's own interfaces/facts before adding its UI adapter; execution, authorization, and persistence stay in the backend. See the [extension overview](../README_EN.md#update-uninstall-and-maintain) for development/test commands. Boundary changes require checking native TUI, Go RPC, ordinary RPC, and no-UI paths—not just rendering snapshots.
+Define a new capability's own interfaces/facts before adding its UI adapter; execution, authorization, and persistence stay in the backend. See the [extension overview](../README_EN.md#update-uninstall-and-maintain) for development/test commands. Boundary changes require checking native TUI, structured-UI RPC, ordinary RPC, and no-UI paths—not just rendering snapshots.

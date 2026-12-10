@@ -73,7 +73,7 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 
 ## 第三方 UI：只观察，不控制压缩
 
-通用传输见 [pi-ui](../pi-ui/README.md)。历史 `pi-goui:*` 名称不要求 Go 前端。没有 `sol-pi.compact`、`plan.get/set`、`observation.read` 远程方法；标准 Pi compact 是独立宿主操作。`get_commands` 不列工具/服务，不能用于探测存在；不要发送 /update_plan、/obs_recall 或为探测而发模型提示。未看到识别的状态前维持普通视图。
+通用传输见 [pi-ui](../pi-ui/README.md)。历史 `pi-goui:*` 名称不要求特定前端。没有 `sol-pi.compact`、`plan.get/set`、`observation.read` 远程方法；标准 Pi compact 是独立宿主操作。`get_commands` 不列工具/服务，不能用于探测存在；不要发送 /update_plan、/obs_recall 或为探测而发模型提示。未看到识别的状态前维持普通视图。
 
 成功 `tool_execution_end` 的 toolName=update_plan 时读取 result.details（历史成功 toolResult 读取 details）：
 ```json
