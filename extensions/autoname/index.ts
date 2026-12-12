@@ -6,7 +6,6 @@ import { registerSessionActivity } from "./capabilities.ts";
 import {
     AUTONAME_ENTRY_TYPE,
     extractNamingMessages,
-    hasConversationPair,
     isAutonameCoolingDown,
     isExtensionOwnedName,
     parseNamingDecision,
@@ -42,7 +41,7 @@ const logFailure = (message: string, error?: unknown): void => {
 
 const extractNamingContext = (branch: readonly unknown[], currentName: string | undefined, cooldownSeconds: number) => {
     const messages = extractNamingMessages(branch);
-    if (!hasConversationPair(messages) || isAutonameCoolingDown(branch, cooldownSeconds)) return undefined;
+    if (!messages.some((message) => message.role === "user") || isAutonameCoolingDown(branch, cooldownSeconds)) return undefined;
     if (currentName !== undefined && !isExtensionOwnedName(currentName, branch)) return undefined;
     return { messages };
 };
@@ -98,7 +97,7 @@ export default function autoname(pi: ExtensionAPI): void {
         && running === controller
         && !controller.signal.aborted;
 
-    const nameCurrentSession = async (ctx: ExtensionContext): Promise<void> => {
+    const nameCurrentSession = async (ctx: ExtensionContext, branch: readonly unknown[]): Promise<void> => {
         invalidate();
         const controller = new AbortController();
         running = controller;
@@ -111,7 +110,6 @@ export default function autoname(pi: ExtensionAPI): void {
             const config = await loadAutonameConfig();
             if (!isCurrent(run, sessionId, controller) || !config.enabled) return;
 
-            const branch = ctx.sessionManager.getBranch();
             const currentName = pi.getSessionName();
             const prepared = extractNamingContext(branch, currentName, config.cooldownSeconds);
             if (!prepared) return;
@@ -120,7 +118,7 @@ export default function autoname(pi: ExtensionAPI): void {
             if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) return;
 
             pi.appendEntry(AUTONAME_ENTRY_TYPE, { version: 1, kind: "attempt", startedAt: Date.now() });
-            const leafId = ctx.sessionManager.getLeafId();
+            const anchorId = ctx.sessionManager.getLeafId();
             const proposed = await requestSessionName(
                 ctx,
                 model,
@@ -131,8 +129,9 @@ export default function autoname(pi: ExtensionAPI): void {
             );
             if (!isCurrent(run, sessionId, controller) || !proposed) return;
 
-            // Never overwrite a user edit or a later branch/turn while the request was in flight.
-            if (ctx.sessionManager.getLeafId() !== leafId || pi.getSessionName() !== currentName) return;
+            // Assistant output may extend the branch; never write after a branch switch or user rename.
+            const onBranch = ctx.sessionManager.getBranch().some((entry) => entry.id === anchorId);
+            if (!onBranch || pi.getSessionName() !== currentName) return;
 
             pi.setSessionName(proposed.name);
             pi.appendEntry(AUTONAME_ENTRY_TYPE, { version: 1, kind: "set-name", name: proposed.name });
@@ -152,14 +151,12 @@ export default function autoname(pi: ExtensionAPI): void {
         activeSessionId = ctx.sessionManager.getSessionId();
     });
 
-    pi.on("agent_start", () => {
-        // A new turn means a previous nested request can no longer name this branch.
-        invalidate();
-    });
-
-    pi.on("agent_settled", (_event, ctx) => {
-        if (!isPrimarySession()) return;
-        void nameCurrentSession(ctx);
+    pi.on("message_end", (event, ctx) => {
+        if (event.message.role !== "user" || !isPrimarySession()) return;
+        // Pi persists the user message after extension handlers return; snapshot it now.
+        const branch = ctx.sessionManager.getBranch();
+        const persisted = branch.some((entry) => entry.type === "message" && entry.message === event.message);
+        void nameCurrentSession(ctx, persisted ? branch : [...branch, { type: "message", message: event.message }]);
     });
 
     pi.on("session_shutdown", () => {

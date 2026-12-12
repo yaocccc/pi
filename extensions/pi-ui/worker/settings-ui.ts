@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { BACKENDS, MODES, PRESETS, backendThinking, routeEntries, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
+import { MODES, PRESETS, routeEntries, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
 import type { PresetConfig, WorkerMode, WorkerPreset, RoutingConfig } from "../../worker/types.ts";
 
 type GetModels = () => ReturnType<WorkerCapability["getModels"]>;
@@ -18,16 +18,13 @@ const formatDuration = (milliseconds: number): string => {
 const formatOutput = (bytes: number): string => `${Math.round(bytes / 1_024)} KiB`;
 
 const routeLabel = (route: PresetConfig): string =>
-	`${route.backend && route.backend !== "pi" ? `${route.backend} · ` : ""}${route.model || "未配置"} · ${route.thinking}`;
+	`${route.model || "未配置"} · ${route.thinking}`;
 
-/** Edits one backend/model/thinking route in place; `clearable` adds the option to drop a mode override. */
+/** Edits one model/thinking route in place; `clearable` adds the option to drop a mode override. */
 const configureRoute = async (ctx: ExtensionContext, title: string, setting: PresetConfig, getModels: GetModels, clearable = false): Promise<"kept" | "edited" | "cleared"> => {
 	let result: "kept" | "edited" = "kept";
 	while (true) {
-		const backend = setting.backend ?? "pi";
-		const externalLevels = backendThinking(setting);
 		const items = [
-			{ key: "backend", label: `后端 · ${backend}` },
 			{ key: "model", label: `模型 · ${setting.model || "未配置"}` },
 			{ key: "thinking", label: `Thinking · ${setting.thinking}` },
 			...(clearable ? [{ key: "clear", label: "清除覆盖" }] : []),
@@ -39,33 +36,6 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 		if (key === "back") return result;
 		if (key === "clear") return "cleared";
 
-		if (key === "backend") {
-			const options = BACKENDS.map((item) => `${item === backend ? "●" : "○"} ${item}`);
-			const chosen = BACKENDS[options.indexOf(await ctx.ui.select(`${title} 后端`, options) ?? "")];
-			if (!chosen || chosen === backend) continue;
-			// Model names are not portable between CLIs: the old one must be re-chosen.
-			if (chosen === "pi") delete setting.backend; else setting.backend = chosen;
-			setting.model = "";
-			result = "edited";
-			ctx.ui.notify(chosen === "pi" ? "已切换到 pi：请重新选择模型和 Thinking" : `已切换到 ${chosen} CLI：请填写其模型名并确认 Thinking。该后端不校验 allowedPaths，fork 任务按 new 执行`, "info");
-			continue;
-		}
-		if (externalLevels) {
-			// The CLI owns its model list; pi can only offer its effort vocabulary.
-			if (key === "model") {
-				const entered = (await ctx.ui.input(`${title} 模型（${backend} CLI 的模型名）`, setting.model || (backend === "codex" ? "例如 gpt-5-codex" : "例如 sonnet")))?.trim();
-				if (!entered) continue;
-				setting.model = entered;
-				result = "edited";
-			} else if (key === "thinking") {
-				const options = externalLevels.map((level) => `${level === setting.thinking ? "●" : "○"} ${level}`);
-				const level = externalLevels[options.indexOf(await ctx.ui.select(`${title} Thinking`, options) ?? "")];
-				if (!level) continue;
-				setting.thinking = level;
-				result = "edited";
-			}
-			continue;
-		}
 		const available = getModels();
 		if (key === "model") {
 			const availableIds = new Set(available.map((model) => model.id));
@@ -175,7 +145,7 @@ const saveErrorMessage = (cause: unknown): string => {
 		: PRESET_LABELS[data?.field as WorkerPreset] ?? data?.field ?? "";
 	if (data?.code === "model-unavailable") return `${preset} 模型当前不可用：${data.model}`;
 	if (data?.code === "thinking-unsupported") return `${preset} 模型不支持 ${data.thinking}`;
-	if (data?.code === "invalid-config" && preset) return `${preset} 路由无效：请检查后端、模型和 Thinking`;
+	if (data?.code === "invalid-config" && preset) return `${preset} 路由无效：请检查模型和 Thinking`;
 	return cause instanceof Error ? cause.message : String(cause);
 };
 

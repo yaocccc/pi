@@ -1,5 +1,5 @@
 {
-  "defaultModel": "gpt-6.2-astra",
+  "defaultModel": "gpt-6.3-astra",
   "defaultProjectTrust": "ask",
   "defaultProvider": "openai-codex",
   "defaultThinkingLevel": "high",
@@ -12,8 +12,7 @@
   "enableInstallTelemetry": true,
   "enableSkillCommands": false,
   "enabledModels": [
-    "deepseek-v4-pro",
-    "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "claude-fable-5-2",
     "claude-opus-5-5"
@@ -30,7 +29,7 @@
   "images": {
     "blockImages": false
   },
-  "lastChangelogVersion": "1.8.0",
+  "lastChangelogVersion": "1.10.0",
   "markdown": {
     "mermaid": "streaming"
   },

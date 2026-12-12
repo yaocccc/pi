@@ -27,15 +27,10 @@ export interface WorkerToolInput {
 	cancel?: true;
 }
 
-/** The CLI that executes a route. Only pi enforces allowedPaths and supports fork. */
-export type WorkerBackend = "pi" | "codex" | "claude";
-
 export interface PresetConfig {
-	/** pi: provider/id from the model registry. codex/claude: that CLI's own model name. */
+	/** provider/id from the pi model registry. */
 	model: string;
 	thinking: Thinking;
-	/** Absent means pi. */
-	backend?: WorkerBackend;
 }
 
 /** Optional per-mode routes; a missing mode/preset pair falls back to the preset route. */
@@ -52,7 +47,6 @@ export type RoutingConfig = Record<WorkerPreset, PresetConfig> & {
 export interface Route {
 	requestedPreset: WorkerPreset;
 	resolvedPreset: WorkerPreset;
-	backend: WorkerBackend;
 	modelId: string;
 	provider: string;
 	thinking: Thinking;

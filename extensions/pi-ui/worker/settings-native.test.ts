@@ -21,7 +21,7 @@ test("settings UI keeps thinking on model changes and requires an explicit compa
 		ui: {
 			select: async (title: string, options: string[]) => {
 				assert.ok(step < choices.length, "unexpected settings loop");
-				assert.ok(options.every((option) => !option.includes("自动委派")));
+				assert.ok(options.every((option) => !option.includes("自动委派") && !option.startsWith("后端")));
 				if (title === "Normal Thinking") {
 					const levels = options.map((option) => option.slice(2));
 					assert.deepEqual(levels, thinkingMenus++ === 0 ? [...THINKING_LEVELS] : ["off"]);
@@ -92,36 +92,4 @@ test("settings UI adds a mode override only after an explicit edit and can clear
 	const failing = ctx(["保存并退出", "取消"]);
 	await run(failing, saved, () => { throw Object.assign(new Error("x"), { data: { code: "model-unavailable", field: "overrides.review.deep", model: "fixture/gone" } }); });
 	assert.deepEqual(failing.notices, ["review · Deep 模型当前不可用：fixture/gone"]);
-});
-
-test("settings UI switches a route to an external CLI with a typed model and that CLI's thinking levels", async (t) => {
-	const file = settingsFile(t);
-	const current = settings();
-	const notices: string[] = [];
-	const ctx = (choices: string[], inputs: string[], levels: string[]) => ({ choices, modelRegistry: context().modelRegistry, ui: {
-		select: async (title: string, options: string[]) => {
-			const choice = choices.shift();
-			if (title === "Deep Thinking") assert.deepEqual(options.map((option) => option.slice(2)), levels);
-			const selected = options.find((option) => option.includes(choice ?? "\0"));
-			assert.ok(selected, `missing option ${choice} in ${title}: ${options.join(", ")}`);
-			return selected;
-		},
-		input: async (title: string) => { assert.match(title, /claude CLI 的模型名/); return inputs.shift(); },
-		notify: (message: string) => notices.push(message),
-	} }) as any;
-	const run = (ui: any, config: any) => configureWorkerSettings(ui, config, (value) => saveWorkerSettings(ui, value, file), () => ui.modelRegistry.getAvailable().map((model: any) => ({ id: `${model.provider}/${model.id}`, thinking: supportedThinking(model) })));
-
-	// The pi model name means nothing to another CLI, so the switch clears it; saving before choosing one is refused.
-	const ui = ctx(["Deep · fixture/deep · high", "后端 · pi", "claude", "返回", "保存并退出", "Deep · claude · 未配置 · high", "模型 · 未配置", "Thinking · high", "max", "返回", "保存并退出"], [" opus "], ["low", "medium", "high", "xhigh", "max"]);
-	const saved = await run(ui, current);
-	assert.equal(ui.choices.length, 0);
-	assert.deepEqual(saved?.deep, { backend: "claude", model: "opus", thinking: "max" });
-	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), saved);
-	assert.match(notices[0], /已切换到 claude CLI.*不校验 allowedPaths.*fork 任务按 new 执行/);
-	assert.equal(notices[1], "Deep 路由无效：请检查后端、模型和 Thinking");
-	assert.deepEqual(current.deep, { model: "fixture/deep", thinking: "high" }, "settings UI must not mutate input");
-
-	// Back on pi the key is dropped, restoring the original on-disk shape.
-	const back = ctx(["Deep · claude · opus · max", "后端 · claude", "pi", "模型 · 未配置", "fixture/deep", "Thinking · max", "high", "返回", "保存并退出"], [], [...THINKING_LEVELS]);
-	assert.deepEqual(await run(back, saved), current);
 });

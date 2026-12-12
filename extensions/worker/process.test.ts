@@ -14,7 +14,7 @@ test("child invocation explicitly loads the module-local guard independently of 
 	t.after(() => { process.argv[1] = originalArgv; fs.rmSync(root, { recursive: true, force: true }); });
 	const child = await runPiWorker(
 		{ mode: "executor", preset: "normal", sessionMode: "new", objective: "probe", allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"] },
-		{ requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] }, root, "system", "prompt", undefined, 5000, 1, undefined,
+		{ requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] }, root, "system", "prompt", undefined, 5000, 1, undefined,
 		{ owner: createWorkerOwner(), transcriptRoot: path.join(root, "recordings") },
 	);
 	assert.equal(child.exitCode, 0, child.stderr);

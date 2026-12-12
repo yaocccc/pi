@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import type { PresetConfig, RoutingConfig, Thinking, WorkerBackend, WorkerUiDetails } from "./types.ts";
+import type { PresetConfig, RoutingConfig, Thinking, WorkerUiDetails } from "./types.ts";
 
 export const WORKER_CAPABILITY = "worker:v1";
 
@@ -7,16 +7,6 @@ export const WORKER_CAPABILITY = "worker:v1";
 export const PRESETS = ["normal", "deep"] as const;
 export const MODES = ["scout", "executor", "review", "advisor"] as const;
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-export const BACKENDS = ["pi", "codex", "claude"] as const;
-/** Effort values each external CLI accepts. Their models are not in pi's registry,
- * so a model-specific gap surfaces as that CLI's own error at run time. */
-export const BACKEND_THINKING: Record<Exclude<WorkerBackend, "pi">, readonly Thinking[]> = {
-	codex: ["minimal", "low", "medium", "high", "xhigh"],
-	claude: ["low", "medium", "high", "xhigh", "max"],
-};
-/** Thinking choices of an external route; undefined for pi, whose registry is authoritative. */
-export const backendThinking = (route: Pick<PresetConfig, "backend">): readonly Thinking[] | undefined =>
-	route.backend && route.backend !== "pi" ? BACKEND_THINKING[route.backend] : undefined;
 
 export interface SettingsErrorData {
 	code: "invalid-config" | "invalid-number" | "model-unavailable" | "thinking-unsupported" | "save-failed";
@@ -32,14 +22,12 @@ export class SettingsError extends Error {
 const fail = (data: SettingsErrorData): never => { throw new SettingsError(data); };
 const object = (value: unknown): value is Record<string, unknown> => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
-/** pi routes name a registry model as provider/id. External model names are passed to
- * the CLI as one argument: no whitespace, and never something it could read as a flag. */
-export const validRouteModel = (route: { model?: unknown; backend?: unknown }): boolean =>
-	typeof route.model === "string" && (route.backend === undefined || route.backend === "pi" ? /^[^/]+\/.+/ : /^[^\s-]\S*$/).test(route.model);
+/** Routes name a pi registry model as provider/id. */
+export const validRouteModel = (route: { model?: unknown }): boolean =>
+	typeof route.model === "string" && /^[^/]+\/.+/.test(route.model);
 
 const validRoute = (item: unknown): boolean =>
-	object(item) && Object.keys(item).every((key) => ["model", "thinking", "backend"].includes(key))
-	&& (item.backend === undefined || BACKENDS.includes(item.backend as WorkerBackend))
+	object(item) && Object.keys(item).every((key) => ["model", "thinking"].includes(key))
 	&& validRouteModel(item) && THINKING_LEVELS.includes(item.thinking as Thinking);
 
 /** Settings field path of the first malformed mode override, if any. */

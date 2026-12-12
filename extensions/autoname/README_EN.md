@@ -2,7 +2,7 @@
 
 [中文](README.md)
 
-Names primary sessions after agent_settled, subject to a cooldown; does not run in Workers. The capability owns naming, model calls, and session writes; UI only presents successful facts.
+Names primary sessions in the background as soon as a user message is sent, without waiting for the assistant, subject to a cooldown; does not run in Workers. The capability owns naming, model calls, and session writes; UI only presents successful facts.
 
 ## Installation
 

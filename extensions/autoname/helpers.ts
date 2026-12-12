@@ -81,11 +81,6 @@ export function extractNamingMessages(entries: readonly unknown[]): NamingMessag
     return messages;
 }
 
-export function hasConversationPair(messages: readonly NamingMessage[]): boolean {
-    return messages.some((message) => message.role === "user")
-        && messages.some((message) => message.role === "assistant");
-}
-
 const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i;
 
 /** Parse only the two allowed, strict JSON naming decisions. */

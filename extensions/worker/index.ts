@@ -3,7 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
-import { MODES, SESSION_MODES, agentDir, loadRoutingConfig, resolveRoute, supportedThinking, validateTask } from "./config.ts";
+import { MODES, SESSION_MODES, agentDir, loadRoutingConfig, supportedThinking, validateTask } from "./config.ts";
 import { WORKER_USAGE_EVENT, type WorkerUsageSnapshot } from "./events.ts";
 import { registerWorkerWriteGuard } from "./guard.ts";
 import { captureWorkerSession, type WorkerSessionSnapshot } from "./session.ts";
@@ -239,15 +239,9 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });
 			const owner = session.runtime; // Session replacement must not redirect old callbacks.
 			let toolActive = true;
-			// External backends cannot load the parent branch: their fork runs as new and is
-			// never snapshotted. A routing error keeps the requested mode; executeTask reports it.
-			const sessionModes = tasks.map((task) => {
-				if (task.sessionMode !== "fork") return task.sessionMode;
-				try { return resolveRoute(task, loaded.config, ctx).backend === "pi" ? "fork" : "new"; } catch { return "fork"; }
-			});
 			const uiDetails: WorkerUiDetails = {
 				kind: "worker-ui", originToolCallId: toolCallId, startedAt: Date.now(), limit: loaded.config.maxConcurrentWorkers, total: tasks.length, completed: 0,
-				tasks: tasks.map((task, index) => ({ index, mode: task.mode, title: task.title, objective: task.objective, status: "queued", requestedPreset: task.preset, sessionMode: sessionModes[index], attempt: 0, phase: "等待执行", activities: [], toolCalls: 0, usage: emptyWorkerUsage() })),
+				tasks: tasks.map((task, index) => ({ index, mode: task.mode, title: task.title, objective: task.objective, status: "queued", requestedPreset: task.preset, sessionMode: task.sessionMode, attempt: 0, phase: "等待执行", activities: [], toolCalls: 0, usage: emptyWorkerUsage() })),
 			};
 			const emitTaskUsage = (task: WorkerUiDetails["tasks"][number]) => {
 				const snapshot: WorkerUsageSnapshot = { taskId: `${toolCallId}:${task.index}`, input: task.usage.input, output: task.usage.output };
@@ -259,7 +253,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			if (blockedAtAdmission) return blockedAtAdmission;
 			let sessionSnapshot: WorkerSessionSnapshot | undefined;
 			try {
-				if (sessionModes.includes("fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager);
+				if (tasks.some((task) => task.sessionMode === "fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager);
 			} catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [`Worker 会话快照失败：${error instanceof Error ? error.message : String(error)}`] }), { status: "blocked" });
 			}
@@ -274,7 +268,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 						emitTaskUsage(uiTask);
 						owner.changed();
 						if (toolActive) present(() => onUpdate?.(respond(`${running.task.mode} ${uiTask.phase}`, batchUiSnapshot(running.batch))));
-					}, () => running.overlappedWriter, true, invocationSession.processes, sessionModes[running.index] === "fork" ? sessionSnapshot : undefined);
+					}, () => running.overlappedWriter, true, invocationSession.processes, running.task.sessionMode === "fork" ? sessionSnapshot : undefined);
 					// Preserve the host-produced locator even when no progress callback ran.
 					if (item.transcript) uiTask.transcript = { ...item.transcript };
 					const sanitized = sanitizeStructuredValue(item) as Record<string, any>;

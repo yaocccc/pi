@@ -7,8 +7,8 @@ import autoname from "./index.ts";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
 import { sessionActivities } from "./capabilities.ts";
 
-test("autoname names a settled primary session even without a UI", { timeout: 5_000 }, async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), "autoname-registration-"));
+const useConfigDir = async (t: test.TestContext, prefix: string): Promise<void> => {
+    const dir = await mkdtemp(join(tmpdir(), prefix));
     const previous = process.env.PI_CODING_AGENT_DIR;
     process.env.PI_CODING_AGENT_DIR = dir;
     t.after(async () => {
@@ -17,100 +17,155 @@ test("autoname names a settled primary session even without a UI", { timeout: 5_
         await rm(dir, { recursive: true, force: true });
     });
     await writeFile(join(dir, "autoname.json"), JSON.stringify({ notify: false }));
+};
+
+const renameResponse = (name: string) => ({
+    content: [{ type: "text", text: JSON.stringify({ action: "rename", name }) }],
+    usage: { input: 1, cacheRead: 0, cacheWrite: 0 },
+    stopReason: "stop",
+});
+
+const waitForIdle = async (pi: any): Promise<void> => {
+    const deadline = Date.now() + 2_000;
+    while (sessionActivities(pi)[0].reason !== undefined) {
+        assert.ok(Date.now() < deadline, "autoname did not become idle");
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+};
+
+/** Fake session whose leaf advances on every append, like Pi's SessionManager. */
+const createHarness = (complete: (request: any, options: any) => Promise<any>) => {
     const handlers = new Map<string, (...args: any[]) => void>();
-    const commands: string[] = [];
-    const entries: any[] = [];
-    let currentName: string | undefined;
-    let resolveNamed!: () => void;
-    const named = new Promise<void>((resolve) => { resolveNamed = resolve; });
-    autoname({
+    const branch: any[] = [];
+    let nextId = 0;
+    const append = (entry: any) => { branch.push({ id: `e${++nextId}`, ...entry }); };
+    const state = { name: undefined as string | undefined, kinds: [] as string[] };
+    const pi = {
         events: createEventBus(),
         on: (name: string, handler: (...args: any[]) => void) => handlers.set(name, handler),
-        registerCommand: (name: string) => commands.push(name),
-        getSessionName: () => currentName,
-        setSessionName: (name: string) => { currentName = name; resolveNamed(); },
-        appendEntry: (type: string, data: any) => entries.push({ type, data }),
-    } as any);
-    assert.deepEqual(commands, []);
-    assert.deepEqual([...handlers.keys()], ["session_start", "agent_start", "agent_settled", "session_shutdown"]);
+        getSessionName: () => state.name,
+        setSessionName: (name: string) => { state.name = name; },
+        appendEntry: (customType: string, data: any) => {
+            append({ type: "custom", customType, data });
+            state.kinds.push(data.kind);
+        },
+    } as any;
+    autoname(pi);
     const ctx = {
-        hasUI: false,
         model: { provider: "fixture", id: "local" },
         sessionManager: {
             getSessionId: () => "current",
-            getLeafId: () => "leaf",
-            getBranch: () => [
-                { type: "message", message: { role: "user", content: "实现自动命名" } },
-                { type: "message", message: { role: "assistant", content: "已实现" } },
-            ],
+            getLeafId: () => branch.at(-1)?.id ?? null,
+            getBranch: () => branch,
         },
         modelRegistry: {
             hasConfiguredAuth: () => true,
             complete: async (_model: any, request: any, options: any) => {
-                assert.ok(options.signal instanceof AbortSignal);
-                assert.match(request.systemPrompt, /保持不变/);
-                assert.match(request.systemPrompt, /尽量不超过 10 个字/);
-                assert.doesNotMatch(request.systemPrompt, /必须返回 rename/);
-                return { content: [{ type: "text", text: '{"action":"rename","name":"自动命名测试"}' }], usage: { input: 1, cacheRead: 0, cacheWrite: 0 }, stopReason: "stop" };
+                return complete(request, options);
             },
         },
     };
+    const sendUser = (content: string) => {
+        const message = { role: "user", content, timestamp: 1 };
+        handlers.get("message_end")!({ type: "message_end", message }, ctx);
+        append({ type: "message", message }); // Pi persists after extension handlers return.
+        return waitForIdle(pi);
+    };
     handlers.get("session_start")!({}, ctx);
-    handlers.get("agent_settled")!({}, ctx);
-    await named;
-    assert.equal(currentName, "自动命名测试");
-    assert.deepEqual(entries.map((entry) => entry.data.kind), ["attempt", "set-name"]);
-    handlers.get("session_shutdown")!({}, ctx);
+    return { handlers, pi, ctx, branch, append, state, sendUser };
+};
+
+test("autoname names on the first user message without waiting for the assistant", { timeout: 5_000 }, async (t) => {
+    await useConfigDir(t, "autoname-first-");
+    let request: any;
+    const h = createHarness(async (req, options) => {
+        assert.ok(options.signal instanceof AbortSignal);
+        request = req;
+        return renameResponse("自动命名测试");
+    });
+    assert.deepEqual([...h.handlers.keys()], ["session_start", "message_end", "session_shutdown"]);
+    await h.sendUser("实现自动命名");
+    assert.match(request.systemPrompt, /保持不变/);
+    assert.match(request.systemPrompt, /尽量不超过 10 个字/);
+    assert.deepEqual(request.messages.map((m: any) => [m.role, m.content[0].text]), [["user", "实现自动命名"]]);
+    assert.equal(h.state.name, "自动命名测试");
+    assert.deepEqual(h.state.kinds, ["attempt", "set-name"]);
+    h.handlers.get("session_shutdown")!({}, h.ctx);
 });
 
-test("autoname remains active through aborted request cleanup after agent_settled", { timeout: 5_000 }, async (t) => {
-    const dir = await mkdtemp(join(tmpdir(), "autoname-activity-"));
-    const previous = process.env.PI_CODING_AGENT_DIR;
-    process.env.PI_CODING_AGENT_DIR = dir;
-    t.after(async () => {
-        if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
-        else process.env.PI_CODING_AGENT_DIR = previous;
-        await rm(dir, { recursive: true, force: true });
+test("autoname does not duplicate a user message already on the branch", { timeout: 5_000 }, async (t) => {
+    await useConfigDir(t, "autoname-dup-");
+    let request: any;
+    const h = createHarness(async (req) => { request = req; return renameResponse("去重"); });
+    const message = { role: "user", content: "已持久化", timestamp: 1 };
+    h.append({ type: "message", message });
+    h.handlers.get("message_end")!({ type: "message_end", message }, h.ctx);
+    await waitForIdle(h.pi);
+    assert.equal(request.messages.length, 1);
+    assert.equal(h.state.name, "去重");
+    h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("autoname ignores non-user messages", { timeout: 5_000 }, async (t) => {
+    await useConfigDir(t, "autoname-role-");
+    const h = createHarness(async () => assert.fail("assistant messages must not trigger naming"));
+    h.handlers.get("message_end")!({ type: "message_end", message: { role: "assistant", content: "hi" } }, h.ctx);
+    assert.deepEqual(h.state.kinds, []);
+    assert.deepEqual(sessionActivities(h.pi), [{ name: "Autoname" }]);
+});
+
+test("autoname writes the name even if assistant output advances the leaf", { timeout: 5_000 }, async (t) => {
+    await useConfigDir(t, "autoname-leaf-");
+    const h = createHarness(async () => {
+        h.append({ type: "message", message: { role: "assistant", content: "streamed answer" } });
+        return renameResponse("推进叶子");
     });
-    await writeFile(join(dir, "autoname.json"), JSON.stringify({ notify: false }));
-    const handlers = new Map<string, (...args: any[]) => void>();
-    const pi = {
-        events: createEventBus(),
-        on: (name: string, handler: (...args: any[]) => void) => handlers.set(name, handler),
-        getSessionName: () => undefined,
-        setSessionName: () => assert.fail("cancelled naming must not persist"),
-        appendEntry: () => {},
-    } as any;
-    autoname(pi);
+    await h.sendUser("请求");
+    assert.equal(h.state.name, "推进叶子");
+    h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("autoname does not overwrite after a branch switch or a manual rename", { timeout: 5_000 }, async (t) => {
+    await useConfigDir(t, "autoname-guard-");
+    const switched = createHarness(async () => {
+        switched.branch.length = 0; // /tree moved to a branch without the attempt anchor.
+        switched.append({ type: "message", message: { role: "user", content: "other" } });
+        return renameResponse("旧分支");
+    });
+    await switched.sendUser("请求");
+    assert.equal(switched.state.name, undefined);
+
+    const renamed = createHarness(async () => {
+        renamed.state.name = "手动名称";
+        return renameResponse("覆盖");
+    });
+    await renamed.sendUser("请求");
+    assert.equal(renamed.state.name, "手动名称");
+    assert.deepEqual(renamed.state.kinds, ["attempt"]);
+});
+
+test("autoname remains active through aborted request cleanup after a newer user message", { timeout: 5_000 }, async (t) => {
+    await useConfigDir(t, "autoname-activity-");
     let started!: () => void, finish!: () => void;
     const ready = new Promise<void>((resolve) => { started = resolve; });
     const gate = new Promise<void>((resolve) => { finish = resolve; });
     t.after(finish);
     let signal: AbortSignal | undefined;
-    const ctx = {
-        model: { provider: "fixture", id: "local" },
-        sessionManager: {
-            getSessionId: () => "current", getLeafId: () => "leaf",
-            getBranch: () => [{ type: "message", message: { role: "user", content: "request" } }, { type: "message", message: { role: "assistant", content: "answer" } }],
-        },
-        modelRegistry: {
-            hasConfiguredAuth: () => true,
-            complete: async (_model: any, _request: any, options: any) => {
-                signal = options.signal;
-                started(); await gate;
-                return { content: [], usage: { input: 0, cacheRead: 0, cacheWrite: 0 }, stopReason: "aborted" };
-            },
-        },
-    };
-    handlers.get("session_start")!({}, ctx);
-    handlers.get("agent_settled")!({}, ctx);
-    assert.match(sessionActivities(pi)[0].reason!, /still running/, "configuration loading is also active");
+    const h = createHarness(async (_req, options) => {
+        signal = options.signal;
+        started(); await gate;
+        return { content: [], usage: { input: 0, cacheRead: 0, cacheWrite: 0 }, stopReason: "aborted" };
+    });
+    h.pi.setSessionName = () => assert.fail("cancelled naming must not persist");
+    void h.sendUser("request");
+    assert.match(sessionActivities(h.pi)[0].reason!, /still running/, "configuration loading is also active");
     await ready;
-    handlers.get("agent_start")!({}, ctx);
+    // A newer user message supersedes the in-flight request; cooldown then skips the new one.
+    h.handlers.get("message_end")!({ type: "message_end", message: { role: "user", content: "next" } }, h.ctx);
     assert.equal(signal?.aborted, true);
-    assert.match(sessionActivities(pi)[0].reason!, /still running/);
+    assert.match(sessionActivities(h.pi)[0].reason!, /still running/);
     finish();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    assert.deepEqual(sessionActivities(pi), [{ name: "Autoname" }]);
-    handlers.get("session_shutdown")!({}, ctx);
+    await waitForIdle(h.pi);
+    assert.deepEqual(sessionActivities(h.pi), [{ name: "Autoname" }]);
+    h.handlers.get("session_shutdown")!({}, h.ctx);
 });

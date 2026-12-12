@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
-import { BACKENDS, MODES, PRESETS, THINKING_LEVELS, backendThinking, invalidOverride, validRouteModel } from "./api.ts";
+import { MODES, PRESETS, THINKING_LEVELS, invalidOverride, validRouteModel } from "./api.ts";
 import type { PresetConfig, Route, RoutingConfig, Thinking, WorkerMode, WorkerTask } from "./types";
 
 
@@ -48,6 +48,29 @@ function dropLegacyFast(config: unknown): boolean {
 	return dropped;
 }
 
+/** Removes the legacy explicit `backend: "pi"` from preset and override routes.
+ * Former external CLI routes are rejected; their models are not pi registry ids. */
+function dropLegacyBackend(config: unknown): boolean {
+	if (!config || typeof config !== "object") return false;
+	const record = config as Record<string, unknown>;
+	const routes: Array<[string, unknown]> = PRESETS.map((preset) => [preset, record[preset]]);
+	if (record.overrides && typeof record.overrides === "object" && !Array.isArray(record.overrides)) {
+		for (const [mode, items] of Object.entries(record.overrides as Record<string, unknown>)) {
+			if (!items || typeof items !== "object" || Array.isArray(items)) continue;
+			for (const [preset, route] of Object.entries(items)) routes.push([`overrides.${mode}.${preset}`, route]);
+		}
+	}
+	let dropped = false;
+	for (const [field, route] of routes) {
+		if (!route || typeof route !== "object" || !("backend" in route)) continue;
+		const backend = (route as { backend?: unknown }).backend;
+		if (backend !== "pi") throw new Error(`worker-settings.json 的 ${field}.backend 为 ${String(backend)}：Worker 已仅支持 pi，请改为 pi 可用的 provider/model 并删除 backend`);
+		delete (route as { backend?: unknown }).backend;
+		dropped = true;
+	}
+	return dropped;
+}
+
 export function validateConfig(raw: RoutingConfig): { config: RoutingConfig; warnings: string[] } {
 	const warnings: string[] = [];
 	const config = structuredClone(raw);
@@ -55,12 +78,12 @@ export function validateConfig(raw: RoutingConfig): { config: RoutingConfig; war
 	delete (config as RoutingConfig & { automaticDelegationEnabled?: unknown }).automaticDelegationEnabled;
 	delete (config as RoutingConfig & { max?: unknown }).max;
 	dropLegacyFast(config);
+	dropLegacyBackend(config);
 	config.maxConcurrentWorkers = Math.max(1, Math.min(16, Number(config.maxConcurrentWorkers) || 3));
 	config.defaultTimeoutMs = Math.max(1_000, Math.min(3_600_000, Number(config.defaultTimeoutMs) || 900_000));
 	config.maxOutputBytes = Math.max(8_192, Math.min(1_048_576, Number(config.maxOutputBytes) || 65_536));
 	for (const preset of PRESETS) {
 		const item = config[preset];
-		if (item?.backend !== undefined && !BACKENDS.includes(item.backend)) throw new Error(`worker-settings.json 无效的 ${preset}.backend: ${String(item.backend)}`);
 		if (!item || !validRouteModel(item)) throw new Error(`worker-settings.json 缺少有效的 ${preset}.model`);
 		if (!THINKING_LEVELS.includes(item.thinking)) throw new Error(`worker-settings.json 无效的 ${preset}.thinking: ${String(item.thinking)}`);
 		delete (item as PresetConfig & { maxOutputBytes?: unknown }).maxOutputBytes;
@@ -107,10 +130,11 @@ export function loadRoutingConfig(options: { allowMissing?: boolean } = {}): { c
 	const hadLegacyDelegationSetting = Boolean(current && typeof current === "object" && "automaticDelegationEnabled" in current);
 	const hadLegacyMaxPreset = Boolean(current && typeof current === "object" && "max" in current);
 	const hadLegacyFastPreset = dropLegacyFast(structuredClone(current));
+	const hadLegacyBackend = dropLegacyBackend(structuredClone(current));
 	// Defaults are flat and parsed JSON cannot contain undefined values.
 	const missingDefaults = Object.keys(DEFAULT_OPTIONS).some((key) => !Object.hasOwn(current ?? {}, key));
 	const validated = validateConfig({ ...DEFAULT_OPTIONS, ...current as RoutingConfig });
-	if (missingDefaults || hadPresetOutputLimits || hadLegacyRetrySetting || hadLegacyDelegationSetting || hadLegacyMaxPreset || hadLegacyFastPreset) atomicWriteJson(configPath, validated.config);
+	if (missingDefaults || hadPresetOutputLimits || hadLegacyRetrySetting || hadLegacyDelegationSetting || hadLegacyMaxPreset || hadLegacyFastPreset || hadLegacyBackend) atomicWriteJson(configPath, validated.config);
 	return { config: validated.config, warnings: validated.warnings, path: configPath };
 }
 
@@ -182,12 +206,6 @@ export function resolveRoute(task: WorkerTask, config: RoutingConfig, ctx: Exten
 	const field = override ? `overrides.${task.mode}.${preset}` : preset;
 	const thinking = setting.thinking;
 	const routeReason = [`任务显式指定 ${preset}`, ...(override ? [`${task.mode} 模式覆盖 ${preset} 路由`] : [])];
-	const external = backendThinking(setting);
-	if (setting.backend && external) {
-		// The CLI owns its models and login; only the effort vocabulary is known here.
-		if (!external.includes(thinking)) throw new Error(`${field}：${setting.backend} 后端不支持 thinking ${thinking}；可选 ${external.join(" / ")}`);
-		return { requestedPreset: preset, resolvedPreset: preset, backend: setting.backend, modelId: setting.model, provider: setting.backend, thinking, routeReason: [...routeReason, `由 ${setting.backend} CLI 执行`] };
-	}
 	const model = findConfiguredModel(ctx, setting.model);
 	if (!model) throw new Error(`${field}.model 配置的模型不可用：${setting.model}`);
 	const levels = supportedThinking(model);
@@ -195,7 +213,6 @@ export function resolveRoute(task: WorkerTask, config: RoutingConfig, ctx: Exten
 	return {
 		requestedPreset: preset,
 		resolvedPreset: preset,
-		backend: "pi",
 		modelId: setting.model,
 		provider: model.provider,
 		thinking,

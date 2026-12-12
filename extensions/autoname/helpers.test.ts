@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
     extractNamingMessages,
-    hasConversationPair,
     isAutonameCoolingDown,
     isExtensionOwnedName,
     latestAutonameAttemptAt,
@@ -28,7 +27,6 @@ test("extractNamingMessages includes only user and assistant text blocks", () =>
         ["user", "Implement session naming."],
         ["assistant", "I will add an extension."],
     ]);
-    assert.equal(hasConversationPair(messages), true);
 });
 
 test("parseNamingDecision accepts only strict decision objects", () => {

@@ -129,6 +129,25 @@ test("legacy retry and per-preset output limits are removed and persisted", (t) 
 	}
 });
 
+test("legacy backend pi routes are normalized on load; external backends fail without rewriting", (t) => {
+	const file = settingsFile(t);
+	const route = { model: "fixture/fast", thinking: "low" };
+	const wanted = { ...settings(), overrides: { review: { deep: route } } };
+	fs.writeFileSync(file, JSON.stringify({ ...settings(), normal: { ...settings().normal, backend: "pi" }, overrides: { review: { deep: { ...route, backend: "pi" } } } }));
+	assert.deepEqual(loadRoutingConfig().config, wanted);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), wanted);
+	for (const [raw, field] of [
+		[{ ...settings(), deep: { model: "gpt-test", thinking: "low", backend: "codex" } }, "deep"],
+		[{ ...settings(), overrides: { advisor: { normal: { model: "opus", thinking: "high", backend: "claude" } } } }, "overrides.advisor.normal"],
+	] as const) {
+		const text = JSON.stringify(raw);
+		fs.writeFileSync(file, text);
+		assert.throws(() => loadRoutingConfig(), new RegExp(`${field.replaceAll(".", "\\.")}\\.backend.*仅支持 pi`));
+		assert.equal(fs.readFileSync(file, "utf8"), text);
+	}
+	assert.throws(() => parseSettings({ ...settings(), normal: { ...settings().normal, backend: "pi" } }), (error: any) => error.data.field === "normal");
+});
+
 test("a legacy fast preset and its overrides are dropped on load; saves reject them", (t) => {
 	const file = settingsFile(t);
 	const fast = { model: "fixture/fast", thinking: "high" };

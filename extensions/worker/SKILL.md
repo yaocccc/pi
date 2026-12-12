@@ -11,7 +11,7 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 每项任务的 `sessionMode` 和 `preset` 均必填，不接受省略或 auto；由主 Agent 自主选择，用户明确指定时从其要求。
 
-- `fork`：优先，继承批次启动时活动分支快照；契约写清目标与边界，不重复粘贴历史。路由到外部后端的任务不继承历史，契约须自带完整背景。
+- `fork`：优先，继承批次启动时活动分支快照；契约写清目标与边界，不重复粘贴历史。
 - `new`：仅当简短契约即可完整说明任务时使用；不确定时用 fork。
 - 同批可混用。会话隔离不扩大权限，也不隔离共享工作区。
 

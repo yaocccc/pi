@@ -10,7 +10,7 @@ import { until } from "./fixtures/helpers.ts";
 import { gitChangedPaths, runCommand } from "./security.ts";
 import type { ChildProgress, Route, RoutingConfig, WorkerTask } from "./types.ts";
 
-const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 const launch = (owner: WorkerOwner, scenario: string, signal?: AbortSignal, timeout = 10_000, progress?: (progress: ChildProgress) => void) => runPiWorker(
 	{ mode: "scout", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", signal, timeout, 1, progress,

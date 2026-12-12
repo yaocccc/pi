@@ -61,27 +61,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 ~~~
 保存时覆盖项与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.review.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
 
-每条路由（两档及每个覆盖项）可带可选 `backend`，由另一个本机 CLI 执行该路由；缺省为 `pi`：
-
-~~~jsonc
-"deep": { "backend": "codex", "model": "<codex 模型名>", "thinking": "high" },
-"overrides": { "review": { "deep": { "backend": "claude", "model": "opus", "thinking": "max" } } }
-~~~
-
-| backend | 调用 | model | thinking |
-| --- | --- | --- | --- |
-| `pi`（缺省） | `pi --mode json --print` | 模型注册表中的 `provider/id` | 由模型决定 |
-| `codex` | `codex exec --json` | 该 CLI 的模型名 | minimal / low / medium / high / xhigh |
-| `claude` | `claude -p --output-format stream-json` | 该 CLI 的模型名或别名 | low / medium / high / xhigh / max |
-
-外部后端使用各自 CLI 的登录、配置和项目说明文件；CLI 须已安装并登录，未登录或模型名、Thinking 不被该模型接受时，任务以该 CLI 的报错失败。外部模型不在 pi 的模型注册表中，保存时只校验 Thinking 取值，不校验模型名。与 pi 后端的差异：
-
-- **不校验写入范围**：写模式 executor 以 `codex -s danger-full-access`、`claude --permission-mode bypassPermissions` 运行，allowedPaths/forbiddenPaths 只写入任务契约，不在写入前拦截；实际修改以宿主按 Git 快照报告的 changed_files 为准，结果的 risks 会注明。
-- 只读模式（scout/review/advisor）：`codex -s read-only`（同时无网络）是沙箱级只读；`claude` 只禁用 Edit/Write/NotebookEdit，Bash 未受限，只读仅靠提示词约束、不是沙箱，结果的 risks 会注明。
-- **不支持 fork**：外部后端不继承主会话历史，fork 任务按 new 执行、不复制会话快照；结果和界面显示实际的会话方式 new，并在 risks 中说明。
-- 进度、用量和记录由 CLI 输出换算为同一事件格式。codex 只在结束时报告整次运行的用量，不提供上下文大小。
-
-原生 TUI 的路由菜单可切换后端；切换后需重新填写模型。只回传 model/thinking 的结构化前端：回传的路由不含 backend 时，模型未变则保留原 backend（即使改了 thinking），模型变了则按 pi 路由保存。
+所有路由均由 Pi 子进程（`pi --mode json --print`）执行，model 为模型注册表中的 `provider/id`。原先的外部 CLI 后端（codex/claude）已移除：旧配置中各路由的 `backend: "pi"` 在加载时删除并写回；其他 backend 值报错并保留原文件，需手动改为 Pi 模型并删除该字段；设置保存接口拒绝任何 `backend` 字段。
 
 首次没有配置文件时，设置界面提供模型为空、Thinking 为 off 的未保存草稿。分别为 normal/deep 选择可用模型和兼容 Thinking，再保存；取消不创建文件。执行任务仍要求完整配置；已有损坏配置报错并保留原文件，不会作为首次安装重置。
 
@@ -122,7 +102,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-version=2，除可选的 `overrides` 与每条路由可选的 `backend` 外，不接受示例以外的字段；每条路由另含 model/thinking。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
+version=2，除可选的 `overrides` 外，不接受示例以外的字段；每条路由另含 model/thinking。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
 
 ### 只读记录 RPC
 

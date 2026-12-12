@@ -56,29 +56,6 @@ test("Go submits explicit responses without duplicating capability completion no
 	assert.equal(current.maxConcurrentWorkers, DEFAULT_OPTIONS.maxConcurrentWorkers);
 });
 
-test("an external backend survives a model/thinking-only frontend unless that route's model was changed", async (t) => {
-	const fixture = setup(t);
-	const current = { ...settings(), normal: { backend: "codex" as const, model: "gpt-test", thinking: "low" as const } };
-	const ctx = (response: object, requests = { count: 0 }) => ({ requests, mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
-		input: async (_: string, payload: string) => { assert.equal(JSON.parse(payload).config.normal.backend, "codex"); return requests.count++ ? undefined : JSON.stringify(response); },
-	} });
-	// A fixed-struct frontend drops the backend key; an untouched route keeps its CLI.
-	const untouched = { ...current, normal: { model: "gpt-test", thinking: "low" }, maxConcurrentWorkers: 4 };
-	assert.deepEqual(await configureWorkerSettings(ctx(untouched) as any, current, fixture.path), { ...current, maxConcurrentWorkers: 4 });
-	// A route re-pointed at one of the offered (pi) models is saved as sent.
-	const edited = { ...current, normal: { model: "test/model", thinking: "off" } };
-	assert.deepEqual((await configureWorkerSettings(ctx(edited) as any, current, fixture.path))?.normal, { model: "test/model", thinking: "off" });
-	// Changing only thinking keeps the route's CLI backend.
-	const thinkingOnly = { ...current, normal: { model: "gpt-test", thinking: "high" } };
-	assert.deepEqual((await configureWorkerSettings(ctx(thinkingOnly) as any, current, fixture.path))?.normal, { backend: "codex", model: "gpt-test", thinking: "high" });
-	assert.deepEqual(JSON.parse(readFileSync(fixture.path, "utf8")).normal, { backend: "codex", model: "gpt-test", thinking: "high" });
-	// A changed model that is not a pi model is rejected and re-prompted, never silently run by pi.
-	const foreign = ctx({ ...current, normal: { model: "gpt-other", thinking: "low" } });
-	assert.equal(await configureWorkerSettings(foreign as any, current, fixture.path), undefined);
-	assert.equal(foreign.requests.count, 2);
-	assert.deepEqual(JSON.parse(readFileSync(fixture.path, "utf8")).normal, { backend: "codex", model: "gpt-test", thinking: "high" });
-});
-
 test("mode overrides survive a frontend that returns only the flat fields and are validated on save", async (t) => {
 	const fixture = setup(t);
 	const overrides = { review: { deep: { model: "test/model", thinking: "off" as const } } };

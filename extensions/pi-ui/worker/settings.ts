@@ -1,4 +1,4 @@
-import { parseSettings, PRESETS, SettingsError, type SettingsErrorData } from "../../worker/api.ts";
+import { parseSettings, SettingsError, type SettingsErrorData } from "../../worker/api.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkerCapability } from "../../worker/api.ts";
 import type { RoutingConfig } from "../../worker/types.ts";
@@ -21,14 +21,8 @@ export async function configureWorkerSettings(ctx: ExtensionContext, service: Se
 			let parsed: any;
 			try { parsed = JSON.parse(response); } catch { throw new SettingsError({ code: "invalid-config" }); }
 			if (parsed && typeof parsed === "object") {
-				// A frontend that only round-trips model/thinking must not erase mode overrides,
-				// nor the backend of a route whose model it kept (thinking may change). A route
-				// with a changed model is taken as sent, i.e. as a pi route.
+				// A frontend that only round-trips model/thinking must not erase mode overrides.
 				if (current.overrides && !Object.hasOwn(parsed, "overrides")) parsed.overrides = structuredClone(current.overrides);
-				for (const preset of PRESETS) {
-					const kept = current[preset], sent = parsed[preset];
-					if (kept.backend && sent && typeof sent === "object" && !Object.hasOwn(sent, "backend") && sent.model === kept.model) sent.backend = kept.backend;
-				}
 			}
 			draft = parseSettings(parsed);
 			return service.saveSettings(ctx, draft);

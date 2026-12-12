@@ -8,7 +8,7 @@ import { cloneUiDetails } from "./data.ts";
 import { WORKER_SNAPSHOT_ENTRY, workerBranchSnapshots } from "./history.ts";
 import type { ChildProgress, Route } from "./types.ts";
 
-const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", backend: "pi", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 
 test("slot phase codes survive progress, runtime details, cloning and restored history", async () => {

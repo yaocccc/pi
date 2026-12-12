@@ -51,7 +51,7 @@ worker({ batchId: "<returned batchId>", cancel: true })
 
 ## Settings and progress
 
-Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset, enable switch or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to backend model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
+Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset, enable switch or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
 
 The former `fast` preset is removed: a task with `preset: "fast"` is rejected. Loading an older configuration file deletes `fast` and `overrides.*.fast` and writes the file back, while the settings save API rejects a configuration that still carries `fast`.
 
@@ -61,27 +61,7 @@ Optional `overrides` replace a route per `mode × preset`, for example a differe
 ~~~
 Saving validates overrides for model availability and thinking support exactly like the two preset routes, reporting fields such as `overrides.review.deep`; malformed overrides are rejected, never ignored. The native TUI "模式覆盖" menu adds, edits and clears overrides.
 
-Every route (the two presets and each override) may carry an optional `backend`, so another local CLI executes that route. The default is `pi`:
-
-~~~jsonc
-"deep": { "backend": "codex", "model": "<codex model name>", "thinking": "high" },
-"overrides": { "review": { "deep": { "backend": "claude", "model": "opus", "thinking": "max" } } }
-~~~
-
-| backend | invocation | model | thinking |
-| --- | --- | --- | --- |
-| `pi` (default) | `pi --mode json --print` | `provider/id` from the model registry | decided by the model |
-| `codex` | `codex exec --json` | that CLI's model name | minimal / low / medium / high / xhigh |
-| `claude` | `claude -p --output-format stream-json` | that CLI's model name or alias | low / medium / high / xhigh / max |
-
-An external backend uses its own CLI's login, configuration and project instruction files. The CLI must be installed and logged in; when it is not, or the model rejects the model name or thinking value, the task fails with that CLI's error. External models are not in pi's model registry, so saving validates only the thinking value, not the model name. Differences from the pi backend:
-
-- **No write-scope enforcement**: the write mode executor runs as `codex -s danger-full-access` and `claude --permission-mode bypassPermissions`. allowedPaths/forbiddenPaths are only stated in the task contract and nothing blocks a write beforehand; the changed_files the host reports from the Git snapshot are authoritative, and the result's risks say so.
-- Read-only modes (scout/review/advisor): `codex -s read-only` (also without network) is sandbox-level read-only; `claude` only disables Edit/Write/NotebookEdit, Bash stays unrestricted, so read-only relies on the prompt alone and is not a sandbox; the result's risks say so.
-- **No fork**: external backends do not inherit the parent session history; a fork task runs as new without copying a session snapshot, the result and UI show the actual session mode new, and risks say so.
-- Progress, usage and recordings are converted from the CLI's output into the same event format. codex reports usage once, for the whole run, and no context size.
-
-The native TUI route menu switches backends; the model must be entered again after a switch. Structured frontends that return only model/thinking: when a returned route carries no backend, it keeps its original backend if the model is unchanged (even if thinking changed), and is saved as a pi route if the model changed.
+Every route runs in a Pi child process (`pi --mode json --print`); model is a `provider/id` from the model registry. The former external CLI backends (codex/claude) are removed: loading an older configuration deletes `backend: "pi"` from each route and writes the file back; any other backend value is reported and the file preserved, so change it to a Pi model and delete the field manually. The settings save API rejects any `backend` field.
 
 When the configuration file is missing, settings opens an unsaved draft with empty model IDs and `off` thinking. Select available models and compatible thinking for both routes before saving; cancelling creates no file. Execution still requires complete routes. Existing malformed configuration is reported and preserved, never reset as a first installation.
 
@@ -122,7 +102,7 @@ Parse placeholder: config is draft, original is committed baseline, models lists
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-Version 2 accepts no fields beyond the shown ones except optional `overrides` and an optional `backend` on each route; each route also has model/thinking. Integer ranges: concurrency 1–16, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
+Version 2 accepts no fields beyond the shown ones except optional `overrides`; each route also has model/thinking. Integer ranges: concurrency 1–16, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
 
 ### Read-only transcript RPC
 
