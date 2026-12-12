@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
-import { MODES, PRESETS, THINKING_LEVELS, invalidOverride, validRouteModel } from "./api.ts";
+import { MODES, PRESETS, THINKING_LEVELS, expandSettings, invalidOverride, modeEnabled, validRouteModel } from "./api.ts";
 import type { PresetConfig, Route, RoutingConfig, Thinking, WorkerMode, WorkerTask } from "./types";
 
 
@@ -22,7 +22,29 @@ export function agentDir(): string {
 	return path.resolve(process.env.PI_CODING_AGENT_DIR || getAgentDir());
 }
 
-export function atomicWriteJson(filePath: string, value: unknown): void {
+/** Keep explicit overrides and alias references, even when identical to the current default. */
+export function serializeSettings(config: RoutingConfig) {
+	const { version: _version, aliases, normal, deep, overrides, ...options } = config;
+	const compact = (route: PresetConfig) => route.ref ?? `${route.model}:${route.thinking}`;
+	const modes = Object.entries(overrides ?? {}).map(([mode, entry]) => {
+		const routes: Record<string, string | boolean> = {};
+		if (entry.enabled !== undefined) routes.enabled = entry.enabled;
+		for (const preset of PRESETS) {
+			const route = entry[preset];
+			if (route) routes[preset] = compact(route);
+		}
+		return [mode, routes];
+	});
+	return {
+		...(aliases && { aliases }),
+		preset: { normal: compact(normal), deep: compact(deep) },
+		...(overrides && { overrides: Object.fromEntries(modes) }),
+		...options,
+	};
+}
+
+export function writeRoutingConfig(filePath: string, config: RoutingConfig): void {
+	const value = serializeSettings(config);
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	const temp = `${filePath}.tmp-${process.pid}-${Date.now()}`;
 	fs.writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
@@ -71,14 +93,18 @@ function dropLegacyBackend(config: unknown): boolean {
 	return dropped;
 }
 
-export function validateConfig(raw: RoutingConfig): { config: RoutingConfig; warnings: string[] } {
-	const warnings: string[] = [];
-	const config = structuredClone(raw);
-	delete (config as RoutingConfig & { maxAutomaticRetries?: unknown }).maxAutomaticRetries;
-	delete (config as RoutingConfig & { automaticDelegationEnabled?: unknown }).automaticDelegationEnabled;
-	delete (config as RoutingConfig & { max?: unknown }).max;
-	dropLegacyFast(config);
-	dropLegacyBackend(config);
+function normalizeConfig(raw: unknown) {
+	const expanded = expandSettings(raw);
+	// version belongs to the expanded settings contract, not the file defaults.
+	let migrate = Object.keys(DEFAULT_OPTIONS).some((key) => key !== "version" && !Object.hasOwn(expanded, key));
+	for (const field of ["maxAutomaticRetries", "automaticDelegationEnabled", "max"]) {
+		if (!Object.hasOwn(expanded, field)) continue;
+		delete expanded[field];
+		migrate = true;
+	}
+	if (dropLegacyFast(expanded)) migrate = true;
+	if (dropLegacyBackend(expanded)) migrate = true;
+	const config = { ...DEFAULT_OPTIONS, ...expanded } as RoutingConfig;
 	config.maxConcurrentWorkers = Math.max(1, Math.min(16, Number(config.maxConcurrentWorkers) || 3));
 	config.defaultTimeoutMs = Math.max(1_000, Math.min(3_600_000, Number(config.defaultTimeoutMs) || 900_000));
 	config.maxOutputBytes = Math.max(8_192, Math.min(1_048_576, Number(config.maxOutputBytes) || 65_536));
@@ -86,11 +112,18 @@ export function validateConfig(raw: RoutingConfig): { config: RoutingConfig; war
 		const item = config[preset];
 		if (!item || !validRouteModel(item)) throw new Error(`worker-settings.json 缺少有效的 ${preset}.model`);
 		if (!THINKING_LEVELS.includes(item.thinking)) throw new Error(`worker-settings.json 无效的 ${preset}.thinking: ${String(item.thinking)}`);
-		delete (item as PresetConfig & { maxOutputBytes?: unknown }).maxOutputBytes;
+		if ("maxOutputBytes" in item) {
+			delete item.maxOutputBytes;
+			migrate = true;
+		}
 	}
 	const override = invalidOverride(config.overrides);
 	if (override) throw new Error(`worker-settings.json 无效的 ${override}`);
-	return { config, warnings };
+	return { config, migrate };
+}
+
+export function validateConfig(raw: unknown): { config: RoutingConfig; warnings: string[] } {
+	return { config: normalizeConfig(raw).config, warnings: [] };
 }
 
 export function splitModelId(full: string): { provider: string; id: string } | null {
@@ -122,20 +155,9 @@ export function loadRoutingConfig(options: { allowMissing?: boolean } = {}): { c
 	} catch (error) {
 		throw new Error(`worker-settings.json 无法解析，已保留原文件：${error instanceof Error ? error.message : String(error)}`);
 	}
-	const hadPresetOutputLimits = Boolean(current && typeof current === "object" && PRESETS.some((preset) => {
-		const setting = (current as Record<string, unknown>)[preset];
-		return Boolean(setting && typeof setting === "object" && "maxOutputBytes" in setting);
-	}));
-	const hadLegacyRetrySetting = Boolean(current && typeof current === "object" && "maxAutomaticRetries" in current);
-	const hadLegacyDelegationSetting = Boolean(current && typeof current === "object" && "automaticDelegationEnabled" in current);
-	const hadLegacyMaxPreset = Boolean(current && typeof current === "object" && "max" in current);
-	const hadLegacyFastPreset = dropLegacyFast(structuredClone(current));
-	const hadLegacyBackend = dropLegacyBackend(structuredClone(current));
-	// Defaults are flat and parsed JSON cannot contain undefined values.
-	const missingDefaults = Object.keys(DEFAULT_OPTIONS).some((key) => !Object.hasOwn(current ?? {}, key));
-	const validated = validateConfig({ ...DEFAULT_OPTIONS, ...current as RoutingConfig });
-	if (missingDefaults || hadPresetOutputLimits || hadLegacyRetrySetting || hadLegacyDelegationSetting || hadLegacyMaxPreset || hadLegacyFastPreset || hadLegacyBackend) atomicWriteJson(configPath, validated.config);
-	return { config: validated.config, warnings: validated.warnings, path: configPath };
+	const { config, migrate } = normalizeConfig(current);
+	if (migrate) writeRoutingConfig(configPath, config);
+	return { config, warnings: [], path: configPath };
 }
 
 export function isPathInside(base: string, candidate: string): boolean {
@@ -201,6 +223,7 @@ export function findConfiguredModel(ctx: ExtensionContext, modelId: string): Mod
 export function resolveRoute(task: WorkerTask, config: RoutingConfig, ctx: ExtensionContext): Route {
 	const preset = task.preset;
 	if (!PRESETS.includes(preset)) throw new Error(`无效 preset: ${String(preset)}`);
+	if (!modeEnabled(config, task.mode)) throw new Error(`Worker 模式 ${task.mode} 已停用`);
 	const override = config.overrides?.[task.mode]?.[preset];
 	const setting = override ?? config[preset];
 	const field = override ? `overrides.${task.mode}.${preset}` : preset;

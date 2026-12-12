@@ -31,13 +31,20 @@ export interface PresetConfig {
 	/** provider/id from the pi model registry. */
 	model: string;
 	thinking: Thinking;
+	/** Exact alias for this model and Thinking pair. */
+	ref?: string;
 }
 
+export type ModelAliases = Record<string, string | { model: string; thinking: Thinking }>;
+
 /** Optional per-mode routes; a missing mode/preset pair falls back to the preset route. */
-export type RouteOverrides = Partial<Record<WorkerMode, Partial<Record<WorkerPreset, PresetConfig>>>>;
+export type ModeOverride = Partial<Record<WorkerPreset, PresetConfig>> & { enabled?: boolean };
+export type RouteOverrides = Partial<Record<WorkerMode, ModeOverride>>;
 
 export type RoutingConfig = Record<WorkerPreset, PresetConfig> & {
+	/** Version of the expanded settings RPC, not the on-disk format. */
 	version: number;
+	aliases?: ModelAliases;
 	maxConcurrentWorkers: number;
 	defaultTimeoutMs: number;
 	maxOutputBytes: number;

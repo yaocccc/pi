@@ -51,15 +51,45 @@ worker({ batchId: "<returned batchId>", cancel: true })
 
 ## Settings and progress
 
-Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset, enable switch or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
+Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
 
 The former `fast` preset is removed: a task with `preset: "fast"` is rejected. Loading an older configuration file deletes `fast` and `overrides.*.fast` and writes the file back, while the settings save API rejects a configuration that still carries `fast`.
 
-Optional `overrides` replace a route per `mode × preset`, for example a different model for `review + deep`. Each entry is a complete model/thinking pair; combinations without an override use that preset's route. Tool parameters are unchanged: tasks still supply only `mode` and `preset`:
+In the native `/worker_settings` UI, choose “模式覆盖” → a mode → “停用” (disable) or “启用” (enable), then save. Alternatively set `overrides.<mode>.enabled` in `worker-settings.json` (boolean, defaults to `true`). For example, when advisor quota runs out, add `"enabled": false` to your existing `advisor` object to keep its models and Thinking settings. This applies to both presets. A new batch containing a disabled mode is rejected in full; already admitted batches are unaffected.
+
+Optional `overrides` replace a route per `mode × preset`, for example a different model for `review + deep`; combinations without an override use that preset's route, with no field-level inheritance. Tool parameters are unchanged: tasks still supply only `mode` and `preset`.
+
+The file is strict JSON; comments below are illustrative only and not allowed in the real file:
+
 ~~~jsonc
-"overrides": { "review": { "deep": { "model": "provider/other-model", "thinking": "high" } } }
+{
+  // Optional aliases. Names use letters, digits, _ and -. Each fixes both model and Thinking.
+  "aliases": {
+    "opus": "anthropic/claude-opus-5-5:medium",
+    "astra-medium": "openai-codex/gpt-6.3-astra:medium",
+    "astra-high": "openai-codex/gpt-6.3-astra:high",
+    "fable-medium": "anthropic/claude-fable-5-2:medium",
+    "fable-high": "anthropic/claude-fable-5-2:high"
+  },
+  // Both global routes are required
+  "preset": { "normal": "opus", "deep": "astra-high" },
+  // Optional per mode × preset; enabled defaults to true
+  "overrides": {
+    "review": { "normal": "astra-medium", "deep": "astra-high" },
+    "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
+  },
+  "maxConcurrentWorkers": 3,
+  "defaultTimeoutMs": 900000,
+  "maxOutputBytes": 65536
+}
 ~~~
-Saving validates overrides for model availability and thinking support exactly like the two preset routes, reporting fields such as `overrides.review.deep`; malformed overrides are rejected, never ignored. The native TUI "模式覆盖" menu adds, edits and clears overrides.
+
+Each alias names a fixed model and Thinking level. Reference it by name only: use `fable-medium` or `fable-high`, never `fable:high`. An alias cannot reference another alias or omit Thinking. When editing an aliased route’s Thinking, the settings menu uses a unique matching alias for the new level; otherwise it saves the full route.
+
+Direct routes and alias definitions accept `provider/model:thinking`. Only a final suffix of off/minimal/low/medium/high/xhigh/max denotes Thinking, so `provider/model:free:high` keeps `:free` in the model ID. The object form `{ "model": "provider/model:high", "thinking": "medium" }` uses the ID verbatim.
+
+Legacy forms still load: `version: 2`, top-level `normal`/`deep`, and model/thinking objects. Defining a preset both at top level and under `preset` is an error. Settings saves write the structure above without `version`, keeping alias references.
+Saving checks the structure of all overrides, but only checks enabled overrides for model availability and thinking support exactly like the two preset routes, reporting fields such as `overrides.review.deep`; malformed overrides are rejected, never ignored. The native TUI "模式覆盖" menu adds, edits and clears overrides.
 
 Every route runs in a Pi child process (`pi --mode json --print`); model is a `provider/id` from the model registry. The former external CLI backends (codex/claude) are removed: loading an older configuration deletes `backend: "pi"` from each route and writes the file back; any other backend value is reported and the file preserved, so change it to a Pi model and delete the field manually. The settings save API rejects any `backend` field.
 
@@ -102,7 +132,7 @@ Parse placeholder: config is draft, original is committed baseline, models lists
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-Version 2 accepts no fields beyond the shown ones except optional `overrides`; each route also has model/thinking. Integer ranges: concurrency 1–16, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
+RPC config is expanded: version=2 and normal/deep are model/thinking objects; routes referencing an alias also carry `ref` (e.g. `"opus"`, `"astra-medium"`), and config may carry `aliases`. Round-tripping them keeps aliases on save; `ref` must match the expanded model/thinking. No other top-level fields are accepted beyond those shown and optional `overrides` and `aliases`. Integer ranges: concurrency 1–16, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
 
 ### Read-only transcript RPC
 

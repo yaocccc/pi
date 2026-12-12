@@ -51,15 +51,45 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 ## 设置与进度
 
-可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位、启用开关或 manual 参数。运行默认项：并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
+可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位或 manual 参数。运行默认项：并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
 
 原先的 `fast` 档已移除：任务里的 `preset: "fast"` 被拒绝；旧配置文件中的 `fast` 和 `overrides.*.fast` 在加载时删除并写回，设置保存接口则拒绝带 `fast` 的配置。
 
-可选 `overrides` 按 `mode × preset` 覆盖路由，例如让 `review + deep` 使用另一模型；每项须是完整的 model/thinking 对，未覆盖的组合沿用该 preset 的路由。工具参数不变，任务仍只填 `mode` 和 `preset`：
+在原生 `/worker_settings` → “模式覆盖” → 选择类型 → “停用”或“启用”，然后保存。也可以在 `worker-settings.json` 设置 `overrides.<mode>.enabled`（布尔值，默认 `true`）。例如顾问额度用完时，给现有的 `advisor` 对象加上 `"enabled": false`，保留原有模型和 Thinking。停用同时作用于 normal 和 deep；包含停用类型的新批次整批不启动，已接收的批次不受影响。
+
+可选 `overrides` 按 `mode × preset` 覆盖路由，例如让 `review + deep` 使用另一模型；未覆盖的组合沿用该 preset 的路由，不做字段级继承。工具参数不变，任务仍只填 `mode` 和 `preset`。
+
+配置文件是严格 JSON，下例注释仅作说明，实际文件不能带注释：
+
 ~~~jsonc
-"overrides": { "review": { "deep": { "model": "provider/other-model", "thinking": "high" } } }
+{
+  // 可选别名：名称仅限字母、数字、_、-。每个别名固定一组模型和 Thinking。
+  "aliases": {
+    "opus": "anthropic/claude-opus-5-5:medium",
+    "astra-medium": "openai-codex/gpt-6.3-astra:medium",
+    "astra-high": "openai-codex/gpt-6.3-astra:high",
+    "fable-medium": "anthropic/claude-fable-5-2:medium",
+    "fable-high": "anthropic/claude-fable-5-2:high"
+  },
+  // 两档全局路由，均必填
+  "preset": { "normal": "opus", "deep": "astra-high" },
+  // 可选：按 mode × preset 覆盖；enabled 默认 true
+  "overrides": {
+    "review": { "normal": "astra-medium", "deep": "astra-high" },
+    "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
+  },
+  "maxConcurrentWorkers": 3,
+  "defaultTimeoutMs": 900000,
+  "maxOutputBytes": 65536
+}
 ~~~
-保存时覆盖项与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.review.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
+
+每个别名固定一个模型和一个 Thinking 等级。引用时只写名称，例如 `fable-medium` 或 `fable-high`，不能写 `fable:high`。别名不能省略强度，也不能引用其他别名。在设置菜单中修改别名路由的 Thinking 时，如果新组合恰好匹配一个别名，就改用它；否则保存完整路由。
+
+直接指定路由和定义别名都可写 `provider/model:thinking`。只有最后一个冒号后的 off/minimal/low/medium/high/xhigh/max 才表示强度，例如 `provider/model:free:high` 中的 `:free` 属于模型 ID。也可以写成对象 `{ "model": "provider/model:high", "thinking": "medium" }`，原样保留模型 ID。
+
+兼容旧写法：`version: 2`、顶层 `normal`/`deep` 和 model/thinking 对象仍可加载；同一档位同时出现在顶层和 `preset` 中时报错。设置保存时写入上述新结构、不写 `version`，引用别名的路由保留别名。
+保存时停用类型的覆盖项只校验格式，启用时与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.review.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
 
 所有路由均由 Pi 子进程（`pi --mode json --print`）执行，model 为模型注册表中的 `provider/id`。原先的外部 CLI 后端（codex/claude）已移除：旧配置中各路由的 `backend: "pi"` 在加载时删除并写回；其他 backend 值报错并保留原文件，需手动改为 Pi 模型并删除该字段；设置保存接口拒绝任何 `backend` 字段。
 
@@ -102,7 +132,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-version=2，除可选的 `overrides` 外，不接受示例以外的字段；每条路由另含 model/thinking。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
+RPC config 为展开后的格式：version=2，normal/deep 为 model/thinking 对象；引用别名的路由另带 `ref`（如 `"opus"`、`"astra-medium"`），config 另可带 `aliases`。响应保留它们即可在保存时保留别名，`ref` 须与展开后的 model/thinking 一致。除可选的 `overrides`、`aliases` 外，不接受示例以外的顶层字段。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
 
 ### 只读记录 RPC
 

@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { StringEnum } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
@@ -13,7 +14,7 @@ import { saveWorkerSettings } from "./settings.ts";
 import { registerCapability, registerSessionActivity } from "./capabilities.ts";
 import { WorkerTranscriptReader } from "./transcript-reader.ts";
 import { notifyFrontendEvent } from "./frontend.ts";
-import { PRESETS, WORKER_CAPABILITY, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
+import { PRESETS, WORKER_CAPABILITY, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
 import type { WorkerToolInput, WorkerUiDetails } from "./types";
 import { compactWorkerResult, emptyWorkerUsage, modelVisibleResult, sanitizeStructuredValue, sanitizeUiDetails, serializePayload } from "./data.ts";
 import { WorkerRuntime, type Batch } from "./runtime.ts";
@@ -107,6 +108,16 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	pi.on("resources_discover", () => ({
 		skillPaths: [fileURLToPath(new URL("./SKILL.md", import.meta.url))],
 	}));
+	pi.on("before_agent_start", (event) => {
+		// Refresh the guidance after settings changes; report config errors only when Worker is used.
+		let config;
+		try { config = services.loadRoutingConfig({ allowMissing: true }).config; }
+		catch { return; }
+		const disabled = MODES.filter((mode) => !modeEnabled(config, mode));
+		if (disabled.length) return {
+			systemPrompt: `${event.systemPrompt}\n\nDisabled Worker modes: ${disabled.join(", ")}. Do not delegate to these modes, even if project instructions recommend them. Handle their work directly.`,
+		};
+	});
 	let stopped = false;
 	const createSession = (branch: readonly any[] = [], awaitingHistory = false) => {
 		const history = workerBranchSnapshots(branch);
@@ -150,7 +161,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		saveSettings: (ctx, value) => {
 			const current = services.loadRoutingConfig({ allowMissing: true });
 			const saved = saveWorkerSettings(ctx, value, current.path);
-			if (JSON.stringify(current.config) !== JSON.stringify(saved)) {
+			if (!isDeepStrictEqual(current.config, saved)) {
 				notifyFrontendEvent(pi, ctx, { name: "worker.settings-saved", data: {} });
 			}
 			return saved;
@@ -235,6 +246,11 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			try { loaded = services.loadRoutingConfig(); }
 			catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [error instanceof Error ? error.message : String(error)] }, null, 2), { status: "blocked" });
+			}
+			const disabled = [...new Set(tasks.map((task) => task.mode))].filter((mode) => !modeEnabled(loaded.config, mode));
+			if (disabled.length) {
+				const error = { status: "blocked", summary: [`Worker 模式 ${disabled.join(", ")} 已停用，本批次未启动。请直接处理停用类型的任务。`] };
+				return respond(JSON.stringify(error), error);
 			}
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });
 			const owner = session.runtime; // Session replacement must not redirect old callbacks.

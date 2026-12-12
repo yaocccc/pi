@@ -9,7 +9,7 @@ import { FRONTEND_EVENT } from "../shared/frontend.ts";
 import { WORKER_CAPABILITY, type WorkerCapability } from "./api.ts";
 import type { RoutingConfig } from "./types.ts";
 import workerExtension from "./index.ts";
-import { DEFAULT_OPTIONS, loadRoutingConfig } from "./config.ts";
+import { DEFAULT_OPTIONS, loadRoutingConfig, serializeSettings } from "./config.ts";
 import { configureWorkerSettings as runWorkerSettings } from "../pi-ui/worker/settings.ts";
 import { WORKER_USAGE_EVENT } from "./events.ts";
 
@@ -68,7 +68,7 @@ test("first-run settings can cancel without writing or explicitly select and sav
 	const saved = await runWorkerSettings(ctx, h.capability);
 	assert.equal(choices.length, 0);
 	for (const preset of ["normal", "deep"] as const) assert.deepEqual(saved?.[preset], { model: "fixture/local", thinking: "off" });
-	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), saved);
+	assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), serializeSettings(saved!));
 	assert.throws(() => h.capability.saveSettings(ctx, { ...saved, deep: { model: "fixture/local", thinking: "high" } }), /thinking-unsupported/);
 	for (const corrupt of ["{broken", JSON.stringify({ ...saved, deep: { model: "fixture/local", thinking: "invalid" } })]) {
 		writeFileSync(file, corrupt);
@@ -111,7 +111,7 @@ test("headless capability exposes validated settings operations without UI or re
 	assert.deepEqual(h.capability.getModels(h.ctx), [{ id: "fixture/local", thinking: ["off"] }]);
 	const value = { ...h.capability.getSettings(), maxConcurrentWorkers: 4 };
 	assert.deepEqual(h.capability.saveSettings(h.ctx, value), value);
-	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), value);
+	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), serializeSettings(value));
 	assert.throws(() => h.capability.saveSettings(h.ctx, { ...value, maxConcurrentWorkers: "4" }), /invalid-number/);
 });
 
@@ -119,7 +119,7 @@ test("headless saves publish one fact only after a changed configuration is pers
 	const h = fixture(t);
 	const observed: unknown[] = [];
 	h.pi.events.on(FRONTEND_EVENT, (message: any) => {
-		assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), changed);
+		assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), serializeSettings(changed));
 		assert.equal(message.context, h.ctx);
 		observed.push(message.event);
 	});
@@ -136,7 +136,7 @@ test("headless saves publish one fact only after a changed configuration is pers
 	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, normal: { model: "unknown/model", thinking: "off" } }), /model-unavailable/);
 	assert.throws(() => h.capability.saveSettings(h.ctx, { ...changed, normal: { model: "fixture/local", thinking: "high" } }), /thinking-unsupported/);
 	assert.equal(observed.length, 1);
-	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), changed);
+	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), serializeSettings(changed));
 });
 
 test("failed persistence never publishes a saved fact", (t) => {
@@ -153,7 +153,27 @@ test("saved-fact observer failure cannot fail a successful headless save", (t) =
 	h.pi.events.on(FRONTEND_EVENT, () => { throw new Error("broken observer"); });
 	const value = { ...h.capability.getSettings(), maxConcurrentWorkers: 4 };
 	assert.deepEqual(h.capability.saveSettings(h.ctx, value), value);
-	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), value);
+	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), serializeSettings(value));
+});
+
+test("capability saves keep alias refs on disk and reject inconsistent refs without writing", (t) => {
+	const h = fixture(t, true);
+	const file = join(h.dir, "worker-settings.json");
+	const { version: _version, ...options } = DEFAULT_OPTIONS;
+	const value = { ...DEFAULT_OPTIONS, aliases: { local: "fixture/local:off" }, normal: { model: "fixture/local", thinking: "off", ref: "local" }, deep: "fixture/local:off" };
+	const saved = h.capability.saveSettings(h.ctx, value);
+	assert.deepEqual(saved.normal, { model: "fixture/local", thinking: "off", ref: "local" });
+	assert.deepEqual(saved.deep, { model: "fixture/local", thinking: "off" });
+	const text = readFileSync(file, "utf8");
+	assert.deepEqual(JSON.parse(text), { aliases: { local: "fixture/local:off" }, preset: { normal: "local", deep: "fixture/local:off" }, ...options });
+	assert.deepEqual(h.capability.getSettings(), saved);
+	const events: unknown[] = [];
+	h.pi.events.on(FRONTEND_EVENT, (message: unknown) => events.push(message));
+	h.capability.saveSettings(h.ctx, JSON.parse(text));
+	assert.deepEqual(events, [], "different key order and compact syntax are not settings changes");
+	assert.throws(() => h.capability.saveSettings(h.ctx, { ...saved, normal: { model: "fixture/local", thinking: "high", ref: "local" } }), /invalid-config/);
+	assert.throws(() => h.capability.saveSettings(h.ctx, { ...saved, normal: "missing" }), /invalid-config/);
+	assert.equal(readFileSync(file, "utf8"), text);
 });
 
 test("session snapshots hide credential fields without changing usage types or source results", async (t) => {

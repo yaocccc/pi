@@ -3,10 +3,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { DEFAULT_OPTIONS, loadRoutingConfig, resolveRoute, validateConfig, validateTask } from "./config.ts";
+import { DEFAULT_OPTIONS, loadRoutingConfig, resolveRoute, serializeSettings, validateConfig, validateTask } from "./config.ts";
 import { PRESETS, THINKING_LEVELS, parseSettings } from "./api.ts";
 import type { RoutingConfig, WorkerTask } from "./types.ts";
 import { context, settings, settingsFile } from "./test-helpers.ts";
+
+const { version: _version, ...OPTIONS } = DEFAULT_OPTIONS;
 
 test("two-tier config requires no max preset and drops legacy max without mutating input", () => {
 	assert.deepEqual(PRESETS, ["normal", "deep"]);
@@ -24,7 +26,7 @@ test("loadRoutingConfig persists removal of only the legacy top-level max preset
 	assert.equal("max" in first.config, false);
 	const onDisk = JSON.parse(fs.readFileSync(file, "utf8"));
 	assert.equal("max" in onDisk, false);
-	assert.deepEqual(onDisk, settings());
+	assert.deepEqual(onDisk, serializeSettings(settings()));
 	assert.deepEqual(loadRoutingConfig().config, first.config);
 });
 
@@ -49,7 +51,7 @@ test("thinking is preserved exactly during validation, loading, migration and ro
 		const { maxOutputBytes: _missingDefault, ...legacy } = raw;
 		fs.writeFileSync(file, JSON.stringify(legacy));
 		assert.deepEqual(loadRoutingConfig().config, original);
-		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), original);
+		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(original));
 	}
 });
 
@@ -77,13 +79,13 @@ test("missing, malformed and unsupported thinking is rejected without conversion
 
 test("flat defaults fill only missing options and preserve custom fields", (t) => {
 	const file = settingsFile(t);
-	for (const key of Object.keys(DEFAULT_OPTIONS)) {
+	for (const key of Object.keys(OPTIONS)) {
 		const raw: Record<string, unknown> = { ...settings(), custom: { enabled: true } };
 		delete raw[key];
 		fs.writeFileSync(file, JSON.stringify(raw));
 		const expected = validateConfig({ ...DEFAULT_OPTIONS, ...raw } as RoutingConfig).config;
 		assert.deepEqual(loadRoutingConfig().config, expected, key);
-		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), expected, key);
+		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(expected), key);
 	}
 });
 
@@ -110,7 +112,7 @@ test("obsolete delegation switch is removed without changing other settings", (t
 		assert.deepEqual(raw, before, "validation must not mutate input");
 		fs.writeFileSync(file, JSON.stringify(raw));
 		assert.deepEqual(loadRoutingConfig().config, expected);
-		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), expected);
+		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(expected));
 		const migrated = fs.readFileSync(file, "utf8");
 		assert.deepEqual(loadRoutingConfig().config, expected);
 		assert.equal(fs.readFileSync(file, "utf8"), migrated);
@@ -125,17 +127,17 @@ test("legacy retry and per-preset output limits are removed and persisted", (t) 
 	]) {
 		fs.writeFileSync(file, JSON.stringify(raw));
 		assert.deepEqual(loadRoutingConfig().config, settings());
-		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), settings());
+		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(settings()));
 	}
 });
 
 test("legacy backend pi routes are normalized on load; external backends fail without rewriting", (t) => {
 	const file = settingsFile(t);
-	const route = { model: "fixture/fast", thinking: "low" };
+	const route = { model: "fixture/fast", thinking: "low" } as const;
 	const wanted = { ...settings(), overrides: { review: { deep: route } } };
 	fs.writeFileSync(file, JSON.stringify({ ...settings(), normal: { ...settings().normal, backend: "pi" }, overrides: { review: { deep: { ...route, backend: "pi" } } } }));
 	assert.deepEqual(loadRoutingConfig().config, wanted);
-	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), wanted);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(wanted));
 	for (const [raw, field] of [
 		[{ ...settings(), deep: { model: "gpt-test", thinking: "low", backend: "codex" } }, "deep"],
 		[{ ...settings(), overrides: { advisor: { normal: { model: "opus", thinking: "high", backend: "claude" } } } }, "overrides.advisor.normal"],
@@ -151,7 +153,7 @@ test("legacy backend pi routes are normalized on load; external backends fail wi
 test("a legacy fast preset and its overrides are dropped on load; saves reject them", (t) => {
 	const file = settingsFile(t);
 	const fast = { model: "fixture/fast", thinking: "high" };
-	const kept = { review: { deep: { model: "fixture/fast", thinking: "low" } } };
+	const kept = { review: { deep: { model: "fixture/fast", thinking: "low" } } } as const;
 	for (const [overrides, expected] of [
 		[undefined, undefined], [{ scout: { fast } }, undefined],
 		[{ scout: { fast }, review: { fast, ...kept.review } }, kept],
@@ -159,7 +161,7 @@ test("a legacy fast preset and its overrides are dropped on load; saves reject t
 		const wanted = { ...settings(), ...(expected ? { overrides: expected } : {}) };
 		fs.writeFileSync(file, JSON.stringify({ ...settings(), fast, ...(overrides ? { overrides } : {}) }));
 		assert.deepEqual(loadRoutingConfig().config, wanted);
-		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), wanted);
+		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(wanted));
 	}
 	// A current file is not rewritten.
 	const text = JSON.stringify({ ...settings(), overrides: kept });
@@ -176,6 +178,118 @@ test("a legacy fast preset and its overrides are dropped on load; saves reject t
 		assert.equal(fs.readFileSync(file, "utf8"), invalid);
 	}
 });
+
+test("compact aliases, preset and suffix Thinking expand to runtime routes without rewriting", (t) => {
+	const file = settingsFile(t);
+	const aliases = { fast: "fixture/fast:low", deep: "fixture/deep:max", odd: { model: "fixture/normal:high", thinking: "medium" } };
+	const raw = {
+		aliases, preset: { normal: "fast", deep: "deep" }, ...OPTIONS,
+		overrides: { review: { deep: "fixture/normal:high" }, scout: { normal: "fixture/fast:free:low" }, advisor: { enabled: false, normal: "odd" } },
+	};
+	const text = JSON.stringify(raw);
+	fs.writeFileSync(file, text);
+	const expected = {
+		version: 2, aliases, ...OPTIONS,
+		normal: { model: "fixture/fast", thinking: "low", ref: "fast" },
+		deep: { model: "fixture/deep", thinking: "max", ref: "deep" },
+		overrides: {
+			review: { deep: { model: "fixture/normal", thinking: "high" } },
+			// Only a final known level is Thinking; earlier colons stay in the model ID.
+			scout: { normal: { model: "fixture/fast:free", thinking: "low" } },
+			// Object aliases keep an ID ending in a Thinking name intact.
+			advisor: { enabled: false, normal: { model: "fixture/normal:high", thinking: "medium", ref: "odd" } },
+		},
+	};
+	assert.deepEqual(loadRoutingConfig().config, expected);
+	assert.equal(fs.readFileSync(file, "utf8"), text, "a valid compact file must not be rewritten");
+	assert.deepEqual(parseSettings(raw), expected);
+	assert.deepEqual(parseSettings(expected), expected, "expanded RPC settings with refs round-trip");
+	assert.deepEqual(parseSettings(serializeSettings(expected as RoutingConfig)), expected);
+	const task = (mode: WorkerTask["mode"], preset: WorkerTask["preset"]): WorkerTask => ({ mode, objective: "work", preset, sessionMode: "new" });
+	const config = loadRoutingConfig().config;
+	assert.deepEqual([resolveRoute(task("executor", "normal"), config, context()).modelId, resolveRoute(task("executor", "normal"), config, context()).thinking], ["fixture/fast", "low"]);
+	assert.equal(resolveRoute(task("executor", "deep"), config, context()).thinking, "max");
+	assert.equal(resolveRoute(task("review", "deep"), config, context()).modelId, "fixture/normal");
+	assert.throws(() => resolveRoute(task("advisor", "normal"), config, context()), /advisor 已停用/);
+});
+
+test("top-level presets remain accepted beside compact strings; duplicate or unknown presets fail", (t) => {
+	const file = settingsFile(t);
+	const legacy = { ...OPTIONS, normal: "fixture/normal:high", deep: { model: "fixture/deep", thinking: "low" } };
+	const text = JSON.stringify(legacy);
+	fs.writeFileSync(file, text);
+	const expected = { version: 2, ...OPTIONS, normal: { model: "fixture/normal", thinking: "high" }, deep: { model: "fixture/deep", thinking: "low" } };
+	assert.deepEqual(loadRoutingConfig().config, expected);
+	assert.equal(fs.readFileSync(file, "utf8"), text);
+	assert.deepEqual(parseSettings(legacy), expected);
+	for (const [raw, field] of [
+		[{ ...OPTIONS, normal: "fixture/normal:high", preset: { normal: "fixture/fast:low", deep: "fixture/deep:low" } }, "preset.normal"],
+		[{ ...OPTIONS, preset: { normal: "fixture/fast:low", deep: "fixture/deep:low", max: "fixture/deep:max" } }, "preset.max"],
+		[{ ...OPTIONS, preset: "fixture/fast:low" }, "preset"],
+	] as const) {
+		const invalid = JSON.stringify(raw);
+		fs.writeFileSync(file, invalid);
+		assert.throws(() => loadRoutingConfig(), Error, field);
+		assert.equal(fs.readFileSync(file, "utf8"), invalid, field);
+		assert.throws(() => parseSettings(raw), (error: any) => error.data.field === field, field);
+	}
+});
+
+test("bad alias references and missing Thinking are rejected without rewriting", (t) => {
+	const file = settingsFile(t);
+	const base = { ...OPTIONS, aliases: { fast: "fixture/fast:low", deep: "fixture/deep:high" } };
+	for (const [extra, field] of [
+		[{ preset: { normal: "missing", deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "missing:high", deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "fast:high", deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "fast:low", deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "fast", deep: "deep" }, overrides: { advisor: { enabled: false, normal: "deep:medium" } } }, "overrides.advisor.normal"],
+		[{ preset: { normal: "fast", deep: "deep" }, aliases: { ...base.aliases, unused: "fixture/other" } }, "aliases.unused"],
+		[{ preset: { normal: "fast", deep: "deep" }, aliases: { ...base.aliases, unused: { model: "fixture/other" } } }, "aliases.unused"],
+		[{ preset: { normal: { model: "fixture/fast", thinking: "high", ref: "fast:high" }, deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "fast:HIGH", deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "fixture/fast:free", deep: "deep" } }, "preset.normal"],
+		[{ preset: { normal: "deep", deep: "deep" }, overrides: { review: { deep: "nope:low" } } }, "overrides.review.deep"],
+		[{ preset: { normal: "deep", deep: "deep" }, aliases: { ...base.aliases, chain: "deep" } }, "aliases.chain"],
+		[{ preset: { normal: "deep", deep: "deep" }, aliases: { ...base.aliases, "bad.name": "fixture/fast:low" } }, "aliases.bad.name"],
+		[{ preset: { normal: "deep", deep: "deep" }, aliases: { ...base.aliases, x: { model: "fixture/fast", thinking: "auto" } } }, "aliases.x"],
+		[{ preset: { normal: "deep", deep: "deep" }, aliases: { ...base.aliases, x: { model: "fixture/fast", extra: 1 } } }, "aliases.x"],
+		[{ preset: { normal: "deep", deep: "deep" }, aliases: [] }, "aliases"],
+		// An expanded route must agree with its ref.
+		[{ preset: { normal: { model: "fixture/fast", thinking: "low", ref: "deep" }, deep: "deep" } }, "preset.normal"],
+	] as const) {
+		const raw = { ...base, ...extra };
+		const text = JSON.stringify(raw);
+		fs.writeFileSync(file, text);
+		assert.throws(() => loadRoutingConfig(), Error, field);
+		assert.equal(fs.readFileSync(file, "utf8"), text, field);
+		assert.throws(() => parseSettings(raw), (error: any) => error.data.code === "invalid-config" && error.data.field === field, field);
+	}
+});
+
+test("migration writes the compact format without version, preserving aliases, refs and custom fields", (t) => {
+	const file = settingsFile(t);
+	fs.writeFileSync(file, JSON.stringify({ ...settings(), maxAutomaticRetries: 1, custom: 1, overrides: { review: { deep: { model: "fixture/fast:free", thinking: "low" } }, advisor: { enabled: false } } }));
+	loadRoutingConfig();
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), {
+		preset: { normal: "fixture/normal:high", deep: "fixture/deep:high" },
+		overrides: { review: { deep: "fixture/fast:free:low" }, advisor: { enabled: false } },
+		...OPTIONS, custom: 1,
+	});
+	const { maxOutputBytes: _missing, ...partial } = OPTIONS;
+	const aliases = { fast: "fixture/fast:low", fastHigh: "fixture/fast:high" };
+	const preset = { normal: "fast", deep: "fastHigh" };
+	fs.writeFileSync(file, JSON.stringify({ aliases, preset, ...partial }));
+	const loaded = loadRoutingConfig().config;
+	assert.equal(loaded.maxOutputBytes, DEFAULT_OPTIONS.maxOutputBytes);
+	const disk = JSON.parse(fs.readFileSync(file, "utf8"));
+	assert.deepEqual(disk, { aliases, preset, ...partial, maxOutputBytes: DEFAULT_OPTIONS.maxOutputBytes });
+	assert.equal("version" in disk, false);
+	const migrated = fs.readFileSync(file, "utf8");
+	assert.deepEqual(loadRoutingConfig().config, loaded);
+	assert.equal(fs.readFileSync(file, "utf8"), migrated);
+});
+
 
 test("invalid settings remain untouched rather than persisting defaults", (t) => {
 	const file = settingsFile(t);
@@ -209,6 +323,22 @@ test("preset is required and explicit routes never infer a tier", (t) => {
 	}
 });
 
+test("a mode switch applies to inherited and overridden presets without losing routes", (t) => {
+	const file = settingsFile(t);
+	const advisor = { enabled: false, deep: { model: "fixture/fast", thinking: "low" as const } };
+	const config = { ...settings(), overrides: { advisor } };
+	fs.writeFileSync(file, JSON.stringify(config));
+	assert.deepEqual(loadRoutingConfig().config, config);
+	assert.deepEqual(parseSettings(config), config);
+	for (const preset of PRESETS) {
+		const task: WorkerTask = { mode: "advisor", objective: "plan", preset, sessionMode: "new" };
+		assert.throws(() => resolveRoute(task, config, context()), /advisor 已停用/);
+	}
+	advisor.enabled = true;
+	const task: WorkerTask = { mode: "advisor", objective: "plan", preset: "deep", sessionMode: "new" };
+	assert.equal(resolveRoute(task, parseSettings(config), context()).modelId, advisor.deep.model);
+});
+
 test("mode overrides replace only the matching mode/preset route and fall back to the preset otherwise", (t) => {
 	const file = settingsFile(t);
 	const config: RoutingConfig = { ...settings(), overrides: { review: { deep: { model: "fixture/fast", thinking: "low" } } } };
@@ -231,6 +361,8 @@ test("mode overrides replace only the matching mode/preset route and fall back t
 	assert.deepEqual(loadRoutingConfig().config, config);
 	assert.equal(fs.readFileSync(file, "utf8"), text);
 	for (const [overrides, field] of [
+		[{ advisor: { enabled: "false" } }, "overrides.advisor.enabled"],
+		[{ review: { enabled: false, deep: {} } }, "overrides.review.deep"],
 		[[], "overrides"], [{ audit: {} }, "overrides.audit"], [{ fix: {} }, "overrides.fix"], [{ test: {} }, "overrides.test"], [{ implement: {} }, "overrides.implement"], [{ review: { max: { model: "fixture/fast", thinking: "low" } } }, "overrides.review.max"],
 		[{ review: { deep: { model: "fixture/fast" } } }, "overrides.review.deep"], [{ review: { deep: { model: "nomodel", thinking: "low" } } }, "overrides.review.deep"],
 	] as const) {

@@ -1,4 +1,5 @@
-import { parseSettings, SettingsError, type SettingsErrorData } from "../../worker/api.ts";
+import { isDeepStrictEqual } from "node:util";
+import { parseSettings, restoreAliasRefs, SettingsError, type SettingsErrorData } from "../../worker/api.ts";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { WorkerCapability } from "../../worker/api.ts";
 import type { RoutingConfig } from "../../worker/types.ts";
@@ -23,6 +24,9 @@ export async function configureWorkerSettings(ctx: ExtensionContext, service: Se
 			if (parsed && typeof parsed === "object") {
 				// A frontend that only round-trips model/thinking must not erase mode overrides.
 				if (current.overrides && !Object.hasOwn(parsed, "overrides")) parsed.overrides = structuredClone(current.overrides);
+				if (current.aliases && !Object.hasOwn(parsed, "aliases")) parsed.aliases = structuredClone(current.aliases);
+				// A frontend that edits aliases owns its routes; stale refs may no longer match.
+				if (current.aliases && isDeepStrictEqual(parsed.aliases, current.aliases)) restoreAliasRefs(parsed, current);
 			}
 			draft = parseSettings(parsed);
 			return service.saveSettings(ctx, draft);

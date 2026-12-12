@@ -1,34 +1,15 @@
 {
-    "version": 2,
-    "normal": {
-        "model": "anthropic/claude-opus-5-5",
-        "thinking": "medium"
+    "aliases": {
+        "opus-medium": "anthropic/claude-opus-5-5:medium",
+        "astra-medium": "openai-codex/gpt-6.3-astra:medium",
+        "astra-high": "openai-codex/gpt-6.3-astra:high",
+        "fable-medium": "anthropic/claude-fable-5-2:medium",
+        "fable-high": "anthropic/claude-fable-5-2:high"
     },
-    "deep": {
-        "model": "openai-codex/gpt-6.3-astra",
-        "thinking": "high"
-    },
+    "preset": { "normal": "opus-medium", "deep": "astra-high" },
     "overrides": {
-        "review": {
-            "normal": {
-                "model": "openai-codex/gpt-6.3-astra",
-                "thinking": "medium"
-            },
-            "deep": {
-                "model": "openai-codex/gpt-6.3-astra",
-                "thinking": "high"
-            }
-        },
-        "advisor": {
-            "normal": {
-                "model": "anthropic/claude-fable-5-2",
-                "thinking": "medium"
-            },
-            "deep": {
-                "model": "anthropic/claude-fable-5-2",
-                "thinking": "high"
-            }
-        }
+        "review": { "normal": "astra-medium", "deep": "astra-high" },
+        "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": false }
     },
     "maxConcurrentWorkers": 5,
     "defaultTimeoutMs": 3600000,

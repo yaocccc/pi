@@ -1,6 +1,6 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { MODES, PRESETS, routeEntries, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
-import type { PresetConfig, WorkerMode, WorkerPreset, RoutingConfig } from "../../worker/types.ts";
+import { MODES, PRESETS, modeEnabled, routeEntries, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
+import type { ModelAliases, PresetConfig, WorkerMode, WorkerPreset, RoutingConfig } from "../../worker/types.ts";
 
 type GetModels = () => ReturnType<WorkerCapability["getModels"]>;
 
@@ -18,10 +18,10 @@ const formatDuration = (milliseconds: number): string => {
 const formatOutput = (bytes: number): string => `${Math.round(bytes / 1_024)} KiB`;
 
 const routeLabel = (route: PresetConfig): string =>
-	`${route.model || "未配置"} · ${route.thinking}`;
+	`${route.ref ? `${route.ref} = ` : ""}${route.model || "未配置"} · ${route.thinking}`;
 
 /** Edits one model/thinking route in place; `clearable` adds the option to drop a mode override. */
-const configureRoute = async (ctx: ExtensionContext, title: string, setting: PresetConfig, getModels: GetModels, clearable = false): Promise<"kept" | "edited" | "cleared"> => {
+const configureRoute = async (ctx: ExtensionContext, title: string, setting: PresetConfig, getModels: GetModels, clearable = false, aliases?: ModelAliases): Promise<"kept" | "edited" | "cleared"> => {
 	let result: "kept" | "edited" = "kept";
 	while (true) {
 		const items = [
@@ -51,6 +51,7 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 			const modelId = modelIds[options.indexOf(chosen)];
 			if (!modelId) continue;
 			setting.model = modelId;
+			syncRouteRef(setting, aliases);
 			result = "edited";
 			const model = available.find((item) => item.id === modelId);
 			if (model && !model.thinking.includes(setting.thinking)) {
@@ -67,6 +68,7 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 			const chosen = await ctx.ui.select(`${title} Thinking`, options);
 			if (!chosen) continue;
 			setting.thinking = levels[options.indexOf(chosen)] ?? setting.thinking;
+			syncRouteRef(setting, aliases);
 			result = "edited";
 		}
 	}
@@ -75,10 +77,26 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 const overrideCount = (config: RoutingConfig, mode?: WorkerMode): number =>
 	routeEntries(config).filter(([field]) => field.startsWith(mode ? `overrides.${mode}.` : "overrides.")).length;
 
-/** Mode → preset → route. An override exists only after an explicit choice; empty containers are pruned. */
+const clearOverride = (draft: RoutingConfig, mode: WorkerMode, key: WorkerPreset | "enabled") => {
+	const overrides = draft.overrides;
+	const entry = overrides?.[mode];
+	if (!overrides || !entry) return;
+	delete entry[key];
+	if (!Object.keys(entry).length) delete overrides[mode];
+	if (!Object.keys(overrides).length) delete draft.overrides;
+};
+
+const overrideSummary = (config: RoutingConfig) => {
+	const count = overrideCount(config);
+	const disabled = MODES.filter((mode) => !modeEnabled(config, mode));
+	return [count && `${count} 条`, disabled.length && `已停用：${disabled.join("、")}`].filter(Boolean).join(" · ") || "无";
+};
 const configureOverrides = async (ctx: ExtensionContext, draft: RoutingConfig, getModels: GetModels): Promise<void> => {
 	while (true) {
-		const modeLabels = MODES.map((mode) => `${mode} · ${overrideCount(draft, mode) ? `${overrideCount(draft, mode)} 条覆盖` : "继承预设"}`);
+		const modeLabels = MODES.map((mode) => {
+			const count = overrideCount(draft, mode);
+			return `${mode} · ${modeEnabled(draft, mode) ? "" : "已停用 · "}${count ? `${count} 条覆盖` : "继承预设"}`;
+		});
 		const selectedMode = await ctx.ui.select("模式覆盖", [...modeLabels, "返回"]);
 		const mode = MODES[modeLabels.indexOf(selectedMode ?? "")];
 		if (!mode) return;
@@ -87,18 +105,23 @@ const configureOverrides = async (ctx: ExtensionContext, draft: RoutingConfig, g
 				const route = draft.overrides?.[mode]?.[preset];
 				return `${PRESET_LABELS[preset]} · ${route ? routeLabel(route) : "继承预设"}`;
 			});
-			const selectedPreset = await ctx.ui.select(`${mode} 覆盖`, [...presetLabels, "返回"]);
+			const enabled = modeEnabled(draft, mode);
+			const toggle = enabled ? `停用 ${mode}` : `启用 ${mode}`;
+			const selectedPreset = await ctx.ui.select(`${mode} 覆盖 · ${enabled ? "已启用" : "已停用"}`, [toggle, ...presetLabels, "返回"]);
+			if (selectedPreset === toggle) {
+				if (enabled) ((draft.overrides ??= {})[mode] ??= {}).enabled = false;
+				else clearOverride(draft, mode, "enabled");
+				continue;
+			}
 			const preset = PRESETS[presetLabels.indexOf(selectedPreset ?? "")];
 			if (!preset) break;
 			const existing = draft.overrides?.[mode]?.[preset];
 			const route = existing ?? { ...draft[preset] };
-			const result = await configureRoute(ctx, `${mode} · ${PRESET_LABELS[preset]}`, route, getModels, Boolean(existing));
+			const result = await configureRoute(ctx, `${mode} · ${PRESET_LABELS[preset]}`, route, getModels, Boolean(existing), draft.aliases);
 			if (result === "edited" && !existing) {
 				((draft.overrides ??= {})[mode] ??= {})[preset] = route;
-			} else if (result === "cleared" && draft.overrides?.[mode]) {
-				delete draft.overrides[mode]![preset];
-				if (!Object.keys(draft.overrides[mode]!).length) delete draft.overrides[mode];
-				if (!Object.keys(draft.overrides).length) delete draft.overrides;
+			} else if (result === "cleared") {
+				clearOverride(draft, mode, preset);
 			}
 		}
 	}
@@ -127,7 +150,7 @@ const menuItems = (config: RoutingConfig): Array<{ key: MenuKey; label: string }
 		key: preset,
 		label: `${PRESET_LABELS[preset]} · ${routeLabel(config[preset])}`,
 	})),
-	{ key: "overrides", label: `模式覆盖 · ${overrideCount(config) ? `${overrideCount(config)} 条` : "无"}` },
+	{ key: "overrides", label: `模式覆盖 · ${overrideSummary(config)}` },
 	{ key: "maxConcurrentWorkers", label: `并发上限 · ${config.maxConcurrentWorkers}` },
 	{ key: "defaultTimeoutMs", label: `默认超时 · ${formatDuration(config.defaultTimeoutMs)}` },
 	{ key: "maxOutputBytes", label: `最大输出 · ${formatOutput(config.maxOutputBytes)}` },
@@ -173,7 +196,7 @@ export const configureWorkerSettings = async (
 			continue;
 		}
 		if (key && PRESETS.includes(key as WorkerPreset)) {
-			await configureRoute(ctx, PRESET_LABELS[key as WorkerPreset], draft[key as WorkerPreset], getModels);
+			await configureRoute(ctx, PRESET_LABELS[key as WorkerPreset], draft[key as WorkerPreset], getModels, false, draft.aliases);
 		} else if (key === "overrides") {
 			await configureOverrides(ctx, draft, getModels);
 		} else if (key === "maxConcurrentWorkers") {

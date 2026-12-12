@@ -4,6 +4,7 @@ import workerExtension, { validateWorkerInput, batchResponse, batchUiSnapshot } 
 import { WorkerRuntime } from "./runtime.ts";
 import { DEFAULT_OPTIONS } from "./config.ts";
 import { compactWorkerResult, modelVisibleResult, serializePayload, sanitizeStructuredValue } from "./data.ts";
+import type { RouteOverrides } from "./types.ts";
 import type { executeTask } from "./process.ts";
 import { isFinishedPayload, until, start, task as writeTask } from "./fixtures/helpers.ts";
 
@@ -15,7 +16,7 @@ function deferred() {
 	const promise = new Promise<void>((done) => { resolve = done; });
 	return { promise, resolve };
 }
-function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPTIONS.maxConcurrentWorkers) {
+function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPTIONS.maxConcurrentWorkers, overrides?: RouteOverrides) {
 	const tools = new Map<string, any>();
 	const handlers = new Map<string, any>();
 	const oldDepth = process.env.PI_WORKER_DEPTH;
@@ -29,7 +30,7 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 			events: { emit() {}, on() { return () => {}; } }, sendMessage() { throw new Error("no queued continuations"); },
 		} as any, {
 			executeTask: execute,
-			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, normal: preset, deep: preset }, warnings: [], path: "fixture" }; },
+			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, normal: preset, deep: preset, overrides }, warnings: [], path: "fixture" }; },
 		});
 	} finally {
 		if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth;
@@ -37,6 +38,7 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 	const tool = tools.get("worker");
 	return {
 		tools, loads: () => loads,
+		beforeTurn: () => handlers.get("before_agent_start")({ systemPrompt: "original" }),
 		call: (input: any, signal?: AbortSignal) => tool.execute("fixture-call", input, signal, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: { getBranch: () => [] } }),
 		close: () => handlers.get("session_shutdown")({}),
 	};
@@ -48,6 +50,25 @@ function completingHarness(t: TestContext, execute: typeof executeTask) {
 	t.after(h.close);
 	return h;
 }
+
+test("disabled modes block a whole batch before execution and refresh on the next turn", async (t) => {
+	const overrides = { advisor: { enabled: false } };
+	const starts: string[] = [];
+	const h = harness(async (received) => { starts.push(received.mode); return complete; }, 2, overrides);
+	t.after(h.close);
+	assert.match(h.beforeTurn().systemPrompt, /^original.*Disabled Worker modes: advisor\./s);
+	const advisor = { ...task, mode: "advisor", preset: "deep" };
+	const blocked = payload(await h.call({ tasks: [task, advisor] }));
+	assert.equal(blocked.status, "blocked");
+	assert.match(blocked.summary[0], /advisor 已停用/);
+	assert.deepEqual(starts, []);
+	await h.call({ tasks: [task] });
+	assert.deepEqual(starts, ["scout"]);
+	overrides.advisor.enabled = true;
+	assert.equal(h.beforeTurn(), undefined);
+	await h.call({ tasks: [advisor] });
+	assert.deepEqual(starts, ["scout", "advisor"]);
+});
 
 test("field clipping is visible, keeps explicit failures, and survives further byte compression", async (t) => {
 	const result = {
