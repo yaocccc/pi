@@ -3,24 +3,18 @@
  * SPDX-License-Identifier: MIT
  */
 
-export type CompactionEconomics = {
-	readonly remainingRequestScale: number;
-	readonly remainingRequestStddevK: number;
-	readonly windowReserveTokens: number;
-	readonly firstCompactionRequestScale: number;
-	readonly subsequentCompactionMargin: number;
-	/** Minimum main-agent requests since compaction before another economic compaction. */
-	readonly minimumRequestsSinceCompaction: number;
-};
-
-export const DEFAULT_COMPACTION_ECONOMICS: CompactionEconomics = Object.freeze({
+const defaults = {
 	remainingRequestScale: 1,
 	remainingRequestStddevK: 0,
 	windowReserveTokens: 16_384,
 	firstCompactionRequestScale: 2,
 	subsequentCompactionMargin: 1.5,
+	/** Minimum main-agent requests since compaction before another economic compaction. */
 	minimumRequestsSinceCompaction: 2,
-});
+};
+
+export const DEFAULT_COMPACTION_ECONOMICS = Object.freeze(defaults);
+export type CompactionEconomics = typeof DEFAULT_COMPACTION_ECONOMICS;
 
 export type CompactionReason =
 	| "economic"
@@ -44,29 +38,30 @@ export type RequestHorizonEstimate = {
 	readonly expectedRemainingRequests: number;
 };
 
-export type CompactionDecision = {
+// The decision reports these inputs unchanged, whether or not compaction is worthwhile.
+type CompactionMetrics = {
 	readonly writeTokens: number;
 	readonly archiveTokens: number;
 	readonly memoTokens: number;
+	readonly contextTokens: number;
+	readonly priorCompactionCount: number;
+	readonly carriedDebtTokens: number;
+	readonly cacheDebtRepaymentTokens: number;
+	readonly cacheWriteReadRatio: number | null;
+};
+
+type DecisionHorizon = {
+	[K in keyof RequestHorizonEstimate]: RequestHorizonEstimate[K] | null;
+};
+
+export type CompactionDecision = CompactionMetrics & DecisionHorizon & {
 	/** Estimated context written after compaction, including the replacement memo. */
 	readonly postCompactionTokens: number;
-	readonly contextTokens: number;
-	readonly completedBoundaryRequestCounts: readonly number[] | null;
-	readonly requestsPerBoundaryMean: number | null;
-	readonly requestsPerBoundaryLowerBound: number | null;
-	readonly unboundedExpectedRemainingRequests: number | null;
-	readonly averageContextTokenIncrement: number | null;
-	readonly windowRequestUpperBound: number | null;
-	readonly expectedRemainingRequests: number | null;
 	readonly breakevenRequests: number | null;
 	readonly combinedBreakevenRequests: number | null;
 	readonly effectiveHorizonRequests: number | null;
-	readonly cacheWriteReadRatio: number | null;
 	readonly incrementalCacheCostRatio: number | null;
-	readonly priorCompactionCount: number;
 	readonly requestsSinceLastCompaction: number | null;
-	readonly carriedDebtTokens: number;
-	readonly cacheDebtRepaymentTokens: number;
 	readonly compact: boolean;
 	readonly reason: CompactionReason;
 };
@@ -117,23 +112,15 @@ export function estimateRemainingRequests(input: {
 	};
 }
 
-export function decideCompaction(input: {
-	readonly writeTokens: number;
-	readonly archiveTokens: number;
-	readonly memoTokens: number;
+export function decideCompaction(input: CompactionMetrics & {
 	/** One-off summary spend, in equivalent main-model cache-read tokens. */
 	readonly summaryCostTokens?: number;
-	readonly contextTokens: number;
 	readonly completedBoundaryRequestCounts: readonly number[] | null;
 	readonly remainingBoundaries: number;
 	readonly averageContextTokenIncrement: number | null;
 	readonly contextWindowTokens: number | null;
-	readonly priorCompactionCount: number;
 	/** Omitted/null when no compaction timestamp is known (including legacy state). */
 	readonly requestsSinceLastCompaction?: number | null;
-	readonly carriedDebtTokens: number;
-	readonly cacheDebtRepaymentTokens: number;
-	readonly cacheWriteReadRatio: number | null;
 	readonly economics: CompactionEconomics;
 }): CompactionDecision {
 	const { economics, contextTokens, contextWindowTokens } = input;

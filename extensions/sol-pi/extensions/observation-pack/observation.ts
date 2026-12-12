@@ -25,7 +25,7 @@ const CREATE_OBJECT_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O
  * Receipts from the evidence-preserving reducer are already a reduction of a
  * long log. Packing them again would replace verified evidence with an excerpt.
  */
-const RECEIPT = "sol_pi_evidence_receipt_v1";
+const RECEIPT_LINE = /(?:^|\n)sol_pi_evidence_receipt_v1(?:\n|$)/;
 
 export interface Observation {
 	readonly id: string;
@@ -49,8 +49,14 @@ export function estimateTokens(text: string): number {
 export function countLines(text: string): number {
 	if (text.length === 0) return 0;
 	let lines = text.endsWith("\n") ? 0 : 1;
-	for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
+	for (let start = 0; start < text.length;) {
+		const lf = text.indexOf("\n", start);
+		if (lf === -1) break;
 		lines += 1;
+		// Skip long lines with indexOf. After a short run, scan a bounded
+		// window directly instead of making one search per LF in dense logs.
+		const end = lf - start < 8 ? Math.min(lf + 256, text.length) : lf + 1;
+		for (start = lf + 1; start < end; start++) lines += Number(text.charCodeAt(start) === 10);
 	}
 	return lines;
 }
@@ -86,10 +92,10 @@ export function createObservation(message: ToolResultMessage, runtimeRoot: strin
 		? blocks[0].text : blocks.map(block => block.text).join("\n");
 	// UTF-8 uses at most three bytes per UTF-16 unit. Skip encoding short results.
 	if (text.length * 3 <= THRESHOLD_BYTES) return undefined;
+	// Only a complete LF-delimited receipt line excludes an otherwise large result.
+	if (RECEIPT_LINE.test(text)) return undefined;
 	const bytes = Buffer.byteLength(text, "utf8");
 	if (bytes <= THRESHOLD_BYTES) return undefined;
-	// Only a complete LF-delimited receipt line excludes an otherwise large result.
-	if (text.startsWith(`${RECEIPT}\n`) || text.endsWith(`\n${RECEIPT}`) || text.includes(`\n${RECEIPT}\n`)) return undefined;
 	if (!runtimeRoot) throw new Error("SoL-Pi runtime directory is unavailable");
 
 	const contentHash = hash(text);

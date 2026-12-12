@@ -30,7 +30,16 @@ function sanitizeStructuredRecord(value: object, depth = 0): Record<string, unkn
 
 /** Typed protocol metadata is copied, while arbitrary/display content is sanitized. */
 export function sanitizeUiDetails(details: WorkerUiDetails): WorkerUiDetails {
-	const clean = (value: string) => truncateUtf8Text(sanitizeUiText(value), 16 * 1024);
+	// Reuse repeated labels and phases only inside this snapshot. Objects
+	// must still be detached independently, even when the input is shared.
+	const seen = new Map<string, string>();
+	const clean = (value: string) => {
+		const known = seen.get(value);
+		if (known !== undefined) return known;
+		const safe = truncateUtf8Text(sanitizeUiText(value), 16 * 1024);
+		if (typeof value === "string") seen.set(value, safe);
+		return safe;
+	};
 	return {
 		...details,
 		controlErrors: details.controlErrors?.map((error) => ({ ...error, message: clean(error.message) })),
@@ -57,17 +66,17 @@ export function sanitizeStructuredValue(value: unknown, key = "", depth = 0): un
 	return sanitizeStructuredRecord(value, depth + 1);
 }
 
-type ResultCompactProfile = {
-	stringBytes: number;
-	nestedItems: number;
-	objectKeys: number;
-	fields: Record<string, number>;
+const RESULT_COMPACT_PROFILES = {
+	standard: {
+		stringBytes: 768, nestedItems: 10, objectKeys: 10,
+		fields: Object.entries({ summary: 4, changed_files: 50, validation: 8, acceptance: 8, findings: 10, risks: 6, out_of_scope: 4, recommended_next_action: 8 }),
+	},
+	minimal: {
+		stringBytes: 256, nestedItems: 5, objectKeys: 8,
+		fields: Object.entries({ summary: 2, changed_files: 20, validation: 3, acceptance: 3, findings: 4, risks: 3, out_of_scope: 2, recommended_next_action: 2 }),
+	},
 };
-
-const RESULT_COMPACT_PROFILES: Record<"standard" | "minimal", ResultCompactProfile> = {
-	standard: { stringBytes: 768, nestedItems: 10, objectKeys: 10, fields: { summary: 4, changed_files: 50, validation: 8, acceptance: 8, findings: 10, risks: 6, out_of_scope: 4, recommended_next_action: 8 } },
-	minimal: { stringBytes: 256, nestedItems: 5, objectKeys: 8, fields: { summary: 2, changed_files: 20, validation: 3, acceptance: 3, findings: 4, risks: 3, out_of_scope: 2, recommended_next_action: 2 } },
-};
+type ResultCompactProfile = (typeof RESULT_COMPACT_PROFILES)[keyof typeof RESULT_COMPACT_PROFILES];
 
 type Omissions = Record<string, number>;
 
@@ -107,7 +116,7 @@ function compactExecution(value: unknown, profile: ResultCompactProfile, omitted
 	const execution = value as Record<string, any>;
 	const usage = execution.usage && typeof execution.usage === "object" ? execution.usage as Record<string, any> : undefined;
 	// These fixed protocol fields are not subject to the arbitrary-object key cap.
-	return Object.fromEntries(Object.entries({
+	const selected: Record<string, unknown> = {
 		...(execution.session_mode === undefined ? {} : { session_mode: execution.session_mode }),
 		resolved_preset: execution.resolved_preset,
 		actual_model_id: execution.actual_model_id ?? execution.resolved_model_id,
@@ -126,7 +135,11 @@ function compactExecution(value: unknown, profile: ResultCompactProfile, omitted
 		termination: execution.termination,
 		termination_source: execution.termination_source,
 		warnings: execution.warnings,
-	}).map(([key, value]) => [key, compactResultValue(value, profile, omitted, `execution.${key}`, 1)]));
+	};
+	for (const key of Object.keys(selected)) {
+		selected[key] = compactResultValue(selected[key], profile, omitted, `execution.${key}`, 1);
+	}
+	return selected;
 }
 
 export function compactWorkerResult(result: Record<string, any>, level: "standard" | "minimal" = "standard"): Record<string, any> {
@@ -137,7 +150,7 @@ export function compactWorkerResult(result: Record<string, any>, level: "standar
 		execution: compactExecution(result.execution, profile, omitted),
 		failure: compactResultValue(result.failure, profile, omitted, "failure"),
 	};
-	for (const [key, limit] of Object.entries(profile.fields)) {
+	for (const [key, limit] of profile.fields) {
 		const items = Array.isArray(result[key]) ? result[key] : [];
 		recordOmission(omitted, key, items.length - limit);
 		const prioritized = items.length > limit && ["findings", "validation", "acceptance"].includes(key)
@@ -172,23 +185,29 @@ export function modelVisibleResult(result: Record<string, any>, mode?: string): 
 }
 
 export function serializePayload(payload: Record<string, any>, maxBytes: number, visible: (result: Record<string, any>, index: number) => Record<string, any> = (result) => result): { payload: Record<string, any>; text: string } {
+	function encode(candidate: Record<string, unknown>) {
+		const text = JSON.stringify(candidate);
+		// One UTF-16 unit costs 1–3 UTF-8 bytes. Measure only ambiguous sizes.
+		if (typeof maxBytes === "number" && typeof text === "string") {
+			if (text.length > maxBytes) return;
+			if (text.length * 3 <= maxBytes) return { payload: candidate, text };
+		}
+		if (Buffer.byteLength(text) <= maxBytes) return { payload: candidate, text };
+	}
 	const results = Array.isArray(payload.results) ? payload.results.map((item: Record<string, any>, index: number) => visible(item, index)) : undefined;
-	let bounded = results && results.some((item: Record<string, any>) => item.truncated)
-		? { ...payload, results, truncated: true } : results ? { ...payload, results } : payload;
-	let text = JSON.stringify(bounded);
-	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { payload: bounded, text };
-	bounded = Array.isArray(payload.results)
+	const full = encode(results && results.some((item: Record<string, any>) => item.truncated)
+		? { ...payload, results, truncated: true } : results ? { ...payload, results } : payload);
+	if (full) return full;
+	const minimal = encode(Array.isArray(payload.results)
 		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, any>, index: number) => visible(compactWorkerResult(item, "minimal"), index)) }
-		: { ...compactWorkerResult(payload, "minimal"), truncated: true };
-	text = JSON.stringify(bounded);
-	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { payload: bounded, text };
-	bounded = Array.isArray(payload.results)
-		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, any>, index: number) => ({ index, status: item.status, truncated: true, omitted: "detail fields (see Worker transcript)" })) }
-		: { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限，详细字段已省略"] };
-	text = JSON.stringify(bounded);
-	if (Buffer.byteLength(text, "utf8") <= maxBytes) return { payload: bounded, text };
-	bounded = { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限；请查看 Worker transcript"] };
-	text = JSON.stringify(bounded);
+		: { ...compactWorkerResult(payload, "minimal"), truncated: true });
+	if (minimal) return minimal;
+	const statusOnly = encode(Array.isArray(payload.results)
+		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, unknown>, index: number) => ({ index, status: item.status, truncated: true, omitted: "detail fields (see Worker transcript)" })) }
+		: { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限，详细字段已省略"] });
+	if (statusOnly) return statusOnly;
+	let bounded: Record<string, unknown> = { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限；请查看 Worker transcript"] };
+	let text = JSON.stringify(bounded);
 	if (Buffer.byteLength(text, "utf8") > maxBytes) {
 		bounded = { truncated: true };
 		text = JSON.stringify(bounded);

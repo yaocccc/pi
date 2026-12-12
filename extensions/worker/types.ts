@@ -35,7 +35,7 @@ export interface PresetConfig {
 	ref?: string;
 }
 
-export type ModelAliases = Record<string, string | { model: string; thinking: Thinking }>;
+export type ModelAliases = Record<string, string | Pick<PresetConfig, "model" | "thinking">>;
 
 /** Optional per-mode routes; a missing mode/preset pair falls back to the preset route. */
 export type ModeOverride = Partial<Record<WorkerPreset, PresetConfig>> & { enabled?: boolean };
@@ -121,17 +121,17 @@ interface WorkerMetrics {
 	usage: WorkerUsage;
 }
 
-export interface ChildProgress extends WorkerMetrics {
+interface WorkerProgress extends WorkerMetrics {
 	phase: string;
 	phaseCode?: WorkerPhaseCode;
+}
+
+export interface ChildProgress extends WorkerProgress {
 	actualModel?: string;
 }
 
-export interface WorkerUiTask extends WorkerMetrics {
+export interface WorkerUiTask extends WorkerProgress, Pick<WorkerTask, "mode" | "title" | "objective"> {
 	index: number;
-	mode: WorkerMode;
-	title?: string;
-	objective: string;
 	status: WorkerUiStatus;
 	requestedPreset: WorkerPreset;
 	sessionMode?: WorkerSessionMode;
@@ -139,8 +139,6 @@ export interface WorkerUiTask extends WorkerMetrics {
 	modelId?: string;
 	thinking?: Thinking;
 	attempt: number;
-	phase: string;
-	phaseCode?: WorkerPhaseCode;
 	startedAt?: number;
 	finishedAt?: number;
 	result?: Record<string, any>;

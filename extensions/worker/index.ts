@@ -48,12 +48,11 @@ export const InputSchema = Type.Object({
 /** Validate at execution too: direct callers must not bypass schema or mode constraints. */
 export function validateWorkerInput(input: unknown): asserts input is WorkerToolInput {
 	if (!Check(InputSchema, input)) throw new Error("worker 参数错误：字段、类型或数量无效（不接受未知字段）");
-	const value = input as WorkerToolInput;
-	if (value.batchId !== undefined) {
-		if (!value.batchId.trim() || "tasks" in value) throw new Error("worker 参数错误：batchId 不能与 tasks 混用");
+	if (input.batchId !== undefined) {
+		if (!input.batchId.trim() || "tasks" in input) throw new Error("worker 参数错误：batchId 不能与 tasks 混用");
 	} else {
-		if (!value.tasks) throw new Error("worker 参数错误：启动必须提供 tasks 数组");
-		if ("cancel" in value) throw new Error("worker 参数错误：cancel 必须提供 batchId");
+		if (!input.tasks) throw new Error("worker 参数错误：启动必须提供 tasks 数组");
+		if ("cancel" in input) throw new Error("worker 参数错误：cancel 必须提供 batchId");
 	}
 }
 

@@ -7,14 +7,7 @@ import { parsePlanSteps, type PlanStep } from "./plan.ts";
 
 export const ONLINE_STATE_ENTRY = "sol-pi-online-context-state-v1";
 
-export type ProgressSummary = {
-	readonly stepId: string;
-	readonly goal: string;
-	readonly filesChanged: readonly string[];
-	readonly verification: readonly string[];
-	readonly decisions: readonly string[];
-	readonly nextWork: readonly string[];
-};
+export type ProgressSummary = NonNullable<ReturnType<typeof parseProgressSummary>>;
 
 export type OnlineState = {
 	readonly version: 1;
@@ -66,7 +59,7 @@ function stringArray(value: unknown): readonly string[] | undefined {
 	return [...value];
 }
 
-function progressSummary(value: unknown): ProgressSummary | undefined {
+function parseProgressSummary(value: unknown) {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return;
 	const record = value as Record<string, unknown>;
 	const { stepId, goal } = record;
@@ -76,7 +69,7 @@ function progressSummary(value: unknown): ProgressSummary | undefined {
 	const decisions = stringArray(record.decisions);
 	const nextWork = stringArray(record.nextWork);
 	if (!filesChanged || !verification || !decisions || !nextWork) return;
-	return { stepId, goal, filesChanged, verification, decisions, nextWork };
+	return { stepId, goal, filesChanged, verification, decisions, nextWork } as const;
 }
 
 function parseOnlineState(value: unknown): OnlineState | undefined {
@@ -105,7 +98,7 @@ function parseOnlineState(value: unknown): OnlineState | undefined {
 	) return;
 	const plan = parsePlanSteps(record.plan);
 	if (!plan || !Array.isArray(record.pendingProgress)) return;
-	const pendingProgress = record.pendingProgress.map(progressSummary);
+	const pendingProgress = record.pendingProgress.map(parseProgressSummary);
 	if (!pendingProgress.every(item => item !== undefined)) return;
 	return {
 		version, epoch, plan, pendingProgress, requestCount, lastCompactionRequestCount,
