@@ -4,12 +4,6 @@
 
 个人 [Pi Coding Agent](https://pi.dev) 配置和可选扩展，不是通用发行版。可复用组件不要求替换你的 `~/.pi/agent`，也不需要作者的模型、认证或根目录配置。
 
-## 演示
-
-https://github.com/user-attachments/assets/37766643-9320-4af4-a068-c3702b6a8467
-
-[原始 MP4](pi-coding-agent-demo.mp4)
-
 ## 开始使用
 
 - **UI 前端**：本仓库不再包含前端；UI 改用独立维护的 [Mogu](https://github.com/yaocccc/mogu)，安装、运行与验证见其仓库。

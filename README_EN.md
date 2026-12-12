@@ -4,12 +4,6 @@
 
 Personal [Pi Coding Agent](https://pi.dev) configuration and optional extensions—not a general-purpose distribution. Reusable components do not require replacing your `~/.pi/agent` or copying the author's models, credentials, or root configuration.
 
-## Demo
-
-https://github.com/user-attachments/assets/37766643-9320-4af4-a068-c3702b6a8467
-
-[Original MP4](pi-coding-agent-demo.mp4)
-
 ## Getting started
 
 - **UI frontend**: this repository no longer ships a frontend; the UI is now the independently maintained [Mogu](https://github.com/yaocccc/mogu). See its repository for installation, usage, and verification.
