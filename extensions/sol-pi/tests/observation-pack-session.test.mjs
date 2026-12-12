@@ -11,7 +11,7 @@ import { createOnlineContextCompactExtension } from "../extensions/online-contex
 import { createObservation, countLines, THRESHOLD_BYTES } from "../extensions/observation-pack/observation.ts";
 import { runtimeRoot } from "../runtime-paths.ts";
 
-async function setup(t, { history, persistent = false } = {}) {
+async function setup(t, { history, persistent = false, shareHistory = false } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), "op-sdk-test-"));
   const agentDir = join(cwd, "agent");
   await mkdir(agentDir);
@@ -33,7 +33,15 @@ async function setup(t, { history, persistent = false } = {}) {
   const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager: settings,
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     systemPrompt: "Offline OP session regression.",
-    extensionFactories: [{ name: "op-sdk-test", factory: pi => {
+    extensionFactories: [{ name: "op-history-source", factory: pi => {
+      if (shareHistory) pi.on("context", (event, context) => {
+        // A preceding extension can put a session-owned object back into Pi's cloned request.
+        const source = context.sessionManager.buildSessionProjection().messages.find(m => m.toolCallId === history.toolCallId);
+        const stored = context.sessionManager.getBranch().find(e => e.type === "message" && e.message.toolCallId === history.toolCallId);
+        assert.equal(source, stored.message);
+        return { messages: event.messages.map(m => m.toolCallId === history.toolCallId ? source : m) };
+      });
+    } }, { name: "op-sdk-test", factory: pi => {
       pi.registerProvider(provider);
       createObservationPackExtension()(pi);
       createOnlineContextCompactExtension()(pi);
@@ -66,8 +74,34 @@ const original = `head\n${"编译🙂 exact bytes ".repeat(2200)}\ntail\n`;
 const message = { role: "toolResult", toolCallId: "large-read", toolName: "read", isError: false,
   content: [{ type: "text", text: original }], timestamp: 2 };
 
-for (const persistent of [false, true]) test(`real SDK ${persistent ? "persistent" : "in-memory"} OP packs and recalls every UTF-8 byte without repacking recall`, async t => {
-  const h = await setup(t, { history: message, persistent });
+test("SDK packing preserves mid-conversation prompt and tool deltas without editing stored history", async t => {
+  const h = await setup(t, { history: message, persistent: true });
+  const history = h.manager.buildSessionProjection().messages;
+  const head = { role: "system", content: "base", sections: { task: "initial" }, timestamp: 0 };
+  const delta = { role: "system", content: "update", sections: { task: "revised" }, timestamp: 3,
+    toolsAdded: [{ name: "extra", description: "added tool", parameters: { type: "object", properties: {} } }] };
+  const input = [head, ...history, delta, { role: "user", content: "next", timestamp: 4 }];
+  const before = structuredClone(input);
+  const file = h.manager.getSessionFile();
+  const persisted = await readFile(file, "utf8");
+  const emit = () => h.session.extensionRunner.emitContext(input);
+  assert.deepEqual(await emit(), before);
+  assert.deepEqual(await emit(), before);
+  const packed = await emit();
+  const index = input.findIndex(m => m.role === "toolResult");
+  assert.match(packed[index].content[0].text, /now packed/);
+  assert.deepEqual(packed, before.with(index, { ...before[index], content: packed[index].content }));
+  assert.deepEqual(input, before);
+  assert.equal(await readFile(file, "utf8"), persisted);
+  assert.deepEqual(h.errors, []);
+});
+
+for (const [name, persistent, shareHistory] of [
+  ["in-memory", false, false],
+  ["persistent", true, false],
+  ["persistent with a shared history reference", true, true],
+]) test(`real SDK ${name} OP packs and recalls every UTF-8 byte without repacking recall`, async t => {
+  const h = await setup(t, { history: structuredClone(message), persistent, shareHistory });
   const id = createObservation(message, h.root).id;
   const visible = [];
   h.core.setResponses([0, 1, 2].map(() => async context => {
@@ -79,7 +113,9 @@ for (const persistent of [false, true]) test(`real SDK ${persistent ? "persisten
   await h.run(); await h.run(); await h.run();
   assert.deepEqual(visible.slice(0, 2), [original, original]);
   assert.match(visible[2], new RegExp(`id: ${id}`));
-  assert.equal(h.manager.getBranch().find(e => e.type === "message" && e.message.toolCallId === message.toolCallId).message.content[0].text, original);
+  const storedText = manager => manager.getBranch().find(e => e.type === "message" && e.message.toolCallId === message.toolCallId).message.content[0].text;
+  assert.equal(storedText(h.manager), original);
+  if (persistent) assert.equal(storedText(SessionManager.open(h.manager.getSessionFile(), h.manager.getSessionDir())), original);
   const objectPath = join(h.root, "observation-pack", "objects", `${id}.txt`);
   assert.equal(await readFile(objectPath, "utf8"), original);
   if (!persistent) {

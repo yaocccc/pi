@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAgentSession, createCodemodeExtension, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { buildSessionProjection, createAgentSession, createCodemodeExtension, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { createProvider, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, fauxText } from "@earendil-works/pi-ai/providers/faux";
@@ -11,7 +11,7 @@ import { createOnlineContextCompactExtension, POST_COMPACTION_PLAN_REMINDER, DEF
 import { estimateNativeCompactionTokens } from "../extensions/online-context-compact/projection.ts";
 import { createObservationPackExtension } from "../extensions/observation-pack/index.ts";
 import { initialOnlineState, ONLINE_STATE_ENTRY, restoreOnlineState } from "../extensions/online-context-compact/state.ts";
-import { prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
+import { estimateProjectedContextTokens, prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
 
 const plan = (done = false, final = false) => [
   { id: "build", goal: "build it", status: done ? "completed" : "in_progress" },
@@ -105,6 +105,48 @@ async function setup(t, options = {}) {
   session.subscribe(event => { if (event.type === "agent_settled") counts.settled++; });
   t.after(async () => { session.dispose(); await rm(cwd, { recursive: true, force: true }); });
   return { session, manager, counts, settings, faux, run: () => session.prompt("Finish the task", { expandPromptTemplates: false }) };
+}
+
+for (const stage of ["running", "ready", "normal idle"]) {
+  test(`real agent_end → agent_settled: ${stage} summary respects cancellation`, { timeout: 5000 }, async t => {
+    const ended = Promise.withResolvers(), resume = Promise.withResolvers();
+    const release = Promise.withResolvers(), ready = Promise.withResolvers();
+    t.after(() => { resume.resolve(); release.resolve(); });
+    let signal;
+    const outcomes = [];
+    const h = await setup(t, {
+      script: [call("open", plan()), call("boundary", plan(true)), fauxAssistantMessage("DONE"), fauxAssistantMessage("NEXT")],
+      summary: async (_context, request) => {
+        signal = request.signal;
+        await release.promise;
+        return fauxAssistantMessage("Checkpoint pending across settlement");
+      },
+      after(pi) {
+        pi.events.on("pi:frontend-event:v1", ({ event }) => {
+          if (event.name === "context.ready") ready.resolve();
+        });
+        pi.on("agent_end", async () => { ended.resolve(); await resume.promise; });
+        pi.on("agent_settled", event => { outcomes.push(event.aborted); });
+      },
+    });
+    const first = h.run();
+    await ended.promise;
+    assert.equal(signal.aborted, false);
+    if (stage === "ready") { release.resolve(); await ready.promise; }
+    // Abort here skips agent_before_settle, after the final turn_end has completed.
+    const abort = stage !== "normal idle";
+    const stopped = abort ? h.session.abort() : undefined;
+    resume.resolve();
+    await Promise.all([first, stopped]);
+    assert.deepEqual(outcomes, [abort]);
+    assert.equal(signal.aborted, abort);
+    release.resolve();
+    if (!abort) await ready.promise;
+    await h.run();
+    assert.deepEqual(h.counts.errors, []);
+    assert.equal(h.counts.summary, stage === "running" ? 1 : 2, "cancel stops the second split-turn request");
+    assert.equal(h.manager.getBranch().filter(e => e.type === "compaction").length, abort ? 0 : 1);
+  });
 }
 
 for (const kind of ["reload", "dispose"]) {
@@ -552,7 +594,8 @@ test("all-completed final plan is not a compaction boundary", async t => {
 for (const enough of [true, false]) test(`default ratio 12.5 ${enough ? "compacts with a long horizon" : "defers with a short horizon"}`, async t => {
   const open = enough ? [...plan(), ...Array.from({ length: 20 }, (_, i) => ({ id: `task-${i}`, goal: `remaining task ${i}`, status: "pending" }))] : plan();
   const done = open.map((step, i) => i === 0 ? { ...step, status: "completed" } : step);
-  const { run, manager, counts } = await setup(t, { ratio: "default", keepRecentTokens: 5000, script: [call("open", open), call("boundary", done), fauxAssistantMessage("FINAL")] });
+  // Keep the recent plan, but let both 4k-token history messages finance a 3k forecast.
+  const { run, manager, counts } = await setup(t, { ratio: "default", keepRecentTokens: 1500, script: [call("open", open), call("boundary", done), fauxAssistantMessage("FINAL")] });
   await run();
   assert.equal(manager.getBranch().filter(e => e.type === "compaction").length, enough ? 1 : 0);
   assert.equal(counts.main, enough ? 4 : 3);
@@ -1043,7 +1086,7 @@ test("queued delivery cannot transfer handoff authority to a different committed
   assert.deepEqual(h.counts.errors, []);
 });
 
-test("real commits accumulate outstanding debt and repayment using the same estimated post-context cost", async t => {
+test("real commits reprice debt and repayment with actual summaries, reminders and appended turns", async t => {
   let observed;
   const commits = [], preparations = [];
   const h = await setup(t, { ratio: 12.5,
@@ -1057,14 +1100,20 @@ test("real commits accumulate outstanding debt and repayment using the same esti
       pi.on("turn_end", (event, ctx) => {
         if (event.toolResults.some(r => r.toolCallId.startsWith("done-"))) {
           const prep = prepareCompaction(ctx.sessionManager.getBranch(), { enabled: true, reserveTokens: 1024, keepRecentTokens: 150 });
-          preparations.push({ prep, saving: estimateNativeCompactionTokens(prep, observed) - DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE });
+          preparations.push({ prep, archive: estimateNativeCompactionTokens(prep, observed) });
         }
         if (!event.entries.some(e => e.type === "compaction")) return;
         const before = restoreOnlineState(ctx.sessionManager.getBranch());
         const next = event.entries.find(e => e.customType === ONLINE_STATE_ENTRY).data;
-        const { prep, saving } = preparations.shift();
+        const { prep, archive } = preparations.shift();
+        const branch = ctx.sessionManager.getBranch();
+        const writeTokens = estimateProjectedContextTokens(buildSessionProjection(branch), branch).tokens;
+        const summary = event.entries.find(e => e.type === "compaction").summary;
+        const reminder = event.entries.find(e => e.type === "custom_message").content;
+        const saving = Math.min(archive, estimateNativeCompactionTokens(prep, observed))
+          - Math.ceil(summary.length / 4) - Math.ceil(reminder.length / 4);
         assert.ok(saving > 0);
-        assert.equal(next.cacheDebtTokens, before.cacheDebtTokens + Math.max(0, prep.tokensBefore - saving) * 11.5);
+        assert.equal(next.cacheDebtTokens, before.cacheDebtTokens + Math.max(0, writeTokens - saving) * 11.5);
         assert.equal(next.cacheDebtRepaymentTokens, before.cacheDebtRepaymentTokens + saving);
         assert.equal(next.nativeCompactionCount, before.nativeCompactionCount + 1);
         assert.ok(before.cacheDebtTokens > 0, "new debt must not overwrite unpaid prior debt");

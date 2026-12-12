@@ -27,8 +27,20 @@ test(`Installed Pi ${VERSION} persistent session/resume paths remain lazy and un
   assert.equal(root, join(manager.getSessionDir(), "sol-pi", manager.getSessionId()));
   await assert.rejects(stat(root), { code: "ENOENT" });
   manager.appendMessage({ role: "user", content: "persistent fixture", timestamp: 1 });
-  const resumed = SessionManager.open(manager.getSessionFile());
+  const resumed = SessionManager.open(manager.getSessionFile(), manager.getSessionDir());
   assert.equal(runtimeRoot(context(resumed)), root);
+  await assert.rejects(stat(root), { code: "ENOENT" });
+
+  const implicit = SessionManager.open(manager.getSessionFile());
+  // Pin the two verified SDK contracts without assuming when open(path) changed.
+  const usesDefault = implicit.usesDefaultSessionDir();
+  if (VERSION === "1.5.0") assert.equal(usesDefault, false);
+  if (VERSION === "1.10.0") assert.equal(usesDefault, true);
+  if (usesDefault) assert.notEqual(implicit.getSessionDir(), manager.getSessionDir());
+  else assert.equal(implicit.getSessionDir(), dirname(manager.getSessionFile()));
+  const implicitRoot = join(implicit.getSessionDir(), "sol-pi", manager.getSessionId());
+  assert.equal(runtimeRoot(context(implicit)), implicitRoot);
+  await assert.rejects(stat(implicitRoot), { code: "ENOENT" });
   manager.newSession();
   assert.notEqual(runtimeRoot(context(manager)), root);
 });

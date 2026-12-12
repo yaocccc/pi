@@ -6,7 +6,7 @@
         "fable-medium": "anthropic/claude-fable-5-2:medium",
         "fable-high": "anthropic/claude-fable-5-2:high"
     },
-    "preset": { "normal": "opus-medium", "deep": "astra-high" },
+    "preset": { "normal": "astra-medium", "deep": "astra-high" },
     "overrides": {
         "review": { "normal": "astra-medium", "deep": "astra-high" },
         "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": false }

@@ -2,12 +2,58 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { estimateCompactionPricing } from "../extensions/online-context-compact/pricing.ts";
-import { prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
+import { cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, summaryCostTokens, summaryInputTokens } from "../extensions/online-context-compact/pricing.ts";
+import { OCC_FILE_TRACKING, prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
 import { decideCompaction, DEFAULT_COMPACTION_ECONOMICS } from "../extensions/online-context-compact/economics.ts";
 
 const model = { provider: "openai-codex", id: "same-model", api: "openai-codex-responses" };
 const settings = { enabled: true, reserveTokens: 16384, keepRecentTokens: 150 };
+test("summary forecast uses only the latest five committed local checkpoints on this branch", () => {
+  const checkpoint = n => ({ type: "compaction", details: { preparation: OCC_FILE_TRACKING }, summary: "x".repeat(4 * n) });
+  const unrelated = [{ ...checkpoint(9999), details: undefined }, { ...checkpoint(8888), details: { preparation: "other" } }];
+  assert.equal(forecastSummaryTokens(unrelated), 3000);
+  assert.equal(forecastSummaryTokens([checkpoint(50), ...unrelated]), 50);
+  assert.equal(forecastSummaryTokens([checkpoint(9000), ...[1, 2, 3, 4, 5].map(checkpoint), ...unrelated]), 3);
+});
+
+test("summary generation prices both serialized calls, not raw tool bytes or a phantom history call", () => {
+  const tool = { role: "toolResult", toolName: "read", toolCallId: "read", content: [{ type: "text", text: "x".repeat(100000) }], isError: false };
+  const history = { messagesToSummarize: [tool], previousSummary: "a".repeat(1200), turnPrefixMessages: [], isSplitTurn: false };
+  const turn = { ...history, messagesToSummarize: [], turnPrefixMessages: [tool], isSplitTurn: true };
+  const [historyInput] = summaryInputTokens(history);
+  assert.ok(historyInput < 2000);
+  assert.deepEqual(summaryInputTokens(turn), [historyInput - 300]);
+  assert.deepEqual(summaryInputTokens({ ...turn, messagesToSummarize: [tool] }), [historyInput, historyInput - 300]);
+});
+
+test("summary requests and main cache reads select their own input tiers", () => {
+  const model = { cost: { input: 1, output: 4, cacheRead: 0.5, cacheWrite: 1, tiers: [
+    { inputTokensAbove: 100000, input: 2, output: 8, cacheRead: 1, cacheWrite: 2 },
+  ] } };
+  assert.equal(cacheReadRate(model, 100000), 0.5);
+  assert.equal(cacheReadRate(model, 100001), 1);
+  // Combined input crosses the threshold, but neither individual call does.
+  assert.ok(Math.abs(summaryCostTokens(model, 1, [60000, 60000], 25) - 120100) < 1e-8);
+  assert.ok(Math.abs(summaryCostTokens(model, 1, [120000], 25) - 240200) < 1e-8);
+  assert.ok(Math.abs(summaryCostTokens(model, 1, [60000, 120000], 24) - 300144) < 1e-8);
+  const usage = { ...fauxAssistantMessage("ok").usage, cost: { total: 0.001 } };
+  assert.equal(summaryCostTokens(model, 1, [60000, 60000], 25, usage), 1000);
+});
+
+test("summary spend uses summary prices and main cache-read units, with provider and usage overrides", () => {
+  const summary = { cost: { input: 2, output: 8, cacheRead: 1, cacheWrite: 2 } };
+  assert.ok(Math.abs(summaryCostTokens(summary, 0.5, [100], 25) - 800) < 1e-9);
+  const usage = { ...fauxAssistantMessage("ok").usage, input: 12, output: 2 };
+  assert.ok(Math.abs(summaryCostTokens(summary, 0.5, [100], 25, usage) - 80) < 1e-9);
+  assert.ok(Math.abs(summaryCostTokens(summary, 0.5, [60, 40], 25, usage) - 80) < 1e-9);
+  assert.equal(usage.cost.total, 0);
+  usage.cost = { ...usage.cost, total: 0.002, totalFromProvider: true };
+  assert.equal(summaryCostTokens(summary, 0.5, [100], 25, usage), 4000);
+  assert.equal(summaryCostTokens(summary, 0.5, [100], 25, { ...usage, cost: { ...usage.cost, total: 0 } }), 0);
+  for (const rate of [undefined, 0, NaN, Infinity]) assert.equal(summaryCostTokens(summary, rate, [100], 25), 0);
+  assert.equal(summaryCostTokens({}, 1, [100], 25), 0);
+});
+
 function assistant(id, reasoning, totalTokens = 518359) {
   const message = fauxAssistantMessage("answer");
   Object.assign(message, { provider: model.provider, api: model.api, model: model.id, timestamp: id.length });
@@ -88,6 +134,7 @@ for (const variant of ["missing_projection", "empty_projection", "omitted", "rew
     if (variant === "duplicate_signature") source.content[1].thinkingSignature = source.content[0].thinkingSignature;
     if (variant === "error_response") source.stopReason = "error";
     assert.equal(price(input).reasoningArchiveTokens, 0);
+    if (variant === "missing_projection" || variant === "empty_projection") assert.equal(price(input).archiveTokens, 0);
   });
 }
 

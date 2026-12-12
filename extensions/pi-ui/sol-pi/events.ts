@@ -2,7 +2,7 @@ import type { FrontendEvent } from "../../sol-pi/frontend.ts";
 const seconds = (ms: number): string => (ms / 1_000).toFixed(1);
 export function nativeEventNotice(event: FrontendEvent): { message: string; level: "info" | "warning" } {
 	switch (event.name) {
-		case "context.ready": return { message: `上下文摘要已就绪，生成耗时 ${seconds(event.data.generationMs)}s；将在下一个安全边界应用。`, level: "info" };
+		case "context.ready": return { message: `上下文摘要已就绪，生成耗时 ${seconds(event.data.generationMs)}s；将在下一个安全边界重新评估是否应用。`, level: "info" };
 		case "context.applied": {
 			const { beforeTokens: before, afterTokens: after, generationMs, durationMs } = event.data;
 			const delta = before - after;

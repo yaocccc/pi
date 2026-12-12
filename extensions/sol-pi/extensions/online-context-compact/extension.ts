@@ -8,14 +8,14 @@ import { notifyFrontendEvent } from "../../frontend.ts";
 import { registerSessionActivity } from "../../capabilities.ts";
 import { stripVTControlCharacters } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
+import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import {
 	buildSessionProjection, compact, estimateTokens,
 	type ExtensionContext, type ExtensionFactory, type BoundaryResult, type SessionBoundaryDraft,
 } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_ECONOMICS, decideCompaction } from "./economics.ts";
-import { analyzePlanTransition, formatPlanSnapshot, parsePlanSteps } from "./plan.ts";
-import { estimateCompactionPricing } from "./pricing.ts";
+import { analyzePlanTransition, formatPlanSnapshot, parsePlanSteps, type PlanStep } from "./plan.ts";
+import { cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, summaryCostTokens, summaryInputTokens } from "./pricing.ts";
 import {
 	ONLINE_STATE_ENTRY, appendOnlineState, recordBoundary, recordCompaction,
 	recordCompletedPlanHandoff, recordCorrection, recordProviderRequest, restoreOnlineState,
@@ -27,8 +27,7 @@ import {
 import { resolveOnlineSettings, resolveSummarySettings, type SettingsResolver } from "./settings.ts";
 import { registerOnlineTools, type PlanUpdateInput } from "./tools.ts";
 
-/** Planning estimate, used unchanged for both the economic gate and committed debt. */
-export const DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE = 1_000;
+export { DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE } from "./pricing.ts";
 /** Display-only facts tied to a committed checkpoint; never added to model context. */
 export const ONLINE_METRICS_ENTRY = "sol-pi-online-context-metrics-v1";
 /** Heuristic, NOT a measured/model-specific cache price. */
@@ -57,6 +56,10 @@ function summaryFailureReason(error: unknown): string {
 		.replace(/\beyJ[\w-]*\.[\w-]+\.[\w-]+/g, "[REDACTED]")
 		.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim();
 	return reason.length > 300 ? `${reason.slice(0, 300)}…` : reason || "未知错误";
+}
+
+function reminderFor(remaining: readonly PlanStep[]): string {
+	return remaining.length ? `${POST_COMPACTION_PLAN_REMINDER}\nRemaining work: ${JSON.stringify(remaining)}` : "";
 }
 
 function progressSummary(input: PlanUpdateInput, completedStepId: string): ProgressSummary | undefined {
@@ -140,7 +143,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			}
 			return takeReady?.(ctx, entries);
 		};
-		let observedMessages: readonly AgentMessage[] | undefined;
+		let observed: { observedMessages: readonly AgentMessage[]; observedLeafId: string | null } | undefined;
 		let pending: { id: string; generation: number; session: string }[] = [];
 		let disabledByUs = false;
 		// Pi 1.0.2 emits input at enqueue time, but no input/source/id at delivery.
@@ -157,7 +160,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 		const cancel = (): void => {
 			generation++;
 			pending = [];
-			observedMessages = undefined;
+			observed = undefined;
 			controller?.abort();
 			controller = undefined;
 			takeReady = undefined;
@@ -221,21 +224,29 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			reset(); queueUncertain = true; syncTool(ctx);
 		});
 		pi.on("before_agent_start", (_event, ctx) => {
-			pending = []; observedMessages = undefined; forgetQueuedInputs(); syncTool(ctx);
+			pending = []; observed = undefined; forgetQueuedInputs(); syncTool(ctx);
 		});
 		// Queues drain inside the agent loop, before agent_end. Aborts also reach
 		// agent_end; never let an undelivered ticket survive into another run.
 		pi.on("agent_end", forgetQueuedInputs);
-		pi.on("agent_settled", (_event, ctx) => { notifyApplied(ctx); forgetQueuedInputs(); });
+		pi.on("agent_settled", (event, ctx) => {
+			// An abort after turn_end can skip agent_before_settle. Pi owns drafts
+			// already returned to it; acknowledge committed ones before invalidation.
+			notifyApplied(ctx);
+			if (event.aborted) cancel();
+			forgetQueuedInputs();
+		});
 		pi.on("agent_before_settle", (event, ctx) => consumeReady(ctx, event.entries, event.outcome));
 		pi.on("context_with_system", (event, ctx) => {
 			// Runs after all OP/context hooks; a read-only snapshot, never a replay.
-			if (eligible(ctx)) observedMessages = structuredClone(event.messages);
+			if (eligible(ctx)) observed = {
+				observedMessages: structuredClone(event.messages), observedLeafId: ctx.sessionManager.getLeafId(),
+			};
 		});
 		pi.on("turn_start", (_event, ctx) => {
 			notifyApplied(ctx);
 			pending = [];
-			observedMessages = undefined;
+			observed = undefined;
 			// Count main-agent turns as the request-horizon proxy, not transport attempts.
 			// CacheWarmer replays onPayload/before_provider_request even while streaming
 			// or awaiting our summary; only the agent lifecycle may repay OCC debt.
@@ -343,10 +354,18 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 					if (!settings.compaction.enabled) return;
 					const preparation = prepareCompaction(structuredClone(branch), settings.compaction);
 					if (!preparation) return;
-					const pricing = estimateCompactionPricing({ preparation, branch, observedMessages, model: captured.model });
+					const pricing = estimateCompactionPricing({ preparation, branch, ...observed, model: captured.model });
 					const { writeTokens, archiveTokens } = pricing;
+					const forecast = forecastSummaryTokens(branch);
+					const memoTokens = forecast + Math.ceil(reminderFor(remaining).length / 4);
+					if (archiveTokens <= memoTokens) return;
+					const summarySettings = (options.resolveSummarySettings ?? resolveSummarySettings)(ctx);
+					const cacheRead = cacheReadRate(captured.model, writeTokens);
+					const inputTokens = (cacheRead || captured.model.cost?.tiers?.length) && summarySettings.model.cost
+						? summaryInputTokens(preparation) : [];
 					const decision = decideCompaction({
-						writeTokens, archiveTokens, memoTokens: DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE,
+						writeTokens, archiveTokens, memoTokens,
+						summaryCostTokens: summaryCostTokens(summarySettings.model, cacheRead, inputTokens, forecast),
 						contextTokens: writeTokens, completedBoundaryRequestCounts: state.completedBoundaryRequestCounts,
 						remainingBoundaries: remaining.length,
 						averageContextTokenIncrement: state.positiveContextDeltaCount ? state.positiveContextDeltaTotal / state.positiveContextDeltaCount : null,
@@ -358,13 +377,20 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 						economics: { ...DEFAULT_COMPACTION_ECONOMICS, windowReserveTokens: settings.compaction.reserveTokens },
 					});
 					if (!decision.compact) return;
-					const summarySettings = (options.resolveSummarySettings ?? resolveSummarySettings)(ctx);
 					const serviceTier = summarySettings.service_tier ?? "auto";
+					const summaryCalls: { input: number; output: number; usage: Usage }[] = [];
 					const stream: NonNullable<Parameters<typeof compact>[7]> = (model, context, requestOptions) => {
 						if (!valid()) throw new Error("Stale OCC summary");
-						// Registry supplies request-time auth. No main-session onPayload/onResponse hooks.
+						// Direct registry calls bypass Pi's buildRequestOptions. Match its transport
+						// precedence (including disabled idle timeout), not main-session hooks.
+						const { providerRetry, httpIdleTimeoutMs } = settings;
+						const idleTimeout = httpIdleTimeoutMs === 0 ? 2147483647 : httpIdleTimeoutMs;
 						const response = ctx.modelRegistry.streamSimple(model, context, {
 							...requestOptions, signal: local.signal,
+							timeoutMs: requestOptions?.timeoutMs ?? providerRetry?.timeoutMs ?? idleTimeout,
+							websocketConnectTimeoutMs: requestOptions?.websocketConnectTimeoutMs ?? settings.websocketConnectTimeoutMs,
+							maxRetries: requestOptions?.maxRetries ?? providerRetry?.maxRetries,
+							maxRetryDelayMs: requestOptions?.maxRetryDelayMs ?? providerRetry?.maxRetryDelayMs,
 							...(serviceTier === "auto" ? {} : {
 								onPayload: async (payload, requestModel) => {
 									const body = await requestOptions?.onPayload?.(payload, requestModel) ?? payload;
@@ -383,6 +409,12 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 								!message.content.some((part) => part.type === "text" && part.text.trim())) {
 								throw new Error("OCC summary was aborted, deferred, or empty");
 							}
+							// Pi may copy the prior checkpoint and append file lists locally.
+							// Keep each successful request separate before compact merges usage.
+							summaryCalls.push({
+								input: context.messages.reduce((sum, item) => sum + estimateTokens(item), 0),
+								output: estimateTokens(message), usage: message.usage,
+							});
 							return message;
 						};
 						return response;
@@ -390,17 +422,29 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 					const result = await compact(preparation, summarySettings.model, undefined, undefined,
 						BOUNDARY_COMPACTION_INSTRUCTIONS, local.signal, summarySettings.thinking, stream, undefined, settings.retry);
 					if (!valid() || !result.summary.trim() || !eligible(ctx)) return;
+					const outputTokens = Math.ceil(result.summary.length / 4);
+					if (outputTokens >= archiveTokens) return;
 					const generationMs = performance.now() - startedAt;
 					takeReady = (current, entries) => {
 						takeReady = undefined;
 						if (controller === local) controller = undefined;
 						if (!valid(current) || !eligible(current)) return;
-						// Rebase accounting and the reminder on the latest committed plan.
-						const state = restoreOnlineState(current.sessionManager.getBranch());
+						// A later request can pack more of the prefix while the model is working.
+						// Reprice on the latest projection, including retained messages appended since capture.
+						const latest = current.sessionManager.getBranch();
+						const state = restoreOnlineState(latest);
 						const remaining = state.plan.filter(step => step.status !== "completed");
+						const reminder = reminderFor(remaining);
+						const actual = estimateCompactionPricing({ preparation, branch: latest, ...observed, model: captured.model });
+						const saving = Math.min(archiveTokens, actual.archiveTokens) - outputTokens - Math.ceil(reminder.length / 4);
+						if (saving <= 0) return;
+						// Generation is sunk: include it in future debt, not a second admission gate.
+						const rate = cacheReadRate(captured.model, actual.writeTokens);
+						const paid = summaryCalls.reduce((sum, call) => sum +
+							summaryCostTokens(summarySettings.model, rate, [call.input], call.output, call.usage), 0);
 						const next = recordCompaction(state, {
-							debtTokens: decision.postCompactionTokens * (decision.incrementalCacheCostRatio ?? 0),
-							repaymentTokens: Math.max(0, decision.archiveTokens - decision.memoTokens),
+							debtTokens: Math.max(0, actual.writeTokens - saving) * (decision.incrementalCacheCostRatio ?? 0) + paid,
+							repaymentTokens: saving,
 						});
 						submittedSummary = { summary: result.summary, leafId: current.sessionManager.getLeafId(), startedAt, generationMs };
 						return {
@@ -409,7 +453,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 									usage: result.usage, details: { ...result.details as object, preparation: OCC_FILE_TRACKING } },
 								{ type: "custom" as const, customType: ONLINE_STATE_ENTRY, data: next },
 								...(remaining.length ? [{ type: "custom_message" as const, customType: "sol-pi-online-context-compact", display: false,
-									content: `${POST_COMPACTION_PLAN_REMINDER}\nRemaining work: ${JSON.stringify(remaining)}` }] : []),
+									content: reminder }] : []),
 							],
 							continue: remaining.length > 0,
 						};

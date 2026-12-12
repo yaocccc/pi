@@ -130,6 +130,8 @@ export function decideCompaction(input: {
 	readonly writeTokens: number;
 	readonly archiveTokens: number;
 	readonly memoTokens: number;
+	/** One-off summary spend, in equivalent main-model cache-read tokens. */
+	readonly summaryCostTokens?: number;
 	readonly contextTokens: number;
 	readonly completedBoundaryRequestCounts: readonly number[] | null;
 	readonly remainingBoundaries: number;
@@ -159,7 +161,7 @@ export function decideCompaction(input: {
 	const postCompactionTokens = Math.max(0, input.writeTokens - savingTokens);
 	const incrementalCacheCostRatio =
 		input.cacheWriteReadRatio === null ? null : Math.max(0, input.cacheWriteReadRatio - 1);
-	const newDebtTokens = postCompactionTokens * (incrementalCacheCostRatio ?? 0);
+	const newDebtTokens = postCompactionTokens * (incrementalCacheCostRatio ?? 0) + (input.summaryCostTokens ?? 0);
 	const breakevenRequests =
 		savingTokens > 0 && incrementalCacheCostRatio !== null ? newDebtTokens / savingTokens : null;
 	const combinedRepaymentTokens = input.cacheDebtRepaymentTokens + savingTokens;

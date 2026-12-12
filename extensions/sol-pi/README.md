@@ -2,7 +2,7 @@
 
 [English](README_EN.md) · [安装总览](../README.md)
 
-提供大工具结果的 ObservationPack 打包/召回，以及基于计划安全边界的后台 Online Context Compact（OCC）。不替换原生文件工具；Action Fusion、Reducer 和上游全局配置加载器未安装。来源：[NVlabs/SoL-Pi](https://github.com/NVlabs/SoL-Pi)（原始提交 `1559b5cb`，选择性移植至 `e1a586af`）；见 [MIT 许可](LICENSE)。
+提供大工具结果的 ObservationPack 打包/召回，以及基于计划安全边界的后台 Online Context Compact（OCC）。不替换原生文件工具；Action Fusion、Reducer 和上游全局配置加载器未安装。来源：[NVlabs/SoL-Pi](https://github.com/NVlabs/SoL-Pi)（原始提交 `1559b5cb`，选择性移植至 `e1a586af`，另移植 `a9d1ee3` 的 ObservationPack 缓存修复）；见 [MIT 许可](LICENSE)。
 
 ## 安装：两个完整目录
 
@@ -32,16 +32,16 @@ RPC 在上述命令添加 `--mode rpc`，默认使用结构化 UI，无需协议
 ## 工具与数据
 
 - `update_plan` 每次提交完整 `steps`，保留稳定 ID 和顺序；状态为 `pending|in_progress|completed`，最多一个 in_progress。可选 `progress` 含 `files_changed/verification/decisions` 三个字符串数组。先登记未完成步骤，再报告完成；全新 completed 步骤只作历史。完整 schema 见 [tools.ts](extensions/online-context-compact/tools.ts)。
-- ObservationPack 只打包 **超过 10 KiB、纯文本、非错误**工具结果；前 **两次 provider 请求**保留全文，之后替换为稳定 ID、首尾和召回引用。短结果、错误、混合媒体、`obs_recall` 结果不打包。存储失败 fail-open，保留原结果。
-- `obs_recall` 按 **UTF-8 字节偏移**分页返回原文；从 offset=0 开始，严格跟随 next_offset，不能假设每页固定 4096 字节。不得作为任意文件读取器；受当前会话归档及分页限制约束。
-- 归档原文和追加式 ledger 位于会话目录的 `sol-pi/<session-id>/observation-pack/{objects,ledger.jsonl}`；不改写历史。无会话/内存会话使用私有随机临时根，同进程会话共享；退出不自动删除，重启不恢复临时根映射。删除归档后无法召回；归档可能包含敏感工具输出，应按会话数据保护并自行清理。
+- ObservationPack 只打包 **超过 10 KiB、纯文本、非错误**工具结果；前 **两次 provider 请求**保留全文，之后替换为稳定 ID、首尾和召回引用。只改 Pi 上下文副本中的消息内容，保留中途 system 增量的位置，避免不必要的缓存前缀变动。短结果、错误、混合媒体、`obs_recall` 结果不打包。存储失败 fail-open，保留原结果。
+- `obs_recall` 按 **UTF-8 字节偏移**分页返回原文；从 offset=0 开始，严格跟随 next_offset，不能假设每页固定 4096 字节。只允许召回当前分支按最新 `context_edit` 仍有效的结果。普通压缩不撤销召回权限；显式删除或更换内容后旧 ID 失效。归档对象缺失时可从分支重建，删除文件不等于清除历史。
+- 归档原文和追加式 ledger 位于会话目录的 `sol-pi/<session-id>/observation-pack/{objects,ledger.jsonl}`；不改写历史。Pi 1.10.0 恢复自定义目录时须使用 `SessionManager.open(path, sessionDir)`；省略第二个参数会使用默认目录。无会话/内存会话使用私有随机临时根，同进程会话共享；退出不自动删除，重启不恢复临时根映射。归档可能包含敏感工具输出，应按会话数据保护并自行清理。
 - 内置适配器隐藏这两个工具的调用/结果（含进度和错误）及计划提醒，不改变模型可见结果；原生 edit/write 展示不变。第三方 UI 可以按普通工具显示。
 
 ## 配置与默认语义
 
 OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话时隐藏/停用 update_plan；`PI_WORKER_DEPTH > 0` 不注册 OCC 工具或处理器，ObservationPack 独立运行。
 
-[settings.ts](extensions/online-context-compact/settings.ts) 默认只读 agent 目录 settings.json，以及**受信任项目**的 .pi/settings.json，使用 Pi 的有效 compaction/retry 设置，不落盘迁移。SDK 的内存 SettingsManager、自定义 agent 目录或运行期覆盖须向 `createOnlineContextCompactExtension` 注入 `resolveSettings`，返回 `{compaction: settingsManager.getCompactionSettings(ctx.model), retry: settingsManager.getRetrySettings()}`；默认解析器不能读取不可见的内存覆盖。
+[settings.ts](extensions/online-context-compact/settings.ts) 默认只读 agent 目录 settings.json，以及**受信任项目**的 .pi/settings.json，使用 Pi 的有效 compaction/retry 设置，继承 provider 重试与超时、HTTP 空闲超时（provider 未指定超时时回退）及 WebSocket 连接超时，不落盘迁移。SDK 的内存 SettingsManager、自定义 agent 目录或运行期覆盖须向 `createOnlineContextCompactExtension` 注入 `resolveSettings`，返回 `{compaction: settingsManager.getCompactionSettings(ctx.model), retry: settingsManager.getRetrySettings()}`，可另传 `providerRetry`、`httpIdleTimeoutMs`、`websocketConnectTimeoutMs`。
 
 后台模型设置位于 `~/.pi/agent/online-compact-settings.json`（或 `PI_CODING_AGENT_DIR` 下），每个任务开始重新读取并固定：
 ```json
@@ -50,7 +50,8 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 
 - 缺省均为 auto；model/thinking 分别继承主会话当时设置。显式 model 为 `provider/model-id`（ID 可含 /）；thinking 支持 `off|minimal|low|medium|high|xhigh|max`，仍受模型支持限制。无效配置警告并跳过优化；SDK 可注入 `resolveSummarySettings`。
 - service_tier 为 `auto|priority|fast|ultrafast`；auto 不附加字段，其余原样传给后台摘要，不检查/转换 provider 支持，不影响主会话或原生 /compact。不支持时可能失败。
-- 工厂 `cacheWriteReadRatio` 默认 **12.5**，允许非负数或 null（无经济价格估计），不是上述 JSON 设置。基于 1,000-token 预计摘要、请求期望、可移除前缀、累计缓存债务和冷却门控；窗口保护可绕过冷却，沿用有效 reserve-token 设置。详见 [economics.ts](extensions/online-context-compact/economics.ts)。
+- 工厂 `cacheWriteReadRatio` 默认 **12.5**，允许非负数或 null（无经济价格估计），不是上述 JSON 设置。摘要初估 3,000 tokens，之后取当前分支最近至多五次本地 OCC 摘要长度的均值。结合预计剩余请求数、可移除前缀、累计债务和冷却期决定是否压缩；窗口保护可绕过冷却，沿用有效 reserve-token 设置。详见 [economics.ts](extensions/online-context-compact/economics.ts)。
+- 缺少请求投影时不按历史全文计算收益，跳过压缩。提交前按最新投影、实际摘要与隐藏提醒长度重算债务和节省量；预计净节省 token 不为正则不提交。价格可用时将摘要费用折算为主模型缓存读取等价 token，事前按输入输出估算，提交记账优先用 usage，不假定服务等级加价。
 - 每次选中边界增加 **1–2 次模型请求及配置重试**；摘要禁止缓存写入，压缩也使主提示缓存前缀失效。价格、节省和 UI token 差均为估计，不是计费、预算上限或保证。成功 checkpoint usage 不包含所有失败/取消/丢弃的收费工作。
 - requestCount/偿债按主 agent `turn_start` 计数（含继续轮次，派发前中止也可能计入），不按网络重试计数；摘要和缓存预热回放不计入。旧计数不追溯校正。同模型且唯一匹配的签名加密 reasoning 可获受 usage 限额约束的前缀信用；不按密文长度估 token，未知 usage 留作保留成本，这仍只是回放成本代理。
 
@@ -64,7 +65,7 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 - 保留计划/预测历史；完成后新外部任务可重置任务预测，但保留债务与上次压缩时间。输入匹配有界且仅本次运行；旧 SDK 无来源/输入 ID，混合、重复或变形输入保守跳过重置，绕过 input 注入的相同裸消息无法可靠区分。队列图片也必须原样交付：SDK 交付时缩放、转换或省略图片导致内容变化，会保守保留计划，而不是仅凭相同正文重置。
 - 边界 draft **不触发 session_before_compact、session_compact 或原生失败钩子**；依赖钩子否决/观察所有压缩时须关闭 compaction/OCC。手动 /compact 和溢出恢复仍为原生流程。
 - 状态与摘要同批提案，提交后从分支重建；之前纯 custom draft 可保留，已有上下文编辑、custom-message 或 compaction draft 则跳过。后续扩展仍可替换/丢弃提案并负责其修改。
-- 更正、取消、session/tree/switch/fork/shutdown、模型变化或原生压缩使后台工作取消/失效；提交前核对会话、完整捕获前缀、generation、主模型。普通追加消息/元数据保留，分支摘要、上下文编辑及其他压缩使任务失效；晚到结果不能覆盖新任务。失效 SDK context 不再访问，脱离后台失败不写诊断。
+- 更正、取消、session/tree/switch/fork/shutdown、模型变化或原生压缩使后台工作取消/失效；`agent_settled.aborted` 会取消 OCC 仍持有的生成中或已就绪任务，不能撤回已交给 SDK 的草案。提交前核对会话、完整捕获前缀、generation、主模型。普通追加消息/元数据保留，分支摘要、上下文编辑及其他压缩使任务失效；晚到结果不能覆盖新任务。失效 SDK context 不再访问，脱离后台失败不写诊断。
 - 空、截断、tool-calling、失败或取消摘要不形成 checkpoint，不破坏现有调度；原始历史不删除，但摘要仍可能丢细节，可查原会话或召回归档。
 - OCC 无 before_provider_request 计费钩子；CacheWarmer 回放不追加 OCC 状态、不偿债。原生预热仍可写 usage 并移动 leaf，守卫允许捕获前缀后的这类记录，但不放过冲突上下文变化；用户预热设置不变。
 - 通知区分 ready 与 applied；失败只报短原因/耗时，过期任务静默。错误仅用消息，清终端控制符、尽力脱敏凭据/URL，最多 300 字符加省略号；不存原始错误或 OCC 诊断日志。token 差用同一提交前后投影估计，含等待期间消息/继续提醒，不含会话外系统提示、工具定义及后续 OP 变换；增长不报成节省。
@@ -112,7 +113,7 @@ obs_recall 的工具参数及返回 details 示例（原文在 content）：
 {"id":"obs_0123456789abcdef01234567","offset":0,"bytes":4096,"lines":80,"nextOffset":4096,"eof":false}
 ```
 
-details 使用 nextOffset/eof；文本头为 next_offset/eof，eof=true 时停止。无专用 RPC 点击取片段接口，不要隐式发模型提示或用 UI 任意读宿主路径；ID 未找到、会话改变、偏移非法或归档删除显示普通工具错误。渲染中和未来新增工具先按普通工具回退，勿把内部 details 当授权来源。
+details 使用 nextOffset/eof；文本头为 next_offset/eof，eof=true 时停止。无专用 RPC 点击取片段接口，不要隐式发模型提示或用 UI 任意读宿主路径；ID 未找到、会话改变、偏移非法或归档重建失败显示普通工具错误。渲染中和未来新增工具先按普通工具回退，勿把内部 details 当授权来源。
 
 ## 兼容性与验证
 

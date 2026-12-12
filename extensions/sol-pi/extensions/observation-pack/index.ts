@@ -20,7 +20,7 @@
 
 import { join } from "node:path";
 import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ContextEditEntry, ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { runtimeRoot } from "../../runtime-paths.ts";
 import { createLedger, type Ledger } from "./ledger.ts";
@@ -48,12 +48,20 @@ const RECALL_LIMITS = {
 	maxLines: RECALL_MAX_LINES - RECALL_HEADER_LINES,
 };
 
+function editedResult(message: ToolResultMessage, edit: ContextEditEntry): ToolResultMessage | undefined {
+	if (!edit.replacement) return undefined;
+	const { content } = edit.replacement;
+	if (typeof content === "string") return { ...message, content: [{ type: "text", text: content }] };
+	if (!content.every(block => block.type === "text")) return undefined;
+	return { ...message, content };
+}
+
 export function createObservationPackExtension(): ExtensionFactory {
 	return (pi: ExtensionAPI) => {
 		const sentCounts = new Map<string, number>();
-		// Raw branch messages are immutable. Cache identities so paging does not
-		// repeatedly hash every large result while checking branch membership.
-		const observationIds = new WeakMap<ToolResultMessage, string | undefined>();
+		// Each immutable edit is a new identity. Paging need not hash every
+		// result again, but a prior version's ID must never authorize its replacement.
+		const observationIds = new WeakMap<ToolResultMessage | ContextEditEntry, string | undefined>();
 		const ledgers = new Map<string, Ledger>();
 		const ledgerFor = (ctx: ExtensionContext): Ledger => {
 			const root = runtimeRoot(ctx);
@@ -79,14 +87,25 @@ export function createObservationPackExtension(): ExtensionFactory {
 				const offset = params.offset ?? 0;
 				const root = runtimeRoot(ctx);
 				const path = observationPath(root, params.id);
+				// Compaction hides older messages from the SDK projection, not from
+				// recall. Explicit edits still apply, even before the last compaction.
+				const branch = ctx.sessionManager.getBranch();
+				const edits = new Map<string, ContextEditEntry>();
+				for (const entry of branch) {
+					if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+				}
 				let source: ToolResultMessage | undefined;
-				for (const entry of ctx.sessionManager.getBranch()) {
-					if (entry.type !== "message" || !isPureTextResult(entry.message)) continue;
-					if (!observationIds.has(entry.message)) {
-						observationIds.set(entry.message, createObservation(entry.message, root)?.id);
+				for (const entry of branch) {
+					if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
+					const edit = edits.get(entry.id);
+					const message = edit ? editedResult(entry.message, edit) : entry.message;
+					if (!message || !isPureTextResult(message)) continue;
+					const key = edit ?? entry.message;
+					if (!observationIds.has(key)) {
+						observationIds.set(key, createObservation(message, root)?.id);
 					}
-					if (observationIds.get(entry.message) === params.id) {
-						source = entry.message;
+					if (observationIds.get(key) === params.id) {
+						source = message;
 						break;
 					}
 				}
@@ -136,7 +155,10 @@ export function createObservationPackExtension(): ExtensionFactory {
 		});
 
 		pi.on("context", async (event, ctx: ExtensionContext) => {
-			const projected = [...event.messages];
+			// Preserve Pi's cloned message identities so mid-conversation system
+			// deltas aren't folded into the cached prefix.
+			const projected = event.messages;
+			let historyResults: Set<ToolResultMessage> | undefined;
 			let root: string;
 			try {
 				root = runtimeRoot(ctx);
@@ -183,6 +205,15 @@ export function createObservationPackExtension(): ExtensionFactory {
 						continue;
 					}
 
+					// Pi clones once per handler chain. An earlier extension may have
+					// returned session-owned objects. Index them only on the first pack.
+					if (!historyResults) {
+						const entries = ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch?.() ?? [];
+						historyResults = new Set();
+						for (const entry of entries) {
+							if (entry.type === "message" && entry.message.role === "toolResult") historyResults.add(entry.message);
+						}
+					}
 					const placeholder = placeholderFor(observation);
 					const placeholderTokens = estimateTokens(placeholder);
 					const removedTokens = Math.max(0, observation.tokens - placeholderTokens);
@@ -199,7 +230,9 @@ export function createObservationPackExtension(): ExtensionFactory {
 						placeholderTokens,
 						removedTokens,
 					});
-					projected[index] = { ...message, content: [{ type: "text", text: placeholder }] };
+					const content: ToolResultMessage["content"] = [{ type: "text", text: placeholder }];
+					if (historyResults.has(message)) projected[index] = { ...message, content };
+					else message.content = content;
 					sentCounts.set(sendCountKey, previousSends + 1);
 				} catch (error) {
 					// Fail open: a packing failure must never cost the agent its observation.

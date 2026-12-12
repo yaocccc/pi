@@ -22,7 +22,11 @@ function setup() {
     registerTool: (definition) => { tool = definition; },
     on: (event, handler) => {
       assert.equal(event, "context");
-      contextHandler = handler;
+      // Pi owns the projection. Copy message content per request, leaving the
+      // non-cloneable details sentinel in the serialization test untouched.
+      contextHandler = ({ messages }, ctx) => handler({
+        type: "context", messages: messages.map(m => ({ ...m, content: structuredClone(m.content) })),
+      }, ctx);
     },
   });
   return { tool, contextHandler };
@@ -345,6 +349,50 @@ test("one OP instance isolates temporary sessions and send counts, and refuses u
   }
 });
 
+test("SDK recall follows the latest branch edit, including after compaction and archive loss", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "op-edits-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const manager = SessionManager.create(directory, join(directory, "sessions"));
+  const ctx = { sessionManager: manager };
+  const { tool, contextHandler } = setup();
+  const recall = id => tool.execute("recall", { id }, undefined, undefined, ctx);
+  const original = { role: "toolResult", toolName: "read", toolCallId: "edited", isError: false,
+    content: [{ type: "text", text: "private".repeat(2000) }], timestamp: 1 };
+  const target = manager.appendMessage(original);
+  const root = runtimeRoot(ctx);
+  const old = createObservation(original, root);
+  await contextHandler({ messages: manager.buildSessionProjection().messages }, ctx);
+  assert.equal((await recall(old.id)).details.id, old.id);
+
+  manager.appendContextEdit(target, null);
+  await assert.rejects(recall(old.id), /Unknown observation id/);
+  const replacement = "public".repeat(2000);
+  manager.appendContextEdit(target, { content: replacement });
+  const messages = manager.buildSessionProjection().messages;
+  const edited = createObservation(messages.find(m => m.role === "toolResult"), root);
+  assert.notEqual(edited.id, old.id);
+  for (let i = 0; i <= FULL_SENDS; i++) {
+    const projection = await contextHandler({ messages }, ctx);
+    if (i === FULL_SENDS) assert.match(projection.messages[0].content[0].text, new RegExp(`id: ${edited.id}`));
+  }
+  assert.ok((await recall(edited.id)).content[0].text.endsWith(replacement));
+  await assert.rejects(recall(old.id), /Unknown observation id/);
+  const kept = manager.appendMessage({ role: "user", content: "keep", timestamp: 2 });
+  const compacted = manager.appendCompaction("summary", kept, 20000);
+  await rm(edited.filePath);
+  await assert.rejects(recall(old.id), /Unknown observation id/);
+  assert.ok((await recall(edited.id)).content[0].text.endsWith(replacement));
+  assert.equal(await readFile(edited.filePath, "utf8"), replacement);
+  manager.appendContextEdit(target, null);
+  await assert.rejects(recall(edited.id), /Unknown observation id/);
+  await assert.rejects(recall(old.id), /Unknown observation id/);
+  manager.branch(compacted);
+  assert.equal((await recall(edited.id)).details.id, edited.id);
+  manager.appendContextEdit(target, { content: "short" });
+  await assert.rejects(recall(edited.id), /Unknown observation id/);
+  await assert.rejects(recall(old.id), /Unknown observation id/);
+});
+
 for (const persistent of [false, true]) test(`SDK ${persistent ? "persistent" : "in-memory"} compaction then fork rebuilds inherited observations from the raw branch`, async t => {
   const directory = await mkdtemp(join(tmpdir(), "op-compacted-fork-"));
   const roots = new Set();
@@ -481,7 +529,7 @@ test("real SDK in-memory root creation in an unwritable TMPDIR fails open and re
     import { runtimeRoot } from ${JSON.stringify(new URL("../runtime-paths.ts", import.meta.url).href)};
     import { createObservation } from ${JSON.stringify(new URL("../extensions/observation-pack/observation.ts", import.meta.url).href)};
     let handler;
-    createObservationPackExtension()({ registerTool() {}, on: (_event, fn) => { handler = fn; } });
+    createObservationPackExtension()({ registerTool() {}, on: (_event, fn) => { handler = (event, ctx) => fn(structuredClone(event), ctx); } });
     const ctx = { sessionManager: SessionManager.inMemory() };
     assert.equal(ctx.sessionManager.getSessionDir(), "");
     const message = { role: "toolResult", toolName: "bash", toolCallId: "denied-temp", isError: false, content: [{ type: "text", text: "exact observation\\n".repeat(2000) }] };

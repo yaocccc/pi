@@ -47,7 +47,7 @@ function harness({ summaryResult = () => fauxAssistantMessage("Checkpoint"), ...
     } },
   };
   createOnlineContextCompactExtension({ cacheWriteReadRatio: 0, resolveSettings: () => settings, ...options })(pi);
-  const boundary = async ({ observe = false } = {}) => {
+  const boundary = async ({ observe = true } = {}) => {
     await tools.get("update_plan").execute("open", { steps: steps.map(s => ({ ...s, status: "pending" })) }, parent.signal, undefined, ctx);
     handlers.get("turn_start")({}, ctx);
     if (observe) handlers.get("context_with_system")({ messages: buildSessionProjection(manager.getBranch()).messages }, ctx);
@@ -113,6 +113,7 @@ test("background summary does not block, survives another run, preserves new mes
   await h.tools.get("update_plan").execute("later", { steps: currentSteps }, h.parent.signal, undefined, h.ctx);
   const requestsBefore = restoreOnlineState(h.manager().getBranch()).requestCount;
   h.handlers.get("turn_start")({}, h.ctx);
+  h.handlers.get("context_with_system")({ messages: buildSessionProjection(h.manager().getBranch()).messages }, h.ctx);
   h.finish(); await tick();
   assert.deepEqual(sessionActivities(h.pi), [{ name: "Online compaction" }], "a prepared idle checkpoint is not an active model request");
   assert.equal(h.requests.length, 1);
@@ -196,20 +197,143 @@ for (const hasUI of [false, true]) test(`committed metrics persist with hasUI=${
   assert.equal(h.manager().getBranch().filter(e => e.customType === ONLINE_METRICS_ENTRY).length, 1);
 });
 
-test("token notification reports growth rather than claiming savings for a larger summary", async () => {
+test("missing projection or a newly packed prefix cannot finance compaction", async () => {
   const h = harness();
-  const stream = h.ctx.modelRegistry.streamSimple;
-  h.ctx.modelRegistry.streamSimple = (...args) => {
-    const response = stream(...args);
-    return { result: async () => { await response.result(); return fauxAssistantMessage("x".repeat(100000)); } };
-  };
+  await h.boundary({ observe: false });
+  assert.equal(h.requests.length, 0);
+  await h.boundary();
+  assert.equal(h.requests.length, 1);
+  h.handlers.get("context_with_system")({ messages: [] }, h.ctx);
+  h.finish(); await tick();
+  assert.equal(settle(h), undefined);
+});
+
+test("generation spend gates economic work but window protection wins and paid spend is sunk", async () => {
+  const cost = { input: 10, output: 30, cacheRead: 1, cacheWrite: 10 };
+  const h = harness({
+    resolveSummarySettings: () => ({ model: { ...h.ctx.model, id: "expensive", cost }, thinking: "off" }),
+    summaryResult: () => {
+      const response = fauxAssistantMessage("short");
+      response.usage = { ...response.usage, cost: { ...response.usage.cost, total: 1, totalFromProvider: true } };
+      return response;
+    },
+  });
+  h.ctx.model.cost = { input: 0.01, output: 0.01, cacheRead: 1, cacheWrite: 0.01 };
+  await h.boundary();
+  assert.equal(h.requests.length, 0);
+  h.ctx.model.contextWindow = 8000;
+  await h.boundary();
+  assert.equal(h.requests.length, 1);
+  h.finish(); await tick();
+  const draft = settle(h);
+  assert.equal(draft.entries[0].type, "compaction");
+  const state = draft.entries.find(e => e.customType === ONLINE_STATE_ENTRY).data;
+  assert.equal(h.requests.length, 2, "the split turn incurred two $1 summary calls");
+  assert.equal(state.cacheDebtTokens, 2_000_000, "zero incremental cache cost; only the billed generation is carried");
+  assert.ok(state.cacheDebtRepaymentTokens > 0);
+});
+
+test("billed summary spend uses the main cache-read tier at commit, not capture", async () => {
+  const h = harness({ summaryResult: () => {
+    const response = fauxAssistantMessage("short");
+    response.usage = { ...response.usage, cost: { ...response.usage.cost, total: 1, totalFromProvider: true } };
+    return response;
+  } });
+  h.ctx.model.contextWindow = 8000;
+  h.ctx.model.cost = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1, tiers: [
+    { inputTokensAbove: 15000, input: 3, output: 3, cacheRead: 2, cacheWrite: 3 },
+  ] };
+  await h.boundary(); await h.ready;
+  h.manager().appendMessage({ role: "user", content: "x".repeat(80000), timestamp: 4 });
+  h.finish(); await tick();
+  assert.equal(h.notices[0]?.name, "context.ready", JSON.stringify(h.notices));
+  const state = settle(h).entries.find(e => e.customType === ONLINE_STATE_ENTRY).data;
+  assert.equal(state.cacheDebtTokens, h.requests.length * 500000);
+});
+
+test("without main usage a newly packed projection plus the unsent tail sets rewrite debt and cache tier", async () => {
+  const h = harness({ cacheWriteReadRatio: 2, summaryResult: () => {
+    const reply = fauxAssistantMessage("short");
+    reply.usage = { ...reply.usage, cost: { ...reply.usage.cost, total: 0.001, totalFromProvider: true } };
+    return reply;
+  } });
+  h.ctx.model.contextWindow = 8000;
+  h.ctx.model.cost = { input: 1, output: 1, cacheRead: 1, cacheWrite: 1, tiers: [
+    { inputTokensAbove: 15000, input: 2, output: 2, cacheRead: 2, cacheWrite: 2 },
+  ] };
+  const sm = h.manager();
+  sm.appendMessage(fauxAssistantMessage(fauxToolCall("read", { path: "file" }, { id: "old" }), { stopReason: "toolUse" }));
+  sm.appendMessage({ role: "toolResult", toolCallId: "old", toolName: "read", isError: false, timestamp: 4,
+    content: [{ type: "text", text: "x".repeat(40000) }] });
+  sm.appendMessage({ role: "user", content: "next", timestamp: 5 });
+  await h.boundary(); await h.ready;
+  const messages = structuredClone(buildSessionProjection(sm.getBranch()).messages);
+  messages.find(m => m.toolCallId === "old").content = [{ type: "text", text: "[packed]" }];
+  h.handlers.get("context_with_system")({ messages }, h.ctx);
+  const tail = [fauxAssistantMessage(fauxToolCall("read", { path: "other" }, { id: "new" }), { stopReason: "toolUse" }),
+    { role: "toolResult", toolCallId: "new", toolName: "read", isError: false, timestamp: 6,
+      content: [{ type: "text", text: "y".repeat(4000) }] }];
+  for (const message of tail) sm.appendMessage(message);
+  h.finish(); await tick();
+  const state = settle(h).entries.find(e => e.customType === ONLINE_STATE_ENTRY).data;
+  const projected = [...messages, ...tail].reduce((sum, m) => sum + estimateTokens(m), 0);
+  assert.ok(projected < 15000 && projected + 9998 > 15000);
+  assert.ok(state.cacheDebtRepaymentTokens > 0 && state.cacheDebtRepaymentTokens < projected);
+  assert.equal(state.cacheDebtTokens, projected - state.cacheDebtRepaymentTokens + h.requests.length * 1000);
+});
+
+test("split summaries with unpriced usage bill each request's actual tier and unequal output", async () => {
+  let calls = 0;
+  const h = harness({
+    resolveSettings: () => ({ ...settings, compaction: { ...settings.compaction, keepRecentTokens: 1 } }),
+    summaryResult: () => {
+      const reply = fauxAssistantMessage("summary");
+      const [input, output] = ++calls === 1 ? [4000, 10] : [200, 90];
+      reply.usage = { ...reply.usage, input, output, totalTokens: input + output };
+      return reply;
+    },
+  });
+  h.ctx.model.contextWindow = 8000;
+  h.ctx.model.cost = { input: 0, output: 4, cacheRead: 1, cacheWrite: 0, tiers: [
+    { inputTokensAbove: 3000, input: 0, output: 8, cacheRead: 1, cacheWrite: 0 },
+  ] };
+  await h.boundary(); h.finish(); await tick();
+  assert.equal(calls, 2);
+  const draft = settle(h);
+  assert.equal(draft.entries[0].usage.output, 100);
+  const debt = draft.entries.find(e => e.customType === ONLINE_STATE_ENTRY).data.cacheDebtTokens;
+  assert.ok(Math.abs(debt - (10 * 8 + 90 * 4)) < 1e-9, `unexpected debt: ${debt}`);
+});
+
+test("missing summary usage bills generated text only, not carried history or local files", async () => {
+  const h = harness({
+    resolveSettings: () => ({ ...settings, compaction: { ...settings.compaction, keepRecentTokens: 1 } }),
+    summaryResult: () => fauxAssistantMessage("s".repeat(400)),
+  });
+  h.ctx.model.contextWindow = 8000;
+  h.ctx.model.cost = { input: 0, output: 8, cacheRead: 1, cacheWrite: 0 };
+  const sm = h.manager();
+  const kept = sm.appendMessage({ role: "user", content: "new".repeat(8000), timestamp: 5 });
+  const previous = "old".repeat(4000);
+  sm.appendCompaction(previous, kept, 9000, { readFiles: ["old-read.ts"], modifiedFiles: [], preparation: OCC_FILE_TRACKING }, true);
+  await h.boundary(); h.finish(); await tick();
+  assert.equal(h.requests.length, 1);
+  const draft = settle(h);
+  assert.ok(draft.entries[0].summary.startsWith(previous));
+  assert.match(draft.entries[0].summary, /old-read.ts/);
+  const debt = draft.entries.find(e => e.customType === ONLINE_STATE_ENTRY).data.cacheDebtTokens;
+  assert.ok(Math.abs(debt - 100 * 8) < 1e-9, `unexpected debt: ${debt}`);
+});
+
+test("a growing summary cannot announce readiness, commit, continue or book debt", async () => {
+  const h = harness({ summaryResult: () => fauxAssistantMessage("x".repeat(100000)) });
   await h.boundary(); await h.ready;
   h.finish(); await tick();
-  const compacted = settle(h).entries[0];
-  h.manager().appendCompaction(compacted.summary, compacted.firstKeptEntryId, 1000, compacted.details);
+  assert.deepEqual(h.notices, []);
+  assert.equal(settle(h), undefined);
   h.handlers.get("agent_settled")({}, h.ctx);
-  assert.equal(h.notices[1].name, "context.applied");
-  assert.ok(h.notices[1].data.afterTokens > h.notices[1].data.beforeTokens);
+  assert.equal(h.notices.some(n => n.name === "context.applied"), false);
+  assert.equal(restoreOnlineState(h.manager().getBranch()).cacheDebtTokens, 0);
 });
 
 test("one running job deduplicates further boundaries; completed plan needs no continuation", async () => {
@@ -451,6 +575,33 @@ test("Worker depth skips all OCC registration, not just execution", () => {
     process.env.PI_WORKER_DEPTH = "2";
     createOnlineContextCompactExtension()({ on() { assert.fail("worker registered OCC handler"); }, registerTool() { assert.fail("worker registered update_plan"); } });
   } finally { process.env.PI_WORKER_DEPTH = previous; }
+});
+
+test("default settings reach the summary transport with Pi provider and idle timeout precedence", async t => {
+  const agent = await mkdtemp(join(tmpdir(), "occ-transport-"));
+  const old = process.env.PI_CODING_AGENT_DIR;
+  t.after(async () => {
+    if (old === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = old;
+    await rm(agent, { recursive: true, force: true });
+  });
+  process.env.PI_CODING_AGENT_DIR = agent;
+  for (const [httpIdleTimeoutMs, override, timeoutMs] of [[5000, 1234, 1234], [5000, undefined, 5000], [0, undefined, 2147483647]]) {
+    await writeFile(join(agent, "settings.json"), JSON.stringify({
+      compaction: settings.compaction, httpIdleTimeoutMs, websocketConnectTimeoutMs: 3200,
+      retry: { ...settings.retry, provider: { timeoutMs: override, maxRetries: 0, maxRetryDelayMs: 4000 } },
+    }));
+    const h = harness({ resolveSettings: resolveOnlineSettings });
+    h.ctx.isProjectTrusted = () => false;
+    await h.boundary();
+    assert.equal(h.requests.length, 1);
+    const { options } = h.requests[0];
+    assert.equal(options.timeoutMs, timeoutMs);
+    assert.equal(options.websocketConnectTimeoutMs, 3200);
+    assert.equal(options.maxRetries, 0);
+    assert.equal(options.maxRetryDelayMs, 4000);
+    assert.equal(options.cacheRetention, "none");
+    h.finish(); await tick();
+  }
 });
 
 test("default settings resolver is read-only, respects trust and recursive model overrides", async t => {

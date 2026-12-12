@@ -38,6 +38,10 @@ export function resolveSummarySettings(ctx: ExtensionContext, path = join(getAge
 export type OnlineSettings = {
 	compaction: EffectiveCompactionSettings;
 	retry: ReturnType<SettingsManager["getRetrySettings"]>;
+	/** Optional so existing in-memory SDK resolvers can retain transport defaults. */
+	providerRetry?: ReturnType<SettingsManager["getProviderRetrySettings"]>;
+	httpIdleTimeoutMs?: number;
+	websocketConnectTimeoutMs?: number;
 };
 export type SettingsResolver = (ctx: ExtensionContext) => OnlineSettings;
 
@@ -57,5 +61,11 @@ export const resolveOnlineSettings: SettingsResolver = (ctx) => {
 	}, { projectTrusted: trusted });
 	const errors = manager.drainErrors();
 	if (errors.length) throw errors[0].error;
-	return { compaction: manager.getCompactionSettings(ctx.model), retry: manager.getRetrySettings() };
+	return {
+		compaction: manager.getCompactionSettings(ctx.model),
+		retry: manager.getRetrySettings(),
+		providerRetry: manager.getProviderRetrySettings(),
+		httpIdleTimeoutMs: manager.getHttpIdleTimeoutMs(),
+		websocketConnectTimeoutMs: manager.getWebSocketConnectTimeoutMs(),
+	};
 };
