@@ -19,8 +19,9 @@ export function formatTokenCount(value: number): string {
 
 export function workerUsageText(usage: WorkerUsage, active = false): string {
 	const turn = usage.turns || (active ? 1 : 0);
-	const tokenUsage = [usage.input ? `↑${formatTokenCount(usage.input)}` : undefined, usage.output ? `↓${formatTokenCount(usage.output)}` : undefined].filter(Boolean).join(" ");
-	return [turn ? `Turn ${turn}` : undefined, tokenUsage || undefined].filter(Boolean).join(" · ");
+	let tokens = usage.input ? `↑${formatTokenCount(usage.input)}` : "";
+	if (usage.output) tokens += `${tokens ? " " : ""}↓${formatTokenCount(usage.output)}`;
+	return turn ? `Turn ${turn}${tokens ? ` · ${tokens}` : ""}` : tokens;
 }
 
 export function uiStatusIcon(status: WorkerUiStatus, theme: Theme): string {
@@ -39,9 +40,10 @@ export function uiActivityLine(activity: WorkerUiActivity, theme: Theme): string
 	const tokens = activity.status !== "running" && Number.isFinite(activity.contextSizeEstimate) && activity.contextSizeEstimate! >= 0
 		? theme.fg("dim", " · ") + colorToolTokens(activity.contextSizeEstimate!, formatToolTokens(activity.contextSizeEstimate!).replace(/ tok$/, ""), theme) : "";
 	const prefix = `${icon} ${label}${tokens}`;
+	if (!activity.detail) return prefix;
 	const detailWidth = UI_TOOL_LINE_WIDTH - visibleWidth(prefix) - 3; // " · "
 	// truncateToWidth adds full ANSI resets when clipping; remove them before applying the theme color.
-	const detail = activity.detail && detailWidth > 0
+	const detail = detailWidth > 0
 		? stripTerminalSequences(truncateToWidth(uiSnippet(activity.detail, UI_DETAIL_CAP), detailWidth, "…"))
 		: undefined;
 	return `${prefix}${detail ? theme.fg("dim", ` · ${detail}`) : ""}`;
@@ -76,12 +78,14 @@ export function renderWorkerDetails(details: WorkerUiDetails, theme: Theme, opti
 		const title = sanitizeUiText(task.title ?? "").replace(/\s+/g, " ").trim();
 		const description = title || sanitizeUiText(task.objective).replace(/\s+/g, " ").trim();
 		text += `\n  ${theme.fg("toolOutput", description)}`;
-		const conclusions = workerConclusions(task);
-		for (const activity of task.activities.slice(-UI_RECENT_ACTIVITY_LIMIT)) {
+		for (let i = Math.max(0, task.activities.length - UI_RECENT_ACTIVITY_LIMIT); i < task.activities.length; i++) {
+			const activity = task.activities[i];
 			if (activity.type === "thinking") continue;
 			if (activity.type === "phase" && activity.status !== "failed" && (activity.phaseCode === "waiting_slot" || activity.phaseCode === "slot_acquired")) continue;
 			text += `\n  ${uiActivityLine(activity, theme)}`;
-			if (conclusions.length && activity.id === "phase:finished" && activity.status === "completed") {
+			if (activity.id === "phase:finished" && activity.status === "completed") {
+				const conclusions = workerConclusions(task);
+				if (!conclusions.length) continue;
 				text += theme.fg("muted", "，结论:");
 				for (const conclusion of conclusions) text += `\n    ${theme.fg("toolOutput", `• ${conclusion}`)}`;
 			}

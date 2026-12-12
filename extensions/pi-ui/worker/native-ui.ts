@@ -27,12 +27,13 @@ export function nativeWorkerRenderers(getSession: () => NativeWorkerSession): To
 			const session = getSession();
 			const details = result.details as WorkerUiDetails | undefined;
 			const batchId = details?.batchId ?? (context?.args as NativeRenderInput | undefined)?.batchId;
-			const known = batchId ? session.lookup(batchId) ?? session.history(batchId) : undefined;
+			const live = batchId ? session.lookup(batchId) : undefined;
+			const known = live ?? (batchId ? session.history(batchId) : undefined);
 			const origin = known?.originToolCallId ?? details?.originToolCallId;
 			if (context?.toolCallId && origin && context.toolCallId !== origin && known &&
 				(details?.kind === "worker-ui" || known.controlErrors?.some((error) => error.toolCallId === context.toolCallId))) return emptyWorkerComponent();
 			if (details?.kind === "worker-ui" && details.tasks.length) {
-				const view = session.refresh.resolve(details, context);
+				const view = session.refresh.resolve(details, context, { live, known });
 				return renderWorkerDetails(view.details, theme, { expanded: options.expanded, snapshot: view.snapshot });
 			}
 			const text = result.content.find((item) => item.type === "text");

@@ -20,33 +20,33 @@ const askRpcQuestion = async (question: AskQuestionInput, ctx: ExtensionContext,
     }
 
     const selected = new Set<string>();
-    const customAnswers: string[] = [];
+    const customAnswers = new Set<string>();
     while (true) {
+        const fixedOnly = [...selected].filter(option => !customAnswers.has(option)).length;
         const choices = [
             ...options.map((option) => `${selected.has(option) ? '[✓]' : '[ ]'} ${option}`),
             customLabel,
-            `完成（已选 ${new Set([...selected, ...customAnswers]).size} 项）`,
+            `完成（已选 ${fixedOnly + customAnswers.size} 项）`,
         ];
         const choice = await ctx.ui.select(question.label || question.question, choices, dialogOptions);
         if (!choice) return null;
         if (choice === customLabel) {
             const custom = (await ctx.ui.input(question.question, '请输入你的答案', dialogOptions))?.trim();
-            if (custom && !customAnswers.includes(custom)) customAnswers.push(custom);
+            if (custom) customAnswers.add(custom);
             continue;
         }
         if (choice.startsWith('完成（')) {
             const answers = [...new Set([...options.filter((option) => selected.has(option)), ...customAnswers])];
             if (answers.length > 0) return {
                 answers,
-                wasCustom: customAnswers.length > 0 && customAnswers.length === answers.length,
-                customAnswers: customAnswers.length > 0 ? customAnswers : undefined,
+                wasCustom: customAnswers.size === answers.length,
+                customAnswers: customAnswers.size ? [...customAnswers] : undefined,
             };
             ctx.ui.notify('请至少选择或输入一项。', 'warning');
             continue;
         }
         const option = choice.slice(4);
-        if (selected.has(option)) selected.delete(option);
-        else selected.add(option);
+        if (!selected.delete(option)) selected.add(option);
     }
 };
 

@@ -1,10 +1,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { MODES, PRESETS, modeEnabled, routeEntries, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
+import { MODES, PRESETS, modeEnabled, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
 import type { ModelAliases, PresetConfig, WorkerMode, WorkerPreset, RoutingConfig } from "../../worker/types.ts";
 
 type GetModels = () => ReturnType<WorkerCapability["getModels"]>;
 
-type MenuKey = WorkerPreset | "overrides" | "maxConcurrentWorkers" | "defaultTimeoutMs" | "maxOutputBytes" | "save" | "cancel";
+const LIMITS = {
+	maxConcurrentWorkers: { title: "并发上限", min: 1, max: 16, scale: 1 },
+	defaultTimeoutMs: { title: "默认超时（秒）", min: 1, max: 3_600, scale: 1_000 },
+	maxOutputBytes: { title: "最大输出（KiB）", min: 8, max: 1_024, scale: 1_024 },
+};
 
 const PRESET_LABELS: Record<WorkerPreset, string> = {
 	normal: "Normal",
@@ -24,28 +28,19 @@ const routeLabel = (route: PresetConfig): string =>
 const configureRoute = async (ctx: ExtensionContext, title: string, setting: PresetConfig, getModels: GetModels, clearable = false, aliases?: ModelAliases): Promise<"kept" | "edited" | "cleared"> => {
 	let result: "kept" | "edited" = "kept";
 	while (true) {
-		const items = [
-			{ key: "model", label: `模型 · ${setting.model || "未配置"}` },
-			{ key: "thinking", label: `Thinking · ${setting.thinking}` },
-			...(clearable ? [{ key: "clear", label: "清除覆盖" }] : []),
-			{ key: "back", label: "返回" },
-		];
-		const selected = await ctx.ui.select(`${title} 设置`, items.map((item) => item.label));
-		if (!selected) return result;
-		const key = items.find((item) => item.label === selected)?.key;
-		if (key === "back") return result;
-		if (key === "clear") return "cleared";
+		const modelLabel = `模型 · ${setting.model || "未配置"}`;
+		const thinkingLabel = `Thinking · ${setting.thinking}`;
+		const selected = await ctx.ui.select(`${title} 设置`, [modelLabel, thinkingLabel, ...(clearable ? ["清除覆盖"] : []), "返回"]);
+		if (!selected || selected === "返回") return result;
+		if (clearable && selected === "清除覆盖") return "cleared";
 
 		const available = getModels();
-		if (key === "model") {
+		if (selected === modelLabel) {
 			const availableIds = new Set(available.map((model) => model.id));
 			const modelIds = [...availableIds].sort((a, b) => a.localeCompare(b));
 			if (setting.model && !availableIds.has(setting.model)) modelIds.unshift(setting.model);
-			const options = modelIds.map((modelId) => [
-				modelId === setting.model ? "●" : "○",
-				modelId,
-				availableIds.has(modelId) ? "" : " · 当前不可用",
-			].join(" ").trimEnd());
+			const options = modelIds.map((id) =>
+				`${id === setting.model ? "●" : "○"} ${id}${availableIds.has(id) ? "" : "  · 当前不可用"}`.trimEnd());
 			const chosen = await ctx.ui.select(`${title} 模型`, options);
 			if (!chosen) continue;
 			const modelId = modelIds[options.indexOf(chosen)];
@@ -57,9 +52,8 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 			if (model && !model.thinking.includes(setting.thinking)) {
 				ctx.ui.notify(`模型不支持当前 Thinking ${setting.thinking}；已保留原值，请显式选择支持的等级`, "warning");
 			}
-		} else if (key === "thinking") {
-			const model = available.find((item) => item.id === setting.model);
-			const levels = model?.thinking ?? [];
+		} else if (selected === thinkingLabel) {
+			const levels = available.find((item) => item.id === setting.model)?.thinking ?? [];
 			if (!levels.length) {
 				ctx.ui.notify("当前模型不支持 Worker 所需的 Thinking", "warning");
 				continue;
@@ -74,8 +68,8 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 	}
 };
 
-const overrideCount = (config: RoutingConfig, mode?: WorkerMode): number =>
-	routeEntries(config).filter(([field]) => field.startsWith(mode ? `overrides.${mode}.` : "overrides.")).length;
+const overrideCount = (config: RoutingConfig, mode: WorkerMode): number =>
+	PRESETS.filter((preset) => config.overrides?.[mode]?.[preset]).length;
 
 const clearOverride = (draft: RoutingConfig, mode: WorkerMode, key: WorkerPreset | "enabled") => {
 	const overrides = draft.overrides;
@@ -87,7 +81,7 @@ const clearOverride = (draft: RoutingConfig, mode: WorkerMode, key: WorkerPreset
 };
 
 const overrideSummary = (config: RoutingConfig) => {
-	const count = overrideCount(config);
+	const count = MODES.reduce((sum, mode) => sum + overrideCount(config, mode), 0);
 	const disabled = MODES.filter((mode) => !modeEnabled(config, mode));
 	return [count && `${count} 条`, disabled.length && `已停用：${disabled.join("、")}`].filter(Boolean).join(" · ") || "无";
 };
@@ -127,36 +121,15 @@ const configureOverrides = async (ctx: ExtensionContext, draft: RoutingConfig, g
 	}
 };
 
-const inputInteger = async (
-	ctx: ExtensionContext,
-	title: string,
-	placeholder: string,
-	current: number,
-	minimum: number,
-	maximum: number,
-): Promise<number> => {
-	const entered = (await ctx.ui.input(title, placeholder))?.trim();
-	if (!entered) return current;
-	const value = Number(entered);
-	if (!Number.isInteger(value) || value < minimum || value > maximum) {
-		ctx.ui.notify(`请输入 ${minimum}-${maximum} 之间的整数`, "warning");
-		return current;
-	}
-	return value;
-};
-
-const menuItems = (config: RoutingConfig): Array<{ key: MenuKey; label: string }> => [
-	...PRESETS.map((preset) => ({
-		key: preset,
-		label: `${PRESET_LABELS[preset]} · ${routeLabel(config[preset])}`,
-	})),
+const menuItems = (config: RoutingConfig) => [
+	...PRESETS.map((key) => ({ key, label: `${PRESET_LABELS[key]} · ${routeLabel(config[key])}` })),
 	{ key: "overrides", label: `模式覆盖 · ${overrideSummary(config)}` },
 	{ key: "maxConcurrentWorkers", label: `并发上限 · ${config.maxConcurrentWorkers}` },
 	{ key: "defaultTimeoutMs", label: `默认超时 · ${formatDuration(config.defaultTimeoutMs)}` },
 	{ key: "maxOutputBytes", label: `最大输出 · ${formatOutput(config.maxOutputBytes)}` },
 	{ key: "save", label: "保存并退出" },
 	{ key: "cancel", label: "取消" },
-];
+] as const;
 
 const saveErrorMessage = (cause: unknown): string => {
 	// Services can live in separate extension modules: use structured data,
@@ -195,18 +168,18 @@ export const configureWorkerSettings = async (
 			catch (cause) { ctx.ui.notify(saveErrorMessage(cause), "warning"); }
 			continue;
 		}
-		if (key && PRESETS.includes(key as WorkerPreset)) {
-			await configureRoute(ctx, PRESET_LABELS[key as WorkerPreset], draft[key as WorkerPreset], getModels, false, draft.aliases);
+		if (key === "normal" || key === "deep") {
+			await configureRoute(ctx, PRESET_LABELS[key], draft[key], getModels, false, draft.aliases);
 		} else if (key === "overrides") {
 			await configureOverrides(ctx, draft, getModels);
-		} else if (key === "maxConcurrentWorkers") {
-			draft.maxConcurrentWorkers = await inputInteger(ctx, "并发上限", `1-16，当前：${draft.maxConcurrentWorkers}`, draft.maxConcurrentWorkers, 1, 16);
-		} else if (key === "defaultTimeoutMs") {
-			const seconds = await inputInteger(ctx, "默认超时（秒）", `1-3600，当前：${draft.defaultTimeoutMs / 1_000}`, draft.defaultTimeoutMs / 1_000, 1, 3_600);
-			draft.defaultTimeoutMs = seconds * 1_000;
-		} else if (key === "maxOutputBytes") {
-			const kibibytes = await inputInteger(ctx, "最大输出（KiB）", `8-1024，当前：${draft.maxOutputBytes / 1_024}`, draft.maxOutputBytes / 1_024, 8, 1_024);
-			draft.maxOutputBytes = kibibytes * 1_024;
+		} else if (key) {
+			const { title, min, max, scale } = LIMITS[key];
+			const current = draft[key] / scale;
+			const entered = (await ctx.ui.input(title, `${min}-${max}，当前：${current}`))?.trim();
+			const value = Number(entered);
+			const valid = Number.isInteger(value) && value >= min && value <= max;
+			if (entered && !valid) ctx.ui.notify(`请输入 ${min}-${max} 之间的整数`, "warning");
+			draft[key] = (valid ? value : current) * scale;
 		}
 	}
 };

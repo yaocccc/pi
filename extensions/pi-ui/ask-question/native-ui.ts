@@ -4,10 +4,9 @@ import { frameBorder } from './frame.ts';
 import { customQuestion } from './dialog.ts';
 import { normalizeOptions, formatList, type AskQuestionInput, type AskQuestionDetails, type QuestionnaireDetails, type QuestionnaireAnswer } from '../../ask-question/model.ts';
 
-type DisplayOption = {
-    label: string;
-    isCustom?: boolean;
-};
+const border = (text: string, edge: Parameters<typeof frameBorder>[1]) => frameBorder(text, edge, 'input');
+const left = border('│', 'left');
+const right = border('│', 'right');
 
 const padToWidth = (text: string, width: number): string => {
     const safeWidth = Math.max(0, width);
@@ -23,9 +22,8 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
         let inputMode = false;
         let warning: string | undefined;
         let cache: { width: number; lines: string[] } | undefined;
-        const selectedIndices = questions.map(() => 0);
-        const checked = questions.map(() => new Set<number>());
-        const customAnswers = questions.map(() => [] as string[]);
+        let headingCache: { text: string; width: number; lines: string[] } | undefined;
+        const drafts = questions.map(() => ({ cursor: 0, checked: new Set<number>(), custom: new Set<string>() }));
         const answers: Array<QuestionnaireAnswer | undefined> = questions.map(() => undefined);
 
         const editorTheme: EditorTheme = {
@@ -45,11 +43,6 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
             tui.requestRender();
         };
         const isSubmitTab = () => currentTab === questions.length;
-        const currentQuestion = () => questions[currentTab];
-        const displayOptions = (index: number): DisplayOption[] => [
-            ...questions[index]!.options.map((label) => ({ label })),
-            { label: '自己输入…', isCustom: true },
-        ];
         const allAnswered = () => answers.every((answer) => answer?.completed);
         const labelFor = (index: number) => questions[index]!.label || `问题 ${index + 1}`;
         const switchTab = (direction: number) => {
@@ -57,56 +50,29 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
             warning = undefined;
             refresh();
         };
-        const advanceAfterAnswer = () => {
-            if (!review) {
-                done({ answers, cancelled: false });
-                return;
-            }
-            currentTab++;
-            warning = undefined;
-            refresh();
-        };
-        const openCustomInput = () => {
-            inputMode = true;
-            warning = undefined;
-            editor.setText('');
-            refresh();
-        };
-        const saveSingle = (answer: string, wasCustom: boolean) => {
-            answers[currentTab] = { answers: [answer], wasCustom, customAnswers: wasCustom ? [answer] : undefined, completed: true };
-            advanceAfterAnswer();
-        };
-        const selectedValues = (questionIndex: number) => [...new Set([
-            ...Array.from(checked[questionIndex]!).sort((a, b) => a - b)
-                .map((index) => questions[questionIndex]!.options[index]!),
-            ...customAnswers[questionIndex]!,
-        ])];
-        const saveMulti = () => {
-            const selected = selectedValues(currentTab);
-            if (selected.length === 0) {
-                warning = '请至少勾选一项，或选择“自己输入…”。';
-                refresh();
-                return;
-            }
+        const save = (values: string[], customAnswers?: string[]) => {
             answers[currentTab] = {
-                answers: selected,
-                customAnswers: [...customAnswers[currentTab]!],
-                wasCustom: customAnswers[currentTab]!.length > 0 && customAnswers[currentTab]!.length === selected.length,
+                answers: values,
+                wasCustom: customAnswers?.length === values.length,
+                customAnswers,
                 completed: true,
             };
-            advanceAfterAnswer();
+            if (review) switchTab(1);
+            else done({ answers, cancelled: false });
+        };
+        const selectedValues = () => {
+            const { checked, custom } = drafts[currentTab]!;
+            const fixed = questions[currentTab]!.options.filter((_, i) => checked.has(i));
+            return new Set([...fixed, ...custom]);
         };
 
         editor.onSubmit = (value) => {
             const answer = value.trim();
             inputMode = false;
             editor.setText('');
-            if (answer && !currentQuestion()!.multiSelect) {
-                saveSingle(answer, true);
-                return;
-            }
+            if (answer && !questions[currentTab]!.multiSelect) return save([answer], [answer]);
             if (answer) {
-                if (!customAnswers[currentTab]!.includes(answer)) customAnswers[currentTab]!.push(answer);
+                drafts[currentTab]!.custom.add(answer);
                 answers[currentTab] = undefined;
             }
             refresh();
@@ -117,70 +83,59 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
                 if (matchesKey(data, Key.escape)) {
                     inputMode = false;
                     editor.setText('');
-                    refresh();
-                    return;
-                }
-                editor.handleInput(data);
-                refresh();
-                return;
+                } else editor.handleInput(data);
+                return refresh();
             }
             if (matchesKey(data, Key.escape)) {
                 done({ answers: [...answers], cancelled: true });
                 return;
             }
-            if (review && (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab')))) {
-                switchTab(-1);
-                return;
-            }
-            if (review && (matchesKey(data, Key.right) || matchesKey(data, Key.tab))) {
-                switchTab(1);
-                return;
-            }
+            if (review && (matchesKey(data, Key.left) || matchesKey(data, Key.shift('tab')))) return switchTab(-1);
+            if (review && (matchesKey(data, Key.right) || matchesKey(data, Key.tab))) return switchTab(1);
             if (isSubmitTab()) {
-                if (matchesKey(data, Key.enter)) {
-                    if (allAnswered()) {
-                        done({ answers: answers.map((answer) => answer!), cancelled: false });
-                    } else {
-                        const missing = questions.map((_question, index) => index).filter((index) => !answers[index]?.completed).map(labelFor);
-                        warning = `尚未回答：${missing.join('、')}`;
-                        refresh();
-                    }
-                }
-                return;
+                if (!matchesKey(data, Key.enter)) return;
+                const missing = answers.flatMap((answer, i) => answer?.completed ? [] : [labelFor(i)]);
+                if (!missing.length) return done({ answers: [...answers], cancelled: false });
+                warning = `尚未回答：${missing.join('、')}`;
+                return refresh();
             }
 
-            const question = currentQuestion()!;
-            const options = displayOptions(currentTab);
-            const selectedIndex = selectedIndices[currentTab]!;
+            const { options, multiSelect } = questions[currentTab]!;
+            const draft = drafts[currentTab]!;
+            const { cursor, checked, custom } = draft;
             const move = matchesKey(data, Key.up) ? -1 : matchesKey(data, Key.down) ? 1 : 0;
             if (move) {
-                selectedIndices[currentTab] = Math.max(0, Math.min(options.length - 1, selectedIndex + move));
+                draft.cursor = Math.max(0, Math.min(options.length, cursor + move));
                 warning = undefined;
-                refresh();
-                return;
+                return refresh();
             }
-            const option = options[selectedIndex];
+
             const space = matchesKey(data, Key.space);
-            if (!option || !(space || matchesKey(data, Key.enter))) return;
-            if (option.isCustom) openCustomInput();
-            else if (!question.multiSelect) saveSingle(option.label, false);
-            else if (!space) saveMulti();
-            else {
-                const choices = checked[currentTab]!;
-                if (!choices.delete(selectedIndex)) choices.add(selectedIndex);
+            if (!space && !matchesKey(data, Key.enter)) return;
+            warning = undefined;
+            if (cursor === options.length) {
+                inputMode = true;
+                editor.setText('');
+            } else if (!multiSelect) {
+                return save([options[cursor]!]);
+            } else if (space) {
+                if (!checked.delete(cursor)) checked.add(cursor);
                 answers[currentTab] = undefined;
-                warning = undefined;
-                refresh();
+            } else {
+                const selected = selectedValues();
+                if (selected.size) return save([...selected], [...custom]);
+                warning = '请至少勾选一项，或选择“自己输入…”。';
             }
+            refresh();
         };
 
-        const addLine = (lines: string[], width: number, text = '') => lines.push(padToWidth(text, width));
         const render = (outerWidth: number): string[] => {
             if (cache?.width === outerWidth) return cache.lines;
             if (outerWidth < 1) return [];
             const framed = outerWidth >= 3;
             const width = framed ? outerWidth - 2 : outerWidth;
             const lines: string[] = [];
+            const addLine = (text = '') => lines.push(padToWidth(text, width));
 
             if (review) {
                 // 当前项仅用强调色和粗体区分。
@@ -195,41 +150,47 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
                 tabs.push(isSubmitTab()
                     ? theme.fg('accent', theme.bold(submitText))
                     : theme.fg(allAnswered() ? 'success' : 'dim', submitText));
-                addLine(lines, width, tabs.join(theme.fg('dim', '│')));
-                addLine(lines, width);
+                addLine(tabs.join(theme.fg('dim', '│')));
+                addLine();
             }
 
             if (isSubmitTab()) {
-                addLine(lines, width, theme.fg('accent', ' 提交前确认'));
-                addLine(lines, width);
+                addLine(theme.fg('accent', ' 提交前确认'));
+                addLine();
                 for (let index = 0; index < questions.length; index++) {
                     const answer = answers[index];
                     const value = answer?.completed ? formatList(answer.answers) : '尚未回答';
-                    addLine(lines, width, theme.fg(answer?.completed ? 'text' : 'warning', `    ${labelFor(index)}：${value}`));
+                    addLine(theme.fg(answer?.completed ? 'text' : 'warning', `    ${labelFor(index)}：${value}`));
                 }
-                if (warning) addLine(lines, width, theme.fg('warning', `    ${warning}`));
+                if (warning) addLine(theme.fg('warning', `    ${warning}`));
             } else {
-                const question = currentQuestion()!;
-                const options = displayOptions(currentTab);
-                const selectedIndex = selectedIndices[currentTab]!;
+                const question = questions[currentTab]!;
+                const { cursor, checked, custom } = drafts[currentTab]!;
                 const heading = theme.fg('accent', ` ${review ? labelFor(currentTab) : '？'}`) + theme.fg('text', ` ${question.question}`);
-                for (const line of wrapTextWithAnsi(heading, width)) addLine(lines, width, line);
-                if (question.multiSelect) addLine(lines, width, theme.fg('dim', ` 多选模式：已选 ${selectedValues(currentTab).length} 项`));
-                addLine(lines, width);
-                for (let index = 0; index < options.length; index++) {
-                    const option = options[index]!;
-                    const prefix = index === selectedIndex ? theme.fg('accent', '> ') : '  ';
-                    const label = question.multiSelect
-                        ? option.isCustom ? `[+] ${option.label}${inputMode ? ' ✎' : ''}` : `${checked[currentTab]!.has(index) ? '[✓]' : '[ ]'} ${option.label}`
-                        : `${option.label}${option.isCustom && inputMode ? ' ✎' : ''}`;
-                    addLine(lines, width, prefix + theme.fg(index === selectedIndex ? 'accent' : option.isCustom ? 'muted' : 'text', label));
-                    if (question.multiSelect && option.isCustom) {
-                        for (const answer of customAnswers[currentTab]!) addLine(lines, width, `     ${theme.fg('success', '[✓]')} ${theme.fg('text', answer)}`);
-                    }
+                // Cursor and editor changes invalidate the frame, not the wrapped title.
+                if (headingCache?.text !== heading || headingCache.width !== width) {
+                    const wrapped = wrapTextWithAnsi(heading, width).map(line => padToWidth(line, width));
+                    headingCache = { text: heading, width, lines: wrapped };
+                }
+                for (const line of headingCache.lines) lines.push(line);
+                if (question.multiSelect) addLine(theme.fg('dim', ` 多选模式：已选 ${selectedValues().size} 项`));
+                addLine();
+                const option = (index: number, label: string) => {
+                    const active = index === cursor;
+                    const color = active ? 'accent' : index === question.options.length ? 'muted' : 'text';
+                    addLine((active ? theme.fg('accent', '> ') : '  ') + theme.fg(color, label));
+                };
+                question.options.forEach((label, index) => {
+                    const mark = checked.has(index) ? '[✓]' : '[ ]';
+                    option(index, question.multiSelect ? `${mark} ${label}` : label);
+                });
+                option(question.options.length, `${question.multiSelect ? '[+] ' : ''}自己输入…${inputMode ? ' ✎' : ''}`);
+                if (question.multiSelect) {
+                    for (const answer of custom) addLine(`     ${theme.fg('success', '[✓]')} ${theme.fg('text', answer)}`);
                 }
                 if (inputMode) {
-                    addLine(lines, width);
-                    addLine(lines, width, theme.fg('muted', ' 请输入你的答案：'));
+                    addLine();
+                    addLine(theme.fg('muted', ' 请输入你的答案：'));
                     // Reserve a safe native width for wide graphemes, then clip tiny terminals.
                     // Only the outer panel supplies borders; the native content keeps its cursor.
                     for (const line of editor.render(Math.max(4, width - 1)).slice(1, -1)) {
@@ -237,29 +198,29 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
                         const marker = content.indexOf(CURSOR_MARKER);
                         const cursorColumn = marker < 0 ? -1 : visibleWidth(content.slice(0, marker));
                         if (cursorColumn >= width) content = sliceByColumn(content, cursorColumn - width + 1, width, true) + '\x1b[0m';
-                        addLine(lines, width, content);
+                        addLine(content);
                     }
                 }
                 if (warning) {
-                    if (!review) addLine(lines, width);
-                    addLine(lines, width, theme.fg('warning', ` ${warning}`));
+                    if (!review) addLine();
+                    addLine(theme.fg('warning', ` ${warning}`));
                 }
             }
-            addLine(lines, width);
+            addLine();
             let help = ' Enter 提交 • Esc 返回选项';
             if (!inputMode) {
                 if (isSubmitTab()) help = ' ←→ 返回问题 • Enter 提交 • Esc 取消';
                 else {
-                    const selection = currentQuestion()!.multiSelect ? ' • 空格勾选' : '';
-                    const action = !review && currentQuestion()!.multiSelect ? '完成/自定义' : '确认';
+                    const { multiSelect } = questions[currentTab]!;
+                    const selection = multiSelect ? ' • 空格勾选' : '';
+                    const action = !review && multiSelect ? '完成/自定义' : '确认';
                     help = `${review ? ' ←→ 切换 •' : ''} ↑↓ 选择${selection} • Enter ${action} • Esc 取消`;
                 }
             }
-            addLine(lines, width, theme.fg('dim', help));
-            const border = (text: string, edge: Parameters<typeof frameBorder>[1]) => frameBorder(text, edge, 'input');
+            addLine(theme.fg('dim', help));
             const rendered = framed ? [
                 border('╭', 'topLeft') + border('─'.repeat(width), 'top') + border('╮', 'topRight'),
-                ...lines.map(line => border('│', 'left') + line + border('│', 'right')),
+                ...lines.map(line => left + line + right),
                 border('╰', 'bottomLeft') + border('─'.repeat(width), 'bottom') + border('╯', 'bottomRight'),
             ] : lines;
             cache = { width: outerWidth, lines: rendered };
@@ -270,7 +231,7 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
             get focused() { return editor.focused; },
             set focused(value: boolean) { editor.focused = value; cache = undefined; },
             render,
-            invalidate: () => { cache = undefined; editor.invalidate(); },
+            invalidate: () => { cache = headingCache = undefined; editor.invalidate(); },
             handleInput,
         };
     });
@@ -280,26 +241,18 @@ export const showQuestions = (questions: AskQuestionInput[], review: boolean, ct
 export const nativeRenderers: ToolRenderers = {
         renderCall(input, theme) {
             const args = (input && typeof input === 'object' ? input : {}) as Partial<AskQuestionInput> & { questions?: AskQuestionInput[] };
-            const questionnaire = Array.isArray(args.questions) ? args.questions as AskQuestionInput[] : undefined;
-            if (questionnaire && questionnaire.length > 0) {
-                const labels = questionnaire.map((question, index) => question.label || `问题 ${index + 1}`).join('、');
-                return new Text(
-                    theme.fg('toolTitle', theme.bold('ask_question ')) +
-                    theme.fg('muted', `问卷（${questionnaire.length} 题）`) +
-                    theme.fg('dim', ` ${labels}`),
-                    0,
-                    0,
-                );
+            const title = theme.fg('toolTitle', theme.bold('ask_question '));
+            if (Array.isArray(args.questions) && args.questions.length) {
+                const labels = args.questions.map((q, i) => q.label || `问题 ${i + 1}`).join('、');
+                const count = theme.fg('muted', `问卷（${args.questions.length} 题）`);
+                return new Text(title + count + theme.fg('dim', ` ${labels}`), 0, 0);
             }
-            const options = Array.isArray(args.options) ? normalizeOptions(args.options as string[]) : [];
+            const options = Array.isArray(args.options) ? normalizeOptions(args.options) : [];
             const multiSelect = args.multiSelect === true;
-            const prefix = multiSelect ? '[多选] ' : '';
-            const optionSummary = [...options.map((option) => `${multiSelect ? '[ ] ' : ''}${option}`), '自己输入…'].join('  ');
-            const text =
-                theme.fg('toolTitle', theme.bold('ask_question ')) +
-                theme.fg('muted', prefix + (args.question ?? '')) +
-                (optionSummary ? `\n${theme.fg('dim', `  ${optionSummary}`)}` : '');
-            return new Text(text, 0, 0);
+            const labels = multiSelect ? options.map(option => `[ ] ${option}`) : options;
+            labels.push('自己输入…');
+            const question = theme.fg('muted', (multiSelect ? '[多选] ' : '') + (args.question ?? ''));
+            return new Text(title + question + '\n' + theme.fg('dim', `  ${labels.join('  ')}`), 0, 0);
         },
 
         renderResult(result, _options, theme) {

@@ -22,31 +22,29 @@ export class QuestionInteractions {
     async run<T>(signal: AbortSignal | undefined, operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
         if (this.closing) throw new Error('用户交互会话已关闭');
         const controller = new AbortController();
-        let completed!: () => void;
-        this.active.set(controller, new Promise<void>((resolve) => { completed = resolve; }));
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => { release = resolve; });
+        this.active.set(controller, released);
         this.reportPending();
         const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
         const previous = this.tail;
-        let release!: () => void;
-        const released = new Promise<void>((resolve) => { release = resolve; });
         // Aborting a queued request must not let its successor overtake the owner.
         this.tail = previous.then(() => released);
         let abort!: () => void;
         const aborted = new Promise<never>((_, reject) => { abort = () => reject(combined.reason); });
         combined.addEventListener('abort', abort, { once: true });
         try {
-            if (combined.aborted) throw combined.reason;
+            combined.throwIfAborted();
             await Promise.race([previous, aborted]);
-            if (combined.aborted) throw combined.reason;
+            combined.throwIfAborted();
             const value = await Promise.race([operation(combined), aborted]);
-            if (combined.aborted) throw combined.reason;
+            combined.throwIfAborted();
             return value;
         } finally {
             combined.removeEventListener('abort', abort);
             this.active.delete(controller);
             this.reportPending();
             release();
-            completed();
         }
     }
 }

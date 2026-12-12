@@ -31,18 +31,20 @@ export interface QuestionnaireDetails {
 export type QuestionnaireAnswer = AskQuestionResult & { completed: boolean };
 
 export const normalizeOptions = (options: string[]): string[] => {
-    const seen = new Set<string>();
-    const result: string[] = [];
-
+    const labels = new Set<string>();
     for (const option of options) {
         const label = option.replace(/[\r\n\t]+/g, ' ').trim();
-        if (!label || seen.has(label)) continue;
-        seen.add(label);
-        result.push(label);
+        if (label && labels.size < 8) labels.add(label);
     }
-
-    return result.slice(0, 8);
+    return [...labels];
 };
+
+export const normalizeQuestion = (question: AskQuestionInput) => ({
+    question: question.question,
+    label: question.label?.replace(/[\r\n\t]+/g, ' ').trim() || undefined,
+    options: normalizeOptions(question.options),
+    multiSelect: question.multiSelect === true,
+});
 
 export const formatList = (values: string[]): string => values.join('、');
 

@@ -39,13 +39,6 @@ const logFailure = (message: string, error?: unknown): void => {
     console.warn(`[autoname] ${message}${detail}`);
 };
 
-const extractNamingContext = (branch: readonly unknown[], currentName: string | undefined, cooldownSeconds: number) => {
-    const messages = extractNamingMessages(branch);
-    if (!messages.some((message) => message.role === "user") || isAutonameCoolingDown(branch, cooldownSeconds)) return undefined;
-    if (currentName !== undefined && !isExtensionOwnedName(currentName, branch)) return undefined;
-    return { messages };
-};
-
 const requestSessionName = async (
     ctx: ExtensionContext,
     model: NamingModel,
@@ -79,40 +72,31 @@ const requestSessionName = async (
 };
 
 export default function autoname(pi: ExtensionAPI): void {
-    let generation = 0;
-    let activeSessionId: string | undefined;
+    // Each request owns a unique controller. Superseded calls still count until they settle.
     let running: AbortController | undefined;
     let activeRequests = 0;
     registerSessionActivity(pi, "Autoname", () => activeRequests > 0 ? "session naming is still running" : undefined);
 
     const invalidate = (): void => {
-        generation++;
         running?.abort();
         running = undefined;
     };
-
-    const isCurrent = (run: number, sessionId: string, controller: AbortController): boolean =>
-        run === generation
-        && activeSessionId === sessionId
-        && running === controller
-        && !controller.signal.aborted;
 
     const nameCurrentSession = async (ctx: ExtensionContext, branch: readonly unknown[]): Promise<void> => {
         invalidate();
         const controller = new AbortController();
         running = controller;
-        const run = generation;
-        const sessionId = ctx.sessionManager.getSessionId();
-        activeSessionId = sessionId;
+        const isCurrent = () => running === controller && !controller.signal.aborted;
 
         activeRequests++;
         try {
             const config = await loadAutonameConfig();
-            if (!isCurrent(run, sessionId, controller) || !config.enabled) return;
+            if (!isCurrent() || !config.enabled) return;
 
             const currentName = pi.getSessionName();
-            const prepared = extractNamingContext(branch, currentName, config.cooldownSeconds);
-            if (!prepared) return;
+            if (currentName !== undefined && !isExtensionOwnedName(currentName, branch)) return;
+            const messages = extractNamingMessages(branch);
+            if (!messages.some(message => message.role === "user") || isAutonameCoolingDown(branch, config.cooldownSeconds)) return;
 
             const model = configuredModel(ctx, config.model);
             if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) return;
@@ -122,12 +106,12 @@ export default function autoname(pi: ExtensionAPI): void {
             const proposed = await requestSessionName(
                 ctx,
                 model,
-                prepared.messages,
+                messages,
                 currentName,
                 config.reasoning,
                 controller.signal,
             );
-            if (!isCurrent(run, sessionId, controller) || !proposed) return;
+            if (!isCurrent() || !proposed) return;
 
             // Assistant output may extend the branch; never write after a branch switch or user rename.
             const onBranch = ctx.sessionManager.getBranch().some((entry) => entry.id === anchorId);
@@ -146,10 +130,7 @@ export default function autoname(pi: ExtensionAPI): void {
         }
     };
 
-    pi.on("session_start", (_event, ctx) => {
-        invalidate();
-        activeSessionId = ctx.sessionManager.getSessionId();
-    });
+    pi.on("session_start", invalidate);
 
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "user" || !isPrimarySession()) return;
@@ -159,8 +140,5 @@ export default function autoname(pi: ExtensionAPI): void {
         void nameCurrentSession(ctx, persisted ? branch : [...branch, { type: "message", message: event.message }]);
     });
 
-    pi.on("session_shutdown", () => {
-        invalidate();
-        activeSessionId = undefined;
-    });
+    pi.on("session_shutdown", invalidate);
 }

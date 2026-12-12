@@ -1,32 +1,12 @@
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent';
 import { notifyFrontendEvent } from './frontend.ts';
 
-type SensitivePattern = {
-    pattern: RegExp;
-    replacement: string;
-};
-
-const redactText = (text: string, patterns: SensitivePattern[]): { text: string; modified: boolean } => {
-    let result = text;
-    let modified = false;
-
-    for (const { pattern, replacement } of patterns) {
-        const redacted = result.replace(pattern, replacement);
-        if (redacted !== result) {
-            modified = true;
-            result = redacted;
-        }
-    }
-
-    return { text: result, modified };
-};
-
 /**
  * Filter or transform tool results before the LLM sees them.
  * Redacts sensitive data like API keys, tokens, passwords, etc.
  */
 export default (pi: ExtensionAPI) => {
-    const sensitivePatterns: SensitivePattern[] = [
+    const sensitivePatterns = [
         { pattern: /\b(sk-[a-zA-Z0-9]{20,})\b/g, replacement: '[OPENAI_KEY_REDACTED]' },
         { pattern: /\b(sk-ant-[a-zA-Z0-9_-]{20,})\b/g, replacement: '[ANTHROPIC_KEY_REDACTED]' },
         { pattern: /\b(sk-or-v1-[a-zA-Z0-9_-]{20,})\b/g, replacement: '[OPENROUTER_KEY_REDACTED]' },
@@ -69,11 +49,16 @@ export default (pi: ExtensionAPI) => {
         { pattern: /(postgres(ql)?:\/\/[^:]+:)[^@]+(@)/gi, replacement: '$1[REDACTED]$3' },
         { pattern: /(mysql:\/\/[^:]+:)[^@]+(@)/gi, replacement: '$1[REDACTED]$2' },
         { pattern: /(redis:\/\/[^:]+:)[^@]+(@)/gi, replacement: '$1[REDACTED]$2' },
-        {
-            pattern: /-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END \1PRIVATE KEY-----/g,
-            replacement: '[PRIVATE_KEY_REDACTED]',
-        },
     ];
+    const pem = {
+        pattern: /-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END \1PRIVATE KEY-----/g,
+        replacement: '[PRIVATE_KEY_REDACTED]',
+    };
+
+    // Case-insensitive preflight may overmatch; only the original ordered rules redact.
+    // PEM uses the sole backreference: first in the alternation, last in redaction.
+    const candidate = new RegExp([pem, ...sensitivePatterns].map(({ pattern }) => pattern.source).join('|'), 'i');
+    sensitivePatterns.push(pem);
 
     const sensitiveFiles = [
         /(^|\/)\.env$/,
@@ -96,18 +81,18 @@ export default (pi: ExtensionAPI) => {
             }
         }
 
-        let wasModified = false;
-        const content = event.content.map((item) => {
-            if (item.type !== 'text') return item;
-            const redacted = redactText(item.text, sensitivePatterns);
-            if (redacted.modified) wasModified = true;
-            return redacted.modified ? { ...item, text: redacted.text } : item;
-        });
-
-        if (wasModified) {
-            return { content };
+        let content: typeof event.content | undefined;
+        for (let index = 0; index < event.content.length; index++) {
+            const item = event.content[index];
+            if (item?.type !== 'text' || !candidate.test(item.text)) continue;
+            let text = item.text;
+            for (const { pattern, replacement } of sensitivePatterns) {
+                text = text.replace(pattern, replacement);
+            }
+            if (text === item.text) continue;
+            content ??= event.content.slice();
+            content[index] = { ...item, text };
         }
-
-        return undefined;
+        if (content) return { content };
     });
 };

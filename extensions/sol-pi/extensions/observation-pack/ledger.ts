@@ -13,8 +13,9 @@ import { dirname } from "node:path";
 export type Ledger = (entry: Record<string, unknown>) => Promise<void>;
 
 export function createLedger(path: string): Ledger {
+	const directory = dirname(path);
 	return async (entry) => {
-		await mkdir(dirname(path), { recursive: true });
+		await mkdir(directory, { recursive: true });
 		await appendFile(path, `${JSON.stringify({ timestamp: new Date().toISOString(), ...entry })}\n`, "utf8");
 	};
 }

@@ -14,7 +14,7 @@ export default registerWorkerUI;
 export function registerWorkerUI(pi: ExtensionAPI) {
 	registerExtensionRpc(pi);
 	registerFactUI(pi, eventNames, nativeEventNotice);
-	const refreshBySession = new WeakMap<WorkerSessionView, WorkerRenderRefresh>();
+	const adapters = new WeakMap<WorkerSessionView, ReturnType<typeof attach>>();
 	const emptySession: WorkerSessionView = { awaitingHistory: false, closed: true, lookup: () => undefined, history: () => undefined, subscribe: () => () => {} };
 	const service = () => getCapability<WorkerCapability>(pi, WORKER_CAPABILITY);
 	registerRpcMethod(pi, "worker.transcript", (params) => {
@@ -22,31 +22,32 @@ export function registerWorkerUI(pi: ExtensionAPI) {
 		if (!capability) throw new RpcUnavailableError("Worker capability unavailable");
 		return capability.readTranscript(params);
 	});
-	const getSession = () => {
-		const session = service()?.getSession() ?? emptySession;
-		let refresh = refreshBySession.get(session);
-		if (!refresh) {
-			const created = new WorkerRenderRefresh((id) => session.lookup(id), undefined, (id) => session.history(id), session.awaitingHistory);
-			refreshBySession.set(session, created);
-			refresh = created;
-			if (session.closed) created.dispose();
-			else {
-				let unsubscribe = () => {};
-				unsubscribe = session.subscribe((change) => {
-					if (change.type === "closed") { created.dispose(); unsubscribe(); }
-					else if (change.type === "history") created.bindHistory();
-					else if (change.type === "batch") created.refreshBatch(change.batchId);
-					else created.changed();
-				});
-			}
+	function attach(session: WorkerSessionView) {
+		const lookup = (id: string) => session.lookup(id);
+		const history = (id: string) => session.history(id);
+		const refresh = new WorkerRenderRefresh(lookup, undefined, history, session.awaitingHistory);
+		const adapter = { lookup, history, refresh };
+		adapters.set(session, adapter);
+		// Dispose on the session-bound capability's closed event, after its final
+		// cleanup snapshot. A UI session_shutdown hook would run too early when the
+		// adapter loads before Worker; this ordering needs no frontend lifecycle hook.
+		if (session.closed) refresh.dispose();
+		else {
+			let unsubscribe = () => {};
+			unsubscribe = session.subscribe((change) => {
+				if (change.type === "closed") { refresh.dispose(); unsubscribe(); }
+				else if (change.type === "history") refresh.bindHistory();
+				else if (change.type === "batch") refresh.refreshBatch(change.batchId);
+				else refresh.changed();
+			});
 		}
-		return { lookup: (id: string) => session.lookup(id), history: (id: string) => session.history(id), refresh };
-	};
-	const renderers = nativeWorkerRenderers(getSession);
+		return adapter;
+	}
+	const renderers = nativeWorkerRenderers(() => {
+		const session = service()?.getSession() ?? emptySession;
+		return adapters.get(session) ?? attach(session);
+	});
 	pi.registerToolRenderer((name, next) => name === "worker" ? renderers : next());
-	// Dispose on the session-bound capability's closed event, after its final
-	// cleanup snapshot. A UI session_shutdown hook would run too early when the
-	// adapter loads before Worker; this ordering needs no frontend lifecycle hook.
 	pi.registerCommand("worker_settings", {
 		description: "交互式配置 Worker",
 		handler: async (_args, ctx) => {

@@ -20,9 +20,9 @@ export interface RenderRefreshTimerApi {
 }
 
 const defaultTimers: RenderRefreshTimerApi = {
-	setInterval: (callback, ms) => { const timer = setInterval(callback, ms); timer.unref(); return timer; },
+	setInterval: (callback, ms) => setInterval(callback, ms).unref(),
 	clearInterval: (timer) => clearInterval(timer as NodeJS.Timeout),
-	setTimeout: (callback, ms) => { const timer = setTimeout(callback, ms); timer.unref(); return timer; },
+	setTimeout: (callback, ms) => setTimeout(callback, ms).unref(),
 	clearTimeout: (timer) => clearTimeout(timer as NodeJS.Timeout),
 };
 const ROW_STATE = "__workerLiveResult";
@@ -52,37 +52,42 @@ export class WorkerRenderRefresh {
 	private clock: unknown;
 	private pending: unknown;
 	private closed = false;
-	private initialRows = new Set<Row>();
+	private initialRows?: Set<Row>;
 	constructor(private lookup: (batchId: string) => WorkerUiDetails | undefined, private timers = defaultTimers,
 		private history: (batchId: string) => WorkerUiDetails | undefined = () => undefined,
-		private awaitingHistory = false) {}
+		awaitingHistory = false) {
+		if (awaitingHistory) this.initialRows = new Set();
+	}
 
 	/** Reload renders history before the first session_start supplies its branch. */
 	bindHistory() {
-		if (this.closed || !this.awaitingHistory) return;
-		this.awaitingHistory = false;
-		const rows = [...this.initialRows];
-		this.initialRows.clear();
+		const rows = this.initialRows;
+		if (this.closed || !rows) return;
+		this.initialRows = undefined;
 		for (const row of rows) {
 			row.snapshot = this.lookup(row.batchId) ?? this.history(row.batchId) ?? row.snapshot;
 			try { row.invalidate(); } catch { /* Detached startup row. */ }
 		}
 	}
 
-	resolve(details: WorkerUiDetails, context?: RenderRefreshContext): { details: WorkerUiDetails; snapshot: boolean } {
+	resolve(details: WorkerUiDetails, context?: RenderRefreshContext,
+		source?: { live?: WorkerUiDetails; known?: WorkerUiDetails }): { details: WorkerUiDetails; snapshot: boolean } {
 		if (!context || !details.batchId) return { details, snapshot: true };
 		let row = context.state[ROW_STATE] as Row | undefined;
 		// A row is permanently bound to its original session. Never adopt a new
 		// runtime when an old component is invalidated after a session switch.
-		if (row && row.owner !== this) return { details: row.snapshot, snapshot: true };
-		const live = !this.closed ? this.lookup(details.batchId) : undefined;
+		if (row && (this.closed || row.owner !== this)) return { details: row.snapshot, snapshot: true };
+		// Reuse the sanitized snapshot already fetched for continuation detection.
+		const live = this.closed ? undefined : source ? source.live : this.lookup(details.batchId);
+		const known = live ?? (source && !this.closed ? source.known : this.history(details.batchId));
 		if (!row) {
-			row = { owner: this, batchId: details.batchId, snapshot: live ?? this.history(details.batchId) ?? details, invalidate: context.invalidate };
+			row = { owner: this, batchId: details.batchId, snapshot: known ?? details, invalidate: context.invalidate };
 			context.state[ROW_STATE] = row;
+		} else {
+			row.snapshot = known ?? row.snapshot;
+			row.invalidate = context.invalidate;
 		}
-		row.snapshot = live ?? (!this.closed ? this.history(details.batchId) : undefined) ?? row.snapshot;
-		if (this.awaitingHistory && !this.closed) this.initialRows.add(row);
-		row.invalidate = context.invalidate;
+		this.initialRows?.add(row);
 		if (live) this.knownRows.set(details.batchId, row);
 		if (live && !live.finishedAt) this.rows.add(row);
 		else this.rows.delete(row);
@@ -92,8 +97,9 @@ export class WorkerRenderRefresh {
 
 	refreshBatch(id: string) {
 		const row = this.knownRows.get(id);
-		const latest = !this.closed && this.lookup(id);
-		if (!row || !latest) return;
+		if (this.closed || !row) return;
+		const latest = this.lookup(id);
+		if (!latest) return;
 		row.snapshot = latest;
 		try { row.invalidate(); } catch { this.knownRows.delete(id); }
 	}
@@ -132,8 +138,7 @@ export class WorkerRenderRefresh {
 		this.closed = true;
 		this.repaint();
 		this.rows.clear();
-		this.initialRows.clear();
+		this.initialRows = undefined;
 		this.knownRows.clear();
-		this.syncClock();
 	}
 }

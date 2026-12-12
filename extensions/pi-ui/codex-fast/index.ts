@@ -13,11 +13,7 @@ export function registerCodexFastUI(pi: ExtensionAPI): void {
     let activeContext: ExtensionContext | undefined;
     let revision = 0;
     let closed = false;
-    const service = () => {
-        const value = getCapability<CodexFastService>(pi, CODEX_FAST_CAPABILITY);
-        if (!value) throw new RpcUnavailableError('Codex Fast capability unavailable');
-        return value;
-    };
+    const lookup = () => getCapability<CodexFastService>(pi, CODEX_FAST_CAPABILITY);
     pi.on('session_start', (_event, ctx) => {
         revision++;
         closed = false;
@@ -35,24 +31,22 @@ export function registerCodexFastUI(pi: ExtensionAPI): void {
         if (supportsStructuredUI(ctx)) emitStructuredEvent(ctx, 'codex.settings-saved', { level: saved.level });
         else notifyNativeSaved(ctx, saved.level);
     });
-    registerRpcMethod(pi, 'codex-fast.get', (_params, ctx) => {
-        activeContext = ctx;
-        const capability = service();
-        return { ...capability.getConfig(), levels: [...capability.levels] };
+    function registerLevel(method: 'get' | 'apply' | 'set', run: (service: CodexFastService, params: unknown) => FastConfig) {
+        registerRpcMethod(pi, `codex-fast.${method}`, (params, ctx) => {
+            if (method === 'set') revision++; // An explicit remote save supersedes an outstanding menu.
+            if (method !== 'apply') activeContext = ctx;
+            const service = lookup();
+            if (!service) throw new RpcUnavailableError('Codex Fast capability unavailable');
+            return { ...run(service, params), levels: [...service.levels] };
+        });
+    }
+    const levelOf = (params: unknown) => params && typeof params === 'object' ? (params as { level?: unknown }).level : undefined;
+    registerLevel('get', service => service.getConfig());
+    registerLevel('apply', (service, params) => {
+        if (!service.applyLevel) throw new RpcUnavailableError('Non-persistent mode restore unavailable');
+        return service.applyLevel(levelOf(params));
     });
-    registerRpcMethod(pi, 'codex-fast.apply', (params) => {
-        const capability = service();
-        if (!capability.applyLevel) throw new RpcUnavailableError('Non-persistent mode restore unavailable');
-        const level = params && typeof params === 'object' ? (params as { level?: unknown }).level : undefined;
-        return { ...capability.applyLevel(level), levels: [...capability.levels] };
-    });
-    registerRpcMethod(pi, 'codex-fast.set', (params, ctx) => {
-        revision++; // An explicit remote save supersedes an outstanding menu.
-        activeContext = ctx;
-        const capability = service();
-        const level = params && typeof params === 'object' ? (params as { level?: unknown }).level : undefined;
-        return { ...capability.setLevel(level), levels: [...capability.levels] };
-    });
+    registerLevel('set', (service, params) => service.setLevel(levelOf(params)));
     const settings: Parameters<ExtensionAPI['registerCommand']>[1] = {
         description: '设置 Codex 档位：normal / fast / ultrafast',
         handler: async (_args, ctx) => {
@@ -68,12 +62,11 @@ export function registerCodexFastUI(pi: ExtensionAPI): void {
                 if (!goUI) notifyNativeUnavailable(ctx);
                 return;
             }
-            const service = getCapability<CodexFastService>(pi, CODEX_FAST_CAPABILITY);
+            const service = lookup();
             if (!service) {
                 ctx.ui.notify('Codex Fast capability unavailable', 'warning');
                 return;
             }
-            const emit = (name: string, data: Record<string, unknown>) => emitStructuredEvent(ctx, name, data);
             let selected: string | undefined;
             try {
                 const current = service.getConfig();
@@ -84,7 +77,7 @@ export function registerCodexFastUI(pi: ExtensionAPI): void {
                 service.setLevel(selected); // The capability's committed event drives every UI.
             } catch (error) {
                 if (!isCurrent()) return;
-                if (goUI) emit('codex.settings-error', error instanceof Error && 'code' in error && error.code === 'invalid-level'
+                if (goUI) emitStructuredEvent(ctx, 'codex.settings-error', error instanceof Error && 'code' in error && error.code === 'invalid-level'
                     ? { code: error.code, message: String(selected) }
                     : { message: error instanceof Error ? error.message : String(error) });
                 else notifyNativeError(ctx, error);

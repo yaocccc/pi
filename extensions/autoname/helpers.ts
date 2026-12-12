@@ -33,16 +33,15 @@ type UnknownRecord = Record<string, unknown>;
 const isRecord = (value: unknown): value is UnknownRecord =>
     Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
-const textFromContent = (content: unknown): string => {
-    if (typeof content === "string") return content.trim();
-    if (!Array.isArray(content)) return "";
-    return content
-        .filter(isRecord)
-        .filter((block) => block.type === "text" && typeof block.text === "string")
-        .map((block) => (block.text as string).trim())
-        .filter(Boolean)
-        .join("\n");
-};
+function blockText(content: readonly unknown[], trim: boolean): string {
+    const parts: string[] = [];
+    for (const block of content) {
+        if (!isRecord(block) || block.type !== "text" || typeof block.text !== "string") continue;
+        const text = trim ? block.text.trim() : block.text;
+        if (!trim || text) parts.push(text);
+    }
+    return parts.join("\n");
+}
 
 /** Extract only user and assistant text from active-branch session entries. */
 export function extractNamingMessages(entries: readonly unknown[]): NamingMessage[] {
@@ -51,7 +50,8 @@ export function extractNamingMessages(entries: readonly unknown[]): NamingMessag
         if (!isRecord(entry) || entry.type !== "message" || !isRecord(entry.message)) continue;
         const message = entry.message;
         if (message.role !== "user" && message.role !== "assistant") continue;
-        const text = textFromContent(message.content);
+        const { content } = message;
+        const text = typeof content === "string" ? content.trim() : Array.isArray(content) ? blockText(content, true) : "";
         if (!text) continue;
         const timestamp = typeof message.timestamp === "number" ? message.timestamp : Date.now();
         if (message.role === "user") {
@@ -85,7 +85,8 @@ const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i;
 
 /** Parse only the two allowed, strict JSON naming decisions. */
 export function parseNamingDecision(response: string): NamingDecision | undefined {
-    const candidate = response.trim().match(fence)?.[1] ?? response.trim();
+    const trimmed = response.trim();
+    const candidate = trimmed.match(fence)?.[1] ?? trimmed;
     let value: unknown;
     try {
         value = JSON.parse(candidate);
@@ -93,15 +94,10 @@ export function parseNamingDecision(response: string): NamingDecision | undefine
         return undefined;
     }
     if (!isRecord(value)) return undefined;
-    const keys = Object.keys(value).sort();
-    if (value.action === "keep" && keys.length === 1 && keys[0] === "action") {
-        return { action: "keep" };
-    }
-    if (value.action === "rename"
-        && typeof value.name === "string"
-        && keys.length === 2
-        && keys[0] === "action"
-        && keys[1] === "name") {
+    const keys = Object.keys(value);
+    if (!keys.includes("action")) return undefined;
+    if (value.action === "keep" && keys.length === 1) return { action: "keep" };
+    if (value.action === "rename" && keys.length === 2 && keys.includes("name") && typeof value.name === "string") {
         return { action: "rename", name: value.name };
     }
     return undefined;
@@ -120,16 +116,19 @@ export type AutonameProvenance = {
     name: string;
 };
 
-export function latestAutonameProvenance(entries: readonly unknown[]): AutonameProvenance | undefined {
+function latestAutoname<T>(entries: readonly unknown[], read: (data: UnknownRecord) => T | undefined): T | undefined {
     for (let index = entries.length - 1; index >= 0; index--) {
         const entry = entries[index];
-        if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== AUTONAME_ENTRY_TYPE || !isRecord(entry.data)) continue;
-        const data = entry.data;
-        if (data.version === 1 && data.kind === "set-name" && typeof data.name === "string") {
-            return { version: 1, kind: "set-name", name: data.name };
-        }
+        if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== AUTONAME_ENTRY_TYPE) continue;
+        if (!isRecord(entry.data) || entry.data.version !== 1) continue;
+        const result = read(entry.data);
+        if (result !== undefined) return result;
     }
-    return undefined;
+}
+
+export function latestAutonameProvenance(entries: readonly unknown[]): AutonameProvenance | undefined {
+    return latestAutoname<AutonameProvenance>(entries, data => data.kind === "set-name" && typeof data.name === "string"
+        ? { version: 1, kind: "set-name", name: data.name } : undefined);
 }
 
 export function isExtensionOwnedName(name: string | undefined, entries: readonly unknown[]): boolean {
@@ -137,15 +136,8 @@ export function isExtensionOwnedName(name: string | undefined, entries: readonly
 }
 
 export function latestAutonameAttemptAt(entries: readonly unknown[]): number | undefined {
-    for (let index = entries.length - 1; index >= 0; index--) {
-        const entry = entries[index];
-        if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== AUTONAME_ENTRY_TYPE || !isRecord(entry.data)) continue;
-        const data = entry.data;
-        if (data.version === 1 && data.kind === "attempt" && typeof data.startedAt === "number") {
-            return data.startedAt;
-        }
-    }
-    return undefined;
+    return latestAutoname(entries, data => data.kind === "attempt" && typeof data.startedAt === "number"
+        ? data.startedAt : undefined);
 }
 
 export function isAutonameCoolingDown(
@@ -159,9 +151,5 @@ export function isAutonameCoolingDown(
 }
 
 export function responseText(content: readonly unknown[]): string {
-    return content
-        .filter(isRecord)
-        .filter((block) => block.type === "text" && typeof block.text === "string")
-        .map((block) => block.text as string)
-        .join("\n");
+    return blockText(content, false);
 }

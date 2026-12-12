@@ -2,7 +2,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  */
-import { createHash } from "node:crypto";
+import { hash as digest } from "node:crypto";
 import { constants } from "node:fs";
 import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -25,7 +25,7 @@ const CREATE_OBJECT_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O
  * Receipts from the evidence-preserving reducer are already a reduction of a
  * long log. Packing them again would replace verified evidence with an excerpt.
  */
-const EVIDENCE_REDUCER_RECEIPT_PREFIX = "sol_pi_evidence_receipt_v1";
+const RECEIPT = "sol_pi_evidence_receipt_v1";
 
 export interface Observation {
 	readonly id: string;
@@ -39,7 +39,7 @@ export interface Observation {
 }
 
 export function hash(value: string | Buffer): string {
-	return createHash("sha256").update(value).digest("hex");
+	return digest("sha256", value, "hex");
 }
 
 export function estimateTokens(text: string): number {
@@ -55,15 +55,6 @@ export function countLines(text: string): number {
 	return lines;
 }
 
-function countBufferLines(buffer: Buffer): number {
-	if (buffer.length === 0) return 0;
-	let lines = buffer[buffer.length - 1] === 0x0a ? 0 : 1;
-	for (const byte of buffer) {
-		if (byte === 0x0a) lines += 1;
-	}
-	return lines;
-}
-
 export function isPureTextResult(message: AgentMessage): message is ToolResultMessage {
 	return (
 		message.role === "toolResult" &&
@@ -71,19 +62,6 @@ export function isPureTextResult(message: AgentMessage): message is ToolResultMe
 		message.content.length > 0 &&
 		message.content.every((block) => block.type === "text")
 	);
-}
-
-function textFromResult(message: ToolResultMessage): string {
-	return (message.content as TextContent[]).map((block) => block.text).join("\n");
-}
-
-function containsReducerReceipt(text: string): boolean {
-	const marker = EVIDENCE_REDUCER_RECEIPT_PREFIX;
-	for (let index = text.indexOf(marker); index !== -1; index = text.indexOf(marker, index + marker.length)) {
-		const end = index + marker.length;
-		if ((index === 0 || text[index - 1] === "\n") && (end === text.length || text[end] === "\n")) return true;
-	}
-	return false;
 }
 
 /**
@@ -103,10 +81,15 @@ export function isObservationId(id: string): boolean {
 export function createObservation(message: ToolResultMessage, runtimeRoot: string): Observation | undefined {
 	// Recall pages are already bounded; never recursively archive obs_recall itself.
 	if (message.toolName === "obs_recall") return undefined;
-	const text = textFromResult(message);
-	if (containsReducerReceipt(text)) return undefined;
+	const blocks = message.content as TextContent[];
+	const text = blocks.length === 1 && typeof blocks[0]?.text === "string"
+		? blocks[0].text : blocks.map(block => block.text).join("\n");
+	// UTF-8 uses at most three bytes per UTF-16 unit. Skip encoding short results.
+	if (text.length * 3 <= THRESHOLD_BYTES) return undefined;
 	const bytes = Buffer.byteLength(text, "utf8");
 	if (bytes <= THRESHOLD_BYTES) return undefined;
+	// Only a complete LF-delimited receipt line excludes an otherwise large result.
+	if (text.startsWith(`${RECEIPT}\n`) || text.endsWith(`\n${RECEIPT}`) || text.includes(`\n${RECEIPT}\n`)) return undefined;
 	if (!runtimeRoot) throw new Error("SoL-Pi runtime directory is unavailable");
 
 	const contentHash = hash(text);
@@ -163,33 +146,19 @@ export async function ensureStored(observation: Observation): Promise<void> {
 }
 
 function completeLineExcerpt(text: string, budgetBytes: number, fromEnd: boolean): string {
-	let boundary = fromEnd ? text.length : 0;
-	let remaining = budgetBytes;
-	while (remaining > 0 && (fromEnd ? boundary > 0 : boundary < text.length)) {
-		let start: number;
-		let end: number;
-		// UTF-8 needs at least one byte per UTF-16 code unit. Search only a
-		// budget-sized window, even when one line spans the entire observation.
-		if (fromEnd) {
-			end = boundary;
-			const windowStart = Math.max(0, end - remaining - 1);
-			const searchEnd = end - (text[end - 1] === "\n" ? 1 : 0);
-			const previous = text.slice(windowStart, searchEnd).lastIndexOf("\n");
-			if (previous === -1 && windowStart > 0) break;
-			start = previous === -1 ? 0 : windowStart + previous + 1;
-		} else {
-			start = boundary;
-			const windowEnd = Math.min(text.length, start + remaining);
-			const next = text.slice(start, windowEnd).indexOf("\n");
-			if (next === -1 && windowEnd < text.length) break;
-			end = next === -1 ? text.length : start + next + 1;
-		}
-		const bytes = Buffer.byteLength(text.slice(start, end), "utf8");
-		if (bytes > remaining) break;
-		remaining -= bytes;
-		boundary = fromEnd ? start : end;
-	}
-	return fromEnd ? text.slice(boundary) : text.slice(0, boundary);
+	// UTF-8 needs at least one byte per UTF-16 unit. Search only a budget-sized
+	// window, even if one line spans the entire observation.
+	const window = fromEnd ? text.slice(-budgetBytes) : text.slice(0, budgetBytes);
+	const bytes = Buffer.byteLength(window);
+	const complete = window.length === text.length || (fromEnd && text[text.length - window.length - 1] === "\n");
+	if (bytes <= budgetBytes && complete) return window;
+	const encoded = bytes === window.length ? window : Buffer.from(window);
+	const lf = fromEnd ? encoded.indexOf("\n", Math.max(0, bytes - budgetBytes - 1))
+		: encoded.lastIndexOf("\n", budgetBytes - 1);
+	if (lf < 0) return "";
+	// Decode only for the UTF-16 index. Slice the original to preserve lone surrogates.
+	const boundary = typeof encoded === "string" ? lf + 1 : encoded.toString("utf8", 0, lf + 1).length;
+	return fromEnd ? window.slice(boundary) : window.slice(0, boundary);
 }
 
 export function placeholderFor(observation: Observation): string {
@@ -245,9 +214,7 @@ export async function readRecallChunk(
 		let newlineCount = 0;
 
 		for (let index = 0; index < end; index += 1) {
-			if (buffer[index] !== 0x0a) continue;
-			newlineCount += 1;
-			if (newlineCount === limits.maxLines) {
+			if (buffer[index] === 0x0a && ++newlineCount === limits.maxLines) {
 				end = index + 1;
 				break;
 			}
@@ -256,10 +223,11 @@ export async function readRecallChunk(
 		end = trimUtf8End(buffer, end);
 		const chunk = buffer.subarray(0, end);
 		const nextOffset = offset + chunk.length;
+		const text = chunk.toString("utf8");
 		return {
-			text: chunk.toString("utf8"),
+			text,
 			bytes: chunk.length,
-			lines: countBufferLines(chunk),
+			lines: countLines(text),
 			nextOffset,
 			eof: nextOffset >= fileStats.size,
 		};

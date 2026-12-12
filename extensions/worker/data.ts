@@ -19,14 +19,13 @@ export function sanitizeUiText(value: string): string {
 		.replace(/\b((?:authorization|cookie|x-auth)\s*:\s*)[^'"\r\n]+/gi, "$1[已隐藏]")
 		.replace(/\b((?:[a-z0-9]+[_-])*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|mnemonic|credential|auth|authorization|cookie)(?:[_-][a-z0-9]+)*\s*[:=]\s*)[^\s,;&]+/gi, "$1[已隐藏]")
 		.replace(/\b(?:[a-f0-9]{64,}|[A-Za-z0-9+/_=-]{64,})\b/g, "[高熵内容已隐藏]");
-	const compact = stripped.trim();
-	const words = compact.split(/\s+/);
+	const words = stripped.trim().split(/\s+/, 25);
 	if ([12, 15, 18, 21, 24].includes(words.length) && words.every((word) => /^[a-z]{3,10}$/.test(word))) return "[疑似助记词已隐藏]";
 	return stripped;
 }
 
-function sanitizeStructuredRecord(value: Record<string, any>): Record<string, unknown> {
-	return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, sanitizeStructuredValue(nested, key)]));
+function sanitizeStructuredRecord(value: object, depth = 0): Record<string, unknown> {
+	return Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, sanitizeStructuredValue(nested, key, depth)]));
 }
 
 /** Typed protocol metadata is copied, while arbitrary/display content is sanitized. */
@@ -55,7 +54,7 @@ export function sanitizeStructuredValue(value: unknown, key = "", depth = 0): un
 	if (value === null || typeof value !== "object") return value;
 	if (depth >= 12) return "[内容层级过深]";
 	if (Array.isArray(value)) return value.map((item) => sanitizeStructuredValue(item, "", depth + 1));
-	return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([nestedKey, nested]) => [nestedKey, sanitizeStructuredValue(nested, nestedKey, depth + 1)]));
+	return sanitizeStructuredRecord(value, depth + 1);
 }
 
 type ResultCompactProfile = {
@@ -70,11 +69,6 @@ const RESULT_COMPACT_PROFILES: Record<"standard" | "minimal", ResultCompactProfi
 	minimal: { stringBytes: 256, nestedItems: 5, objectKeys: 8, fields: { summary: 2, changed_files: 20, validation: 3, acceptance: 3, findings: 4, risks: 3, out_of_scope: 2, recommended_next_action: 2 } },
 };
 
-function compactResultText(value: string, maxBytes: number): string {
-	if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
-	return `${truncateUtf8Text(value, Math.max(0, maxBytes - 3))}…`;
-}
-
 type Omissions = Record<string, number>;
 
 function recordOmission(omitted: Omissions, field: string, count: number): void {
@@ -83,8 +77,10 @@ function recordOmission(omitted: Omissions, field: string, count: number): void 
 
 function compactResultValue(value: unknown, profile: ResultCompactProfile, omitted: Omissions, field: string, depth = 0): unknown {
 	if (typeof value === "string") {
-		const compact = compactResultText(value, profile.stringBytes);
-		recordOmission(omitted, `${field}.bytes`, Buffer.byteLength(value) - Buffer.byteLength(compact));
+		const bytes = Buffer.byteLength(value);
+		if (bytes <= profile.stringBytes) return value;
+		const compact = `${truncateUtf8Text(value, profile.stringBytes - 3)}…`;
+		recordOmission(omitted, `${field}.bytes`, bytes - Buffer.byteLength(compact));
 		return compact;
 	}
 	if (value === null || typeof value !== "object") return value;
@@ -148,8 +144,9 @@ export function compactWorkerResult(result: Record<string, any>, level: "standar
 			? [...items].sort((a, b) => resultPriority(b) - resultPriority(a)) : items;
 		compact[key] = prioritized.slice(0, limit).map((item: unknown) => compactResultValue(item, profile, omitted, key));
 	}
-	if (result.truncated || Object.keys(omitted).length) compact.truncated = true;
-	if (Object.keys(omitted).length) compact.omitted = omitted;
+	const hasOmissions = Object.keys(omitted).length > 0;
+	if (result.truncated || hasOmissions) compact.truncated = true;
+	if (hasOmissions) compact.omitted = omitted;
 	return compact;
 }
 
@@ -201,7 +198,10 @@ export function serializePayload(payload: Record<string, any>, maxBytes: number,
 }
 
 export function truncateUtf8Text(value: string, maxBytes: number): string {
-	const bytes = Buffer.from(value, "utf8");
+	if (value.length * 3 <= maxBytes) return value;
+	// UTF-8 uses at least one byte per UTF-16 unit. Look ahead one unit to
+	// distinguish a fitting string from a truncated prefix, even at a surrogate pair.
+	const bytes = Buffer.from(maxBytes >= 0 ? value.slice(0, maxBytes + 1) : value);
 	if (bytes.length <= maxBytes) return value;
 	let end = maxBytes;
 	while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
@@ -255,13 +255,19 @@ export function appendUiActivity(activities: WorkerUiActivity[], activity: Worke
 export function createThinkingActivityRecorder(activities: WorkerUiActivity[], emit: () => void) {
 	let messageIndex = 0;
 	let latest = "";
+	let detail = "";
 	const snapshot = (message: any): string | undefined => {
 		if (!Array.isArray(message?.content)) return undefined;
 		const parts = message.content.filter((part: any) => part?.type === "thinking" && typeof part.thinking === "string");
 		return parts.length ? parts.map((part: any) => part.thinking).join("\n") : undefined;
 	};
-	const record = () => {
-		const detail = uiSnippet(latest, UI_DETAIL_CAP);
+	const record = (raw: string) => {
+		// Text and tool deltas often repeat the same thinking snapshot. An
+		// unchanged snippet can still need reinsertion after activity eviction.
+		if (raw !== latest) {
+			latest = raw;
+			detail = uiSnippet(raw, UI_DETAIL_CAP);
+		}
 		if (!detail) return;
 		const id = `thinking:${messageIndex}`;
 		if (activities.some((item) => item.id === id && item.detail === detail)) return;
@@ -271,19 +277,17 @@ export function createThinkingActivityRecorder(activities: WorkerUiActivity[], e
 	return (event: { type: string; message?: any; assistantMessageEvent?: { type: string; delta?: string } }) => {
 		if (event.type === "message_start" && event.message?.role === "assistant") {
 			messageIndex++;
-			latest = "";
+			latest = detail = "";
 			return;
 		}
 		if ((event.type !== "message_update" && event.type !== "message_end") || (event.message?.role && event.message.role !== "assistant")) return;
-		const current = snapshot(event.message);
-		if (current !== undefined) latest = current;
-		else if (event.assistantMessageEvent?.type === "thinking_delta") latest += event.assistantMessageEvent.delta ?? "";
-		latest = latest.slice(0, 16 * 1024);
-		record();
+		const part = event.assistantMessageEvent;
+		const current = snapshot(event.message) ?? (part?.type === "thinking_delta" ? latest + (part.delta ?? "") : latest);
+		record(current.slice(0, 16 * 1024));
 		if (event.type === "message_end") {
 			const activity = activities.find((item) => item.id === `thinking:${messageIndex}`);
 			if (activity) activity.status = "completed";
-			latest = "";
+			latest = detail = "";
 		}
 	};
 }

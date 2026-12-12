@@ -1,44 +1,28 @@
 import { estimateTokens } from "@earendil-works/pi-coding-agent";
 import { estimateToolTokens } from "./token-estimate.ts";
 import { addWorkerUsage, appendUiActivity, emptyWorkerUsage, estimateMessageTokens, messageUsage, summarizeToolArgs, summarizeToolResult, uiSnippet, createThinkingActivityRecorder } from "./data.ts";
-import type { WorkerUsage, WorkerUiActivity, WorkerUiActivityStatus } from "./types";
-
-// JSON mode strips the partial message and sends cumulative usage beside the delta.
-function streamUpdate(event: any) {
-	const part = event.assistantMessageEvent;
-	return {
-		usage: event.usage ?? event.message?.usage,
-		deltaChars: typeof part?.delta === "string" ? part.delta.length : 0,
-		partialTokens: estimateMessageTokens(event.message),
-	};
-}
+import type { WorkerUiActivity, WorkerUiActivityStatus } from "./types";
 
 // Project child protocol events into display activities and token counts.
 // Process completion, transcript recording and error handling stay with the caller.
 export function createWorkerEventProgress(activities: WorkerUiActivity[], emit: (force?: boolean) => void) {
-	const seenToolIds = new Set<string>();
+	// One entry per seen call, even when the first event is a result.
 	// Keep only counts, not potentially large or sensitive raw arguments.
 	const toolArgumentTokens = new Map<string, number>();
-	const recordToolArgs = (id: string, args: unknown) => {
-		if (args !== undefined) toolArgumentTokens.set(id, estimateToolTokens(args, { content: [] }));
-	};
-	const toolTokens = (id: string, result: any): number | undefined => Array.isArray(result?.content)
-		? (toolArgumentTokens.get(id) ?? 0) + estimateTokens({ ...result, role: 'toolResult' })
-		: undefined;
 	let settledUsage = emptyWorkerUsage();
 	let streamUsage = emptyWorkerUsage();
 	let streamChars = 0;
 	let lastInput: number | undefined;
 	let currentTurn = 1;
 	let activeTurn = true;
-	const usageSnapshot = (): WorkerUsage => {
+	const snapshot = () => {
 		const usage = addWorkerUsage(settledUsage, streamUsage);
 		usage.turns = Math.max(settledUsage.turns, activeTurn ? currentTurn : 0);
 		if (lastInput !== undefined) usage.lastInput = lastInput;
-		return usage;
+		return { toolCalls: toolArgumentTokens.size, usage };
 	};
 	const upsertTool = (id: string, name: string, status: WorkerUiActivityStatus, detail?: string, contextSizeEstimate?: number) => {
-		seenToolIds.add(id);
+		if (!toolArgumentTokens.has(id)) toolArgumentTokens.set(id, 0);
 		const activityId = `tool:${id}`;
 		const previous = activities.find((item) => item.id === activityId);
 		appendUiActivity(activities, {
@@ -52,7 +36,18 @@ export function createWorkerEventProgress(activities: WorkerUiActivity[], emit: 
 		});
 		emit(status !== "running");
 	};
-	const recordThinking = createThinkingActivityRecorder(activities, () => emit());
+	const startTool = (id: string, name: string, args: unknown) => {
+		if (args !== undefined) toolArgumentTokens.set(id, estimateToolTokens(args, { content: [] }));
+		upsertTool(id, name, "running", summarizeToolArgs(args));
+	};
+	const finishTool = (id: string, name: string, isError: unknown, result: any) => {
+		const detail = summarizeToolResult(result);
+		const tokens = Array.isArray(result?.content)
+			? (toolArgumentTokens.get(id) ?? 0) + estimateTokens({ ...result, role: "toolResult" })
+			: undefined;
+		upsertTool(id, name, isError ? "failed" : "completed", detail, tokens);
+	};
+	const recordThinking = createThinkingActivityRecorder(activities, emit);
 	function record(event: any) {
 		recordThinking(event);
 		if (event.type === "turn_start") {
@@ -62,10 +57,13 @@ export function createWorkerEventProgress(activities: WorkerUiActivity[], emit: 
 			return;
 		}
 		if (event.type === "message_update") {
-			const update = streamUpdate(event);
-			streamChars += update.deltaChars;
-			if (update.usage) streamUsage = messageUsage(update);
-			streamUsage.output = Math.max(streamUsage.output, update.partialTokens, Math.ceil(streamChars / 4));
+			// JSON mode strips the partial message and sends cumulative usage beside the delta.
+			const source = event.usage != null ? event : event.message;
+			const delta = event.assistantMessageEvent?.delta;
+			const partialTokens = estimateMessageTokens(event.message);
+			if (typeof delta === "string") streamChars += delta.length;
+			if (source?.usage) streamUsage = messageUsage(source);
+			streamUsage.output = Math.max(streamUsage.output, partialTokens, Math.ceil(streamChars / 4));
 			activeTurn = true;
 			emit();
 			return;
@@ -84,29 +82,21 @@ export function createWorkerEventProgress(activities: WorkerUiActivity[], emit: 
 			streamUsage = emptyWorkerUsage();
 			activeTurn = false;
 			for (const part of event.message.content ?? []) {
-				if (part?.type === "toolCall") {
-					recordToolArgs(part.id, part.arguments);
-					upsertTool(part.id, part.name, "running", summarizeToolArgs(part.arguments));
-				}
+				if (part?.type === "toolCall") startTool(part.id, part.name, part.arguments);
 			}
 			return;
 		}
-		if (event.type === "tool_execution_start" && event.toolCallId && event.toolName) {
-			recordToolArgs(event.toolCallId, event.args);
-			upsertTool(event.toolCallId, event.toolName, "running", summarizeToolArgs(event.args));
-			return;
-		}
-		if (event.type === "tool_execution_update" && event.toolCallId && event.toolName) {
-			upsertTool(event.toolCallId, event.toolName, "running", summarizeToolResult(event.partialResult) ?? summarizeToolArgs(event.args));
-			return;
-		}
-		if (event.type === "tool_execution_end" && event.toolCallId && event.toolName) {
-			upsertTool(event.toolCallId, event.toolName, event.isError ? "failed" : "completed", summarizeToolResult(event.result), toolTokens(event.toolCallId, event.result));
-			return;
-		}
 		if ((event.type === "message_end" || event.type === "tool_result_end") && event.message?.role === "toolResult") {
-			upsertTool(event.message.toolCallId, event.message.toolName, event.message.isError ? "failed" : "completed", summarizeToolResult(event.message), toolTokens(event.message.toolCallId, event.message));
+			const result = event.message;
+			finishTool(result.toolCallId, result.toolName, result.isError, result);
+			return;
 		}
+		const { toolCallId: id, toolName: name } = event;
+		if (!id || !name) return;
+		if (event.type === "tool_execution_start") startTool(id, name, event.args);
+		else if (event.type === "tool_execution_update") {
+			upsertTool(id, name, "running", summarizeToolResult(event.partialResult) ?? summarizeToolArgs(event.args));
+		} else if (event.type === "tool_execution_end") finishTool(id, name, event.isError, event.result);
 	}
-	return { record, snapshot: () => ({ toolCalls: seenToolIds.size, usage: usageSnapshot() }) };
+	return { record, snapshot };
 }
