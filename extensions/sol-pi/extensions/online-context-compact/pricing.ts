@@ -1,8 +1,8 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { calculateCost, getCurrentSystemMessage, type AnyModel, type Usage } from "@earendil-works/pi-ai";
-import { buildSessionProjection, convertToLlm, estimateTokens, serializeConversation, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { estimateProjectedContextTokens, OCC_FILE_TRACKING, type CompactionPreparation } from "./native-preparation.ts";
-import { estimateNativeCompactionTokens } from "./projection.ts";
+import { convertToLlm, estimateTokens, serializeConversation, type SessionEntry } from "@earendil-works/pi-coding-agent";
+import { estimateProjectedContextTokens, OCC_FILE_TRACKING, projectBranch, type CompactionPreparation } from "./native-preparation.ts";
+import { measureProjection } from "./projection.ts";
 
 export const DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE = 3_000;
 
@@ -73,18 +73,16 @@ const sameModel = (message: AgentMessage, model: PricingModel): boolean => messa
 	message.provider === model.provider && message.model === model.id && message.api === model.api;
 
 /** Only Responses replays opaque reasoning items; their byte length is NOT a token count. */
-function reasoningExtra(message: AgentMessage, model: PricingModel): { tokens: number; ids: string[] } | undefined {
-	if (message.role !== "assistant" || !sameModel(message, model) ||
-		!["stop", "toolUse"].includes(message.stopReason)) return;
+function reasoningExtra(message: AgentMessage): { tokens: number; ids: string[] } | undefined {
+	if (message.role !== "assistant" || (message.stopReason !== "stop" && message.stopReason !== "toolUse")) return;
 	const reasoning = message.usage?.reasoning;
 	if (typeof reasoning !== "number" || !Number.isSafeInteger(reasoning) || reasoning <= 0 ||
 		!Number.isSafeInteger(message.usage?.output) || reasoning > message.usage.output) return;
-	const blocks = message.content.filter(block => block.type === "thinking");
-	if (!blocks.length) return;
 	const ids: string[] = [];
 	let visibleChars = 0;
-	for (const block of blocks) {
-		if (block.type !== "thinking" || !block.thinkingSignature) return;
+	for (const block of message.content) {
+		if (block.type !== "thinking") continue;
+		if (!block.thinkingSignature) return;
 		try {
 			const item = JSON.parse(block.thinkingSignature);
 			if (item?.type !== "reasoning" || typeof item.id !== "string" || !item.id ||
@@ -93,15 +91,10 @@ function reasoningExtra(message: AgentMessage, model: PricingModel): { tokens: n
 		} catch { return; }
 		visibleChars += block.thinking.length;
 	}
-	if (ids.length > 1 && new Set(ids).size !== ids.length) return;
+	if (!ids.length || (ids.length > 1 && new Set(ids).size !== ids.length)) return;
 	// estimateTokens already counted the visible thinking text. Usage is per
 	// assistant, NOT per reasoning item; neither may be counted twice.
 	return { tokens: Math.max(0, reasoning - Math.ceil(visibleChars / 4)), ids };
-}
-
-function assistantKey(message: AgentMessage): string | undefined {
-	if (message.role !== "assistant") return;
-	return JSON.stringify([message.provider, message.api, message.model, message.timestamp, message.content]);
 }
 
 /**
@@ -119,10 +112,34 @@ export function estimateCompactionPricing(input: {
 	model: PricingModel | undefined;
 }) {
 	const { preparation, branch, observedMessages, model } = input;
-	// Raw history may include full results already packed or omitted in provider context.
-	const visibleArchiveTokens = observedMessages ? estimateNativeCompactionTokens(preparation, observedMessages) : 0;
-	const projected = buildSessionProjection(branch);
+	const projected = projectBranch(branch);
 	const usage = estimateProjectedContextTokens(projected, branch);
+	const lastUsage = usage.lastUsageIndex === null ? undefined : projected.messages[usage.lastUsageIndex];
+	let reasoningStatus = "available";
+	if (!model || !RESPONSES_APIS.has(model.api)) reasoningStatus = "unsupported_model";
+	else if (!observedMessages?.length) reasoningStatus = "no_observed_projection";
+	else if (!lastUsage) reasoningStatus = "no_current_usage";
+	else if (!sameModel(lastUsage, model)) reasoningStatus = "usage_model_mismatch";
+
+	const sources = new Map<string, AgentMessage | undefined>();
+	const candidates = new Map<string, ReturnType<typeof reasoningExtra>>();
+	const signatureCounts = new Map<string, number>();
+	// Within the current (provider, API, model), the visible key also identifies
+	// reasoning. Even an unsigned duplicate must invalidate that key.
+	const track = (message: AgentMessage, key: string, side: "source" | "observed") => {
+		if (!model || !sameModel(message, model)) return;
+		if (side === "source") {
+			sources.set(key, sources.has(key) ? undefined : message);
+			return;
+		}
+		const extra = reasoningExtra(message);
+		candidates.set(key, candidates.has(key) ? undefined : extra);
+		if (extra) for (const id of extra.ids) signatureCounts.set(id, (signatureCounts.get(id) ?? 0) + 1);
+	};
+	// Raw history may include full results already packed or omitted in provider context.
+	const { visibleArchiveTokens, observedVisibleTokens, nonSystemTokens } = observedMessages
+		? measureProjection(preparation, observedMessages, reasoningStatus === "available" ? track : undefined)
+		: { visibleArchiveTokens: 0, observedVisibleTokens: null, nonSystemTokens: 0 };
 	let writeTokens = usage.tokens;
 	if (usage.lastUsageIndex === null && observedMessages && input.observedLeafId) {
 		// The request already contains everything through this leaf, including OP
@@ -141,48 +158,22 @@ export function estimateCompactionPricing(input: {
 			}
 			const visible = tail.length ? observedMessages.concat(tail) : observedMessages;
 			const system = getCurrentSystemMessage(visible);
-			writeTokens = system ? estimateTokens(system) : 0;
-			for (const message of visible) if (message.role !== "system") writeTokens += estimateTokens(message);
+			writeTokens = nonSystemTokens + (system ? estimateTokens(system) : 0);
+			for (const message of tail) if (message.role !== "system") writeTokens += estimateTokens(message);
 		}
 	}
-	const lastUsage = usage.lastUsageIndex === null ? undefined : projected.messages[usage.lastUsageIndex];
-	const observedVisibleTokens = observedMessages?.reduce((sum, message) => sum + estimateTokens(message), 0) ?? null;
 	// The budget prevents stale/inconsistent historical counts from claiming more
 	// hidden savings than current usage allows. Retained reasoning shares it too.
 	const reasoningBudgetTokens = observedVisibleTokens === null ? 0
 		: Math.max(0, writeTokens - Math.max(visibleArchiveTokens, observedVisibleTokens));
-	let reasoningStatus = "available";
-	if (!model || !RESPONSES_APIS.has(model.api)) reasoningStatus = "unsupported_model";
-	else if (!observedMessages?.length) reasoningStatus = "no_observed_projection";
-	else if (!lastUsage) reasoningStatus = "no_current_usage";
-	else if (!sameModel(lastUsage, model)) reasoningStatus = "usage_model_mismatch";
-
 	let observedReasoningTokens = 0, removableReasoningTokens = 0, matchedReasoningMessages = 0;
-	if (reasoningStatus === "available" && observedMessages && model) {
-		// Keep a tombstone for ambiguous keys instead of collecting every duplicate.
-		const sources = new Map<string, AgentMessage | undefined>();
-		for (const messages of [preparation.messagesToSummarize, preparation.turnPrefixMessages]) {
-			for (const message of messages) {
-				const key = assistantKey(message);
-				if (key !== undefined) sources.set(key, sources.has(key) ? undefined : message);
-			}
-		}
-		const candidates = new Map<string, ReturnType<typeof reasoningExtra>>();
-		const signatureCounts = new Map<string, number>();
-		for (const message of observedMessages) {
-			const key = assistantKey(message);
-			if (key === undefined) continue;
-			const extra = reasoningExtra(message, model);
-			candidates.set(key, candidates.has(key) ? undefined : extra);
-			if (!extra) continue;
-			for (const id of extra.ids) signatureCounts.set(id, (signatureCounts.get(id) ?? 0) + 1);
-		}
+	if (reasoningStatus === "available") {
 		for (const [key, extra] of candidates) {
 			if (!extra || extra.ids.some(id => signatureCounts.get(id) !== 1)) continue;
 			observedReasoningTokens += extra.tokens;
 			const source = sources.get(key);
 			if (!source) continue;
-			const original = reasoningExtra(source, model);
+			const original = reasoningExtra(source);
 			if (!original) continue;
 			removableReasoningTokens += Math.min(original.tokens, extra.tokens);
 			matchedReasoningMessages++;

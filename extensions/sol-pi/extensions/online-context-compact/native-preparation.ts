@@ -101,6 +101,14 @@ export function estimateContextTokens(messages: AgentMessage[]): ContextUsageEst
 	return estimateFromUsage(messages) ?? estimateFromMessages(messages, false);
 }
 
+// Pi walks the path twice (settings and context). Share the ID index only
+// within this projection, never between turns or across branch snapshots.
+export function projectBranch(entries: SessionEntry[]) {
+	const byId = new Map<string, SessionEntry>();
+	for (const entry of entries) byId.set(entry.id, entry);
+	return buildSessionProjection(entries, undefined, byId);
+}
+
 /** Estimate projected context without trusting usage captured before a later edit or compaction. */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
@@ -203,7 +211,7 @@ export function prepareCompaction(
 ): CompactionPreparation | undefined {
 	if (pathEntries.at(-1)?.type === "compaction") return undefined;
 
-	const projection = buildSessionProjection(pathEntries);
+	const projection = projectBranch(pathEntries);
 	const { entries } = projection;
 	// The newest compaction is projected first. Older compaction entries can still
 	// occur in its retained raw range, but their projected contribution is empty.

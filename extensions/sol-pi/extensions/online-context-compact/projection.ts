@@ -29,28 +29,43 @@ export function estimateNativeCompactionTokens(
 	preparation: CompactionPreparation,
 	observedMessages?: readonly AgentMessage[],
 ): number {
+	return measureProjection(preparation, observedMessages).visibleArchiveTokens;
+}
+
+/** Share the content keys and token estimates with reasoning and rewrite pricing. */
+export function measureProjection(
+	preparation: CompactionPreparation,
+	observedMessages?: readonly AgentMessage[],
+	onAssistant?: (message: AgentMessage, key: string, side: "source" | "observed") => void,
+) {
 	const { messagesToSummarize, turnPrefixMessages, previousSummary } = preparation;
 	const prefix = turnPrefixMessages.length ? messagesToSummarize.concat(turnPrefixMessages) : messagesToSummarize;
 	const summaryTokens = previousSummary === undefined ? 0 : estimateTokens({
 		role: "compactionSummary", summary: previousSummary, tokensBefore: 0, timestamp: 0,
 	});
 	if (observedMessages === undefined) {
-		return prefix.reduce((total, message) => total + estimateTokens(message), summaryTokens);
+		const visibleArchiveTokens = prefix.reduce((total, message) => total + estimateTokens(message), summaryTokens);
+		return { visibleArchiveTokens, observedVisibleTokens: null, nonSystemTokens: 0 };
 	}
 
 	const sources = new Map<string, { count: number; tokens: number; seen: number; visible: number }>();
 	for (const message of prefix) {
 		const key = messageKey(message);
+		if (message.role === "assistant") onAssistant?.(message, key, "source");
 		const source = sources.get(key) ?? { count: 0, tokens: 0, seen: 0, visible: 0 };
 		source.count++;
 		source.tokens += estimateTokens(message);
 		sources.set(key, source);
 	}
-	let summaries = 0;
+	let summaries = 0, observedVisibleTokens = 0, nonSystemTokens = 0;
 	for (const message of observedMessages) {
 		if (message.role === "compactionSummary" && message.summary === previousSummary) summaries++;
-		const source = sources.get(messageKey(message));
+		const key = messageKey(message);
+		if (message.role === "assistant") onAssistant?.(message, key, "observed");
+		const source = sources.get(key);
 		const visible = estimateTokens(message);
+		observedVisibleTokens += visible;
+		if (message.role !== "system") nonSystemTokens += visible;
 		if (!source) continue;
 		source.seen++;
 		source.visible += visible;
@@ -63,5 +78,5 @@ export function estimateNativeCompactionTokens(
 		// again. Never claim more than either the current prefix or its projection.
 		tokens += Math.min(source.tokens, source.visible);
 	}
-	return summaries === 1 ? tokens + summaryTokens : tokens;
+	return { visibleArchiveTokens: summaries === 1 ? tokens + summaryTokens : tokens, observedVisibleTokens, nonSystemTokens };
 }

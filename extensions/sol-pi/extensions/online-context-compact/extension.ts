@@ -10,7 +10,7 @@ import { stripVTControlCharacters } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import {
-	buildSessionProjection, compact, estimateTokens, getLatestCompactionEntry,
+	compact, estimateTokens, getLatestCompactionEntry,
 	type ExtensionContext, type ExtensionFactory, type BoundaryResult, type SessionBoundaryDraft, type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_ECONOMICS, decideCompaction } from "./economics.ts";
@@ -22,7 +22,7 @@ import {
 	type ProgressSummary,
 } from "./state.ts";
 import {
-	estimateProjectedContextTokens, OCC_FILE_TRACKING, prepareCompaction,
+	estimateProjectedContextTokens, OCC_FILE_TRACKING, prepareCompaction, projectBranch,
 } from "./native-preparation.ts";
 import { resolveOnlineSettings, resolveSummarySettings, type SettingsResolver } from "./settings.ts";
 import { registerOnlineTools, type PlanUpdateInput } from "./tools.ts";
@@ -120,7 +120,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 					end++;
 				}
 				// Use one content estimator on both sides; provider usage can be stale after compaction.
-				const estimate = (entries: typeof branch) => buildSessionProjection(entries).messages.reduce((sum, message) => sum + estimateTokens(message), 0);
+				const estimate = (entries: typeof branch) => projectBranch(entries).messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 				const before = estimate(branch.slice(0, index)), after = estimate(branch.slice(0, end));
 				const metrics = {
 					version: 1, compactionId: checkpoint.id, estimated: true,
@@ -253,7 +253,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			if (!eligible(ctx)) return;
 			const branch = ctx.sessionManager.getBranch();
 			const state = restoreOnlineState(branch);
-			const { tokens } = estimateProjectedContextTokens(buildSessionProjection(branch), branch);
+			const { tokens } = estimateProjectedContextTokens(projectBranch(branch), branch);
 			appendOnlineState(pi, recordProviderRequest(state, tokens));
 		});
 		pi.on("input", (event, ctx) => {

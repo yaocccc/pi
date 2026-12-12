@@ -91,9 +91,17 @@ export function renderWorkerDetails(details: WorkerUiDetails, theme: Theme, opti
 			}
 		}
 	}
-	const component = new Text(text, 0, 0);
+	// Cache the final clipped lines, not just Text's intermediate wrapping.
+	let cached: { width: number; lines: string[] } | undefined;
 	return {
-		invalidate: () => component.invalidate(),
-		render: (width: number) => width <= 0 ? [] : component.render(width).map((line) => truncateToWidth(line, width)),
+		invalidate() { cached = undefined; },
+		render(width: number) {
+			if (width <= 0) return [];
+			if (!cached || cached.width !== width) {
+				const lines = new Text(text, 0, 0).render(width).map((line) => truncateToWidth(line, width));
+				cached = { width, lines };
+			}
+			return cached.lines.slice();
+		},
 	};
 }
