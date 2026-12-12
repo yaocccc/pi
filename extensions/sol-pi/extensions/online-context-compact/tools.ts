@@ -25,11 +25,12 @@ export type OnlineToolHandlers = {
 	readonly updatePlan: (input: PlanUpdateInput) => Promise<AgentToolResult<Readonly<Record<string, unknown>>>>;
 };
 
+const progressItems = (maxItems: number) => Type.Array(Type.String({ maxLength: 1000 }), { maxItems });
 const progressSchema = Type.Object(
 	{
-		files_changed: Type.Array(Type.String({ maxLength: 1000 }), { maxItems: 128 }),
-		verification: Type.Array(Type.String({ maxLength: 1000 }), { maxItems: 64 }),
-		decisions: Type.Array(Type.String({ maxLength: 1000 }), { maxItems: 64 }),
+		files_changed: progressItems(128),
+		verification: progressItems(64),
+		decisions: progressItems(64),
 	},
 	{ additionalProperties: false },
 );
@@ -64,13 +65,7 @@ export function registerOnlineTools(pi: ExtensionAPI, handlers: OnlineToolHandle
 			{ additionalProperties: false },
 		),
 		executionMode: "sequential",
-		execute: async (toolCallId, params, signal, _onUpdate, context) =>
-			await handlers.updatePlan({
-				toolCallId,
-				steps: params.steps,
-				progress: params.progress,
-				signal,
-				context,
-			}),
+		execute: async (toolCallId, { steps, progress }, signal, _onUpdate, context) =>
+			await handlers.updatePlan({ toolCallId, steps, progress, signal, context }),
 	});
 }

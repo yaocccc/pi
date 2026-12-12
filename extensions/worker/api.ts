@@ -43,31 +43,32 @@ function aliasTarget(value: ModelAliases[string]) {
 	return typeof value === "string" ? splitRoute(value) : value;
 }
 
-function readAliases(value: unknown): ModelAliases {
-	if (value === undefined) return {};
+function readAliases(value: unknown) {
+	if (value === undefined) return;
 	if (!object(value)) return fail({ code: "invalid-config", field: "aliases" });
+	const aliases = new Map<string, PresetConfig>();
 	for (const [key, entry] of Object.entries(value)) {
 		const target = typeof entry === "string" ? splitRoute(entry) : entry;
-		if (!/^[a-zA-Z0-9_-]+$/.test(key) || !object(target) || !validRouteModel(target)
-			|| Object.keys(target).some((field) => field !== "model" && field !== "thinking")
-			|| !THINKING_LEVELS.includes(target.thinking as Thinking)) {
-			fail({ code: "invalid-config", field: `aliases.${key}`, message: "别名必须同时指定模型和 Thinking，例如 provider/model:medium" });
+		if (!/^[a-zA-Z0-9_-]+$/.test(key) || !validRoute(target) || "ref" in target) {
+			return fail({ code: "invalid-config", field: `aliases.${key}`, message: "别名必须同时指定模型和 Thinking，例如 provider/model:medium" });
 		}
+		aliases.set(key, target);
 	}
-	return value as ModelAliases;
+	return aliases;
 }
 
-function expandRoute(value: unknown, aliases: ModelAliases, field: string): unknown {
+function expandRoute(value: unknown, aliases: ReturnType<typeof readAliases>, field: string): unknown {
 	// A ref on an expanded UI route preserves the selected alias even if two aliases have the same target.
 	const ref = object(value) ? value.ref : value;
 	if (typeof ref !== "string") {
 		if (object(value) && "ref" in value) fail({ code: "invalid-config", field });
 		return value;
 	}
-	const alias = Object.hasOwn(aliases, ref) ? aliasTarget(aliases[ref]) : undefined;
+	const alias = aliases?.get(ref);
+	if (alias && typeof value === "string") return { ...alias, ref };
 	const route = alias ?? splitRoute(ref);
 	if (!validRouteModel(route)) {
-		if (Object.hasOwn(aliases, route.model)) {
+		if (aliases?.has(route.model)) {
 			return fail({ code: "invalid-config", field, message: `别名不能附加 Thinking：${ref}。请为不同强度分别定义别名。` });
 		}
 		return fail({ code: "invalid-config", field, message: `未知别名或无效模型：${ref}` });
@@ -79,7 +80,7 @@ function expandRoute(value: unknown, aliases: ModelAliases, field: string): unkn
 		}
 		return value;
 	}
-	return alias ? { ...route, ref } : route;
+	return route;
 }
 
 /** Expand compact file routes into the existing model/thinking settings contract. */

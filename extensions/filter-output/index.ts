@@ -50,15 +50,13 @@ export default (pi: ExtensionAPI) => {
         { pattern: /(mysql:\/\/[^:]+:)[^@]+(@)/gi, replacement: '$1[REDACTED]$2' },
         { pattern: /(redis:\/\/[^:]+:)[^@]+(@)/gi, replacement: '$1[REDACTED]$2' },
     ];
-    const pem = {
+    // Only preflight the PEM header: scanning the body with /i would rescan
+    // the remaining text for each unmatched lowercase header.
+    const candidate = new RegExp([...sensitivePatterns.map(({ pattern }) => pattern.source), '-----BEGIN '].join('|'), 'i');
+    sensitivePatterns.push({
         pattern: /-----BEGIN (RSA |EC |OPENSSH |)PRIVATE KEY-----[\s\S]*?-----END \1PRIVATE KEY-----/g,
         replacement: '[PRIVATE_KEY_REDACTED]',
-    };
-
-    // Case-insensitive preflight may overmatch; only the original ordered rules redact.
-    // PEM uses the sole backreference: first in the alternation, last in redaction.
-    const candidate = new RegExp([pem, ...sensitivePatterns].map(({ pattern }) => pattern.source).join('|'), 'i');
-    sensitivePatterns.push(pem);
+    });
 
     const sensitiveFiles = [
         /(^|\/)\.env$/,

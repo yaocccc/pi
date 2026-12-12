@@ -29,8 +29,8 @@ export function estimateNativeCompactionTokens(
 	preparation: CompactionPreparation,
 	observedMessages?: readonly AgentMessage[],
 ): number {
-	const prefix = [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages];
-	const previousSummary = preparation.previousSummary;
+	const { messagesToSummarize, turnPrefixMessages, previousSummary } = preparation;
+	const prefix = turnPrefixMessages.length ? messagesToSummarize.concat(turnPrefixMessages) : messagesToSummarize;
 	const summaryTokens = previousSummary === undefined ? 0 : estimateTokens({
 		role: "compactionSummary", summary: previousSummary, tokensBefore: 0, timestamp: 0,
 	});
@@ -38,30 +38,30 @@ export function estimateNativeCompactionTokens(
 		return prefix.reduce((total, message) => total + estimateTokens(message), summaryTokens);
 	}
 
-	const sources = new Map<string, { count: number; tokens: number }>();
+	const sources = new Map<string, { count: number; tokens: number; seen: number; visible: number }>();
 	for (const message of prefix) {
 		const key = messageKey(message);
-		const source = sources.get(key) ?? { count: 0, tokens: 0 };
-		sources.set(key, { count: source.count + 1, tokens: source.tokens + estimateTokens(message) });
+		const source = sources.get(key) ?? { count: 0, tokens: 0, seen: 0, visible: 0 };
+		source.count++;
+		source.tokens += estimateTokens(message);
+		sources.set(key, source);
 	}
-	const visible = new Map<string, number[]>();
+	let summaries = 0;
 	for (const message of observedMessages) {
-		const key = messageKey(message);
-		const sizes = visible.get(key) ?? [];
-		sizes.push(estimateTokens(message));
-		visible.set(key, sizes);
+		if (message.role === "compactionSummary" && message.summary === previousSummary) summaries++;
+		const source = sources.get(messageKey(message));
+		const visible = estimateTokens(message);
+		if (!source) continue;
+		source.seen++;
+		source.visible += visible;
 	}
 	let tokens = 0;
 	for (const [key, source] of sources) {
-		const sizes = visible.get(key);
 		// New, omitted, rewritten or ambiguously duplicated messages prove no saving.
-		if (!sizes || sizes.length !== source.count || (key.startsWith("tool:") && source.count > 1)) continue;
+		if (source.seen !== source.count || (key.startsWith("tool:") && source.count > 1)) continue;
 		// A durable edit after the observed request may have shortened this result
 		// again. Never claim more than either the current prefix or its projection.
-		tokens += Math.min(source.tokens, sizes.reduce((total, size) => total + size, 0));
+		tokens += Math.min(source.tokens, source.visible);
 	}
-	if (previousSummary !== undefined && observedMessages.filter(
-		(message) => message.role === "compactionSummary" && message.summary === previousSummary,
-	).length === 1) tokens += summaryTokens;
-	return tokens;
+	return summaries === 1 ? tokens + summaryTokens : tokens;
 }

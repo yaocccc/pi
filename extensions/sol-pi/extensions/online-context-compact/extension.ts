@@ -10,8 +10,8 @@ import { stripVTControlCharacters } from "node:util";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import {
-	buildSessionProjection, compact, estimateTokens,
-	type ExtensionContext, type ExtensionFactory, type BoundaryResult, type SessionBoundaryDraft,
+	buildSessionProjection, compact, estimateTokens, getLatestCompactionEntry,
+	type ExtensionContext, type ExtensionFactory, type BoundaryResult, type SessionBoundaryDraft, type SessionEntry,
 } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_ECONOMICS, decideCompaction } from "./economics.ts";
 import { analyzePlanTransition, formatPlanSnapshot, parsePlanSteps, type PlanStep } from "./plan.ts";
@@ -62,9 +62,8 @@ function reminderFor(remaining: readonly PlanStep[]): string {
 	return remaining.length ? `${POST_COMPACTION_PLAN_REMINDER}\nRemaining work: ${JSON.stringify(remaining)}` : "";
 }
 
-function progressSummary(input: PlanUpdateInput, completedStepId: string): ProgressSummary | undefined {
-	const step = input.steps.find((item) => item.id === completedStepId);
-	if (!step || !input.progress) return;
+function progressSummary(input: PlanUpdateInput, step: PlanStep): ProgressSummary | undefined {
+	if (!input.progress) return;
 	return {
 		stepId: step.id, goal: step.goal,
 		filesChanged: [...input.progress.files_changed], verification: [...input.progress.verification],
@@ -109,8 +108,9 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			if (!submittedSummary) return;
 			const branch = ctx.sessionManager.getBranch();
 			const anchor = branch.findIndex(entry => entry.id === submittedSummary?.leafId);
-			const index = branch.findIndex((entry, i) => i > anchor && entry.type === "compaction" && entry.summary === submittedSummary?.summary);
-			if (anchor >= 0 && index >= 0) {
+			for (let index = anchor + 1; anchor >= 0 && index < branch.length; index++) {
+				const checkpoint = branch[index];
+				if (checkpoint.type !== "compaction" || checkpoint.summary !== submittedSummary.summary) continue;
 				// Compare the same committed history on both sides, not an old snapshot
 				// against a newer conversation. Include our continuation reminder, but no later messages.
 				let end = index + 1;
@@ -123,7 +123,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 				const estimate = (entries: typeof branch) => buildSessionProjection(entries).messages.reduce((sum, message) => sum + estimateTokens(message), 0);
 				const before = estimate(branch.slice(0, index)), after = estimate(branch.slice(0, end));
 				const metrics = {
-					version: 1, compactionId: branch[index].id, estimated: true,
+					version: 1, compactionId: checkpoint.id, estimated: true,
 					beforeTokens: before, afterTokens: after, generationMs: submittedSummary.generationMs,
 					durationMs: performance.now() - submittedSummary.startedAt,
 				};
@@ -131,7 +131,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 				// makes historical RPC views independent of ephemeral UI notifications.
 				submittedSummary = undefined;
 				pi.appendEntry(ONLINE_METRICS_ENTRY, metrics);
-				notifyFrontendEvent(pi, ctx, { name: "context.applied", data: metrics });
+				return notifyFrontendEvent(pi, ctx, { name: "context.applied", data: metrics });
 			}
 			submittedSummary = undefined;
 		};
@@ -157,10 +157,10 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 		const forgetQueuedInputs = (): void => { queuedInputs.clear(); queueUncertain = false; };
 		const identity = (ctx: ExtensionContext): string =>
 			`${ctx.sessionManager.getSessionFile()}\n${ctx.sessionManager.getSessionId()}`;
+		const clearTurn = (): void => { pending.length = 0; observed = undefined; };
 		const cancel = (): void => {
 			generation++;
-			pending = [];
-			observed = undefined;
+			clearTurn();
 			controller?.abort();
 			controller = undefined;
 			takeReady = undefined;
@@ -184,9 +184,10 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 				disabledByUs = false;
 			}
 		};
-		const tokens = (ctx: ExtensionContext): number => {
-			const branch = ctx.sessionManager.getBranch();
-			return estimateProjectedContextTokens(buildSessionProjection(branch), branch).tokens;
+		const handoff = (branch: readonly SessionEntry[]): void => {
+			const state = restoreOnlineState(branch);
+			const next = recordCompletedPlanHandoff(state);
+			if (next !== state) { cancel(); appendOnlineState(pi, next); }
 		};
 
 		registerOnlineTools(pi, {
@@ -197,17 +198,17 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 				if (!steps?.length) throw new Error("Plan must contain at least one valid step");
 				// Never trust a proposed draft: restore from the committed branch.
 				let state = restoreOnlineState(input.context.sessionManager.getBranch());
-				const transition = analyzePlanTransition(state.plan, steps);
-				const completedIds = transition.completedSteps.map((step) => step.id);
-				if (completedIds.length) {
-					state = recordBoundary(state, steps, progressSummary(input, completedIds[0]));
+				const { completedSteps, advice } = analyzePlanTransition(state.plan, steps);
+				const boundary = completedSteps.length > 0;
+				if (boundary) {
+					state = recordBoundary(state, steps, progressSummary(input, completedSteps[0]));
 					pending.push({ id: input.toolCallId, generation, session: identity(input.context) });
 				} else state = { ...state, plan: [...steps] };
 				appendOnlineState(pi, state);
 				return {
-					content: [{ type: "text", text: [formatPlanSnapshot(steps), ...transition.advice].join("\n") }],
-					details: { boundary: completedIds.length > 0, completed_step_ids: completedIds,
-						progress_recorded: completedIds.length > 0 && input.progress !== undefined,
+					content: [{ type: "text", text: [formatPlanSnapshot(steps), ...advice].join("\n") }],
+					details: { boundary, completed_step_ids: completedSteps.map(step => step.id),
+						progress_recorded: boundary && input.progress !== undefined,
 						task_status: "active", plan: steps },
 				};
 			},
@@ -224,7 +225,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			reset(); queueUncertain = true; syncTool(ctx);
 		});
 		pi.on("before_agent_start", (_event, ctx) => {
-			pending = []; observed = undefined; forgetQueuedInputs(); syncTool(ctx);
+			clearTurn(); forgetQueuedInputs(); syncTool(ctx);
 		});
 		// Queues drain inside the agent loop, before agent_end. Aborts also reach
 		// agent_end; never let an undelivered ticket survive into another run.
@@ -245,16 +246,19 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 		});
 		pi.on("turn_start", (_event, ctx) => {
 			notifyApplied(ctx);
-			pending = [];
-			observed = undefined;
+			clearTurn();
 			// Count main-agent turns as the request-horizon proxy, not transport attempts.
 			// CacheWarmer replays onPayload/before_provider_request even while streaming
 			// or awaiting our summary; only the agent lifecycle may repay OCC debt.
-			if (eligible(ctx)) appendOnlineState(pi, recordProviderRequest(restoreOnlineState(ctx.sessionManager.getBranch()), tokens(ctx)));
+			if (!eligible(ctx)) return;
+			const branch = ctx.sessionManager.getBranch();
+			const state = restoreOnlineState(branch);
+			const { tokens } = estimateProjectedContextTokens(buildSessionProjection(branch), branch);
+			appendOnlineState(pi, recordProviderRequest(state, tokens));
 		});
 		pi.on("input", (event, ctx) => {
 			const correction = event.text.startsWith("CORRECTION:");
-			if (event.streamingBehavior && eligible(ctx) && !queueUncertain) {
+			if (event.streamingBehavior && !queueUncertain && eligible(ctx)) {
 				if (event.source === "extension" || event.streamingBehavior === "steer" ||
 					correction || queuedInputs.size >= 128) {
 					forgetQueuedInputs(); queueUncertain = true;
@@ -271,35 +275,30 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			} else if (event.source !== "extension" && eligible(ctx)) {
 				// Only external user input can hand off a completed task. Tool results,
 				// boundary continuations and extension-injected prompts are not new tasks.
-				const state = restoreOnlineState(ctx.sessionManager.getBranch());
-				const next = recordCompletedPlanHandoff(state);
-				if (next !== state) { cancel(); appendOnlineState(pi, next); }
+				handoff(ctx.sessionManager.getBranch());
 			}
 			return { action: "continue" as const };
 		});
 		pi.on("message_start", (event, ctx) => {
-			if (event.message.role !== "user" || queueUncertain || !eligible(ctx)) return;
+			if (event.message.role !== "user" || queueUncertain || !queuedInputs.size || !eligible(ctx)) return;
 			const content = typeof event.message.content === "string"
 				? [{ type: "text", text: event.message.content }] : event.message.content;
 			const key = inputKey(content);
 			const queued = queuedInputs.get(key);
 			if (!queued) return;
 			queuedInputs.set(key, null);
-			if (ctx.signal?.aborted || queued.session !== identity(ctx) ||
-				!ctx.sessionManager.getBranch().some(entry => entry.id === queued.anchor)) return;
-			const state = restoreOnlineState(ctx.sessionManager.getBranch());
-			const next = recordCompletedPlanHandoff(state);
-			if (next !== state) { cancel(); appendOnlineState(pi, next); }
+			if (ctx.signal?.aborted || queued.session !== identity(ctx)) return;
+			const branch = ctx.sessionManager.getBranch();
+			if (branch.some(entry => entry.id === queued.anchor)) handoff(branch);
 		});
 		pi.on("session_before_compact", (event) => {
 			cancel();
 			// Native preparation ignores fromHook details. Carry only our native-shaped, marked lists.
-			const previous = [...event.branchEntries].reverse().find((entry) => entry.type === "compaction");
+			const previous = getLatestCompactionEntry(event.branchEntries);
 			const details = previous?.details as { preparation?: string; readFiles?: string[]; modifiedFiles?: string[] } | undefined;
-			if (details?.preparation === OCC_FILE_TRACKING) {
-				for (const path of details.readFiles ?? []) event.preparation.fileOps.read.add(path);
-				for (const path of details.modifiedFiles ?? []) event.preparation.fileOps.edited.add(path);
-			}
+			if (details?.preparation !== OCC_FILE_TRACKING) return;
+			for (const path of details.readFiles ?? []) event.preparation.fileOps.read.add(path);
+			for (const path of details.modifiedFiles ?? []) event.preparation.fileOps.edited.add(path);
 		});
 		pi.on("session_compact", (_event, ctx) => {
 			cancel();
@@ -308,24 +307,26 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 
 		pi.on("turn_end", (event, ctx) => {
 			const ready = consumeReady(ctx, event.entries, event.outcome);
-			if (ready) { pending = []; return ready; }
+			if (!pending.length) return ready;
 			const boundaries = pending;
 			pending = []; // Consume once, even on failure or a later extension dropping the drafts.
+			if (ready) return ready;
 			if (!eligible(ctx) || !ctx.model || controller || ctx.signal?.aborted || event.outcome !== "completed" ||
 				event.message.role !== "assistant" || !["stop", "toolUse"].includes(event.message.stopReason)) return;
-			if (!boundaries.some((boundary) => boundary.generation === generation && boundary.session === identity(ctx) &&
+			const session = identity(ctx);
+			if (!boundaries.some((boundary) => boundary.generation === generation && boundary.session === session &&
 				event.toolResults.some((item) => hasSuccessfulPlanResult(item, boundary.id)))) return;
 			// The native preparation MUST see real IDs, never a speculative preview tree.
 			if (event.entries.some((entry) => entry.type !== "custom")) return;
-			const state = restoreOnlineState(ctx.sessionManager.getBranch());
+			const branch = ctx.sessionManager.getBranch();
+			const state = restoreOnlineState(branch);
 			const remaining = state.plan.filter((step) => step.status !== "completed");
 			if (!remaining.length) return;
 			const local = new AbortController();
 			controller = local;
 			// Independent of a single agent run: a finished turn is not a cancelled job.
 			const modelKey = (current: ExtensionContext): string => JSON.stringify([current.model?.provider, current.model?.id, current.model?.api]);
-			const branch = ctx.sessionManager.getBranch();
-			const captured = { generation, session: identity(ctx), prefix: JSON.stringify(branch), length: branch.length,
+			const captured = { generation, session, prefix: JSON.stringify(branch), length: branch.length,
 				model: ctx.model, modelKey: modelKey(ctx) };
 			const valid = (current = ctx): boolean => {
 				// Pi can revoke ctx getters on reload/replacement. Cancellation must be
@@ -333,10 +334,12 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 				if (local.signal.aborted || generation !== captured.generation) return false;
 				try {
 					const branch = current.sessionManager.getBranch();
+					const sameLength = branch.length === captured.length;
 					return identity(current) === captured.session && current.model === captured.model &&
 						modelKey(current) === captured.modelKey &&
-						JSON.stringify(branch.slice(0, captured.length)) === captured.prefix &&
-						!branch.slice(captured.length).some(entry => ["compaction", "branch_summary", "context_edit"].includes(entry.type));
+						JSON.stringify(sameLength ? branch : branch.slice(0, captured.length)) === captured.prefix &&
+						(sameLength || !branch.slice(captured.length).some(entry =>
+							entry.type === "compaction" || entry.type === "branch_summary" || entry.type === "context_edit"));
 				} catch {
 					// SDK disposal/reload may invalidate ctx without a cancellation hook.
 					// Latch invalidity so a late rejection never reads that ctx again.

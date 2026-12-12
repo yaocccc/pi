@@ -66,7 +66,8 @@ function releaseSlot(owner: WorkerOwner): void {
 }
 
 export async function acquireSlot(limit: number, signal: AbortSignal | undefined, timeoutMs: number, owner: WorkerOwner = defaultOwner): Promise<() => void> {
-	if (signal?.aborted || owner.closed) throw new Error("Worker 在等待执行槽位时已取消");
+	const cancelled = "Worker 在等待执行槽位时已取消";
+	if (signal?.aborted || owner.closed) throw new Error(cancelled);
 	const take = () => {
 		owner.slots++;
 		let released = false;
@@ -76,28 +77,19 @@ export async function acquireSlot(limit: number, signal: AbortSignal | undefined
 	const slotWaiters = owner.waiters;
 	return await new Promise<() => void>((resolve, reject) => {
 		let settled = false;
-		const cleanup = () => {
+		const settle = (error?: string) => {
+			if (settled || (!error && owner.slots >= limit)) return;
+			settled = true;
 			const index = slotWaiters.indexOf(wake);
 			if (index >= 0) slotWaiters.splice(index, 1);
 			signal?.removeEventListener("abort", abortHandler);
 			clearTimeout(timer);
+			if (error) reject(new Error(error));
+			else resolve(take());
 		};
-		const fail = (message: string) => {
-			if (settled) return;
-			settled = true;
-			cleanup();
-			reject(new Error(message));
-		};
-		const wake = () => {
-			if (owner.closed) return fail("Worker 在等待执行槽位时已取消");
-			if (settled || owner.slots >= limit) return;
-			settled = true;
-			cleanup();
-			resolve(take());
-		};
-		const abortHandler = () => fail("Worker 在等待执行槽位时已取消");
-		const timer = setTimeout(() => fail("Worker 等待执行槽位超时"), timeoutMs);
-		timer.unref();
+		const wake = () => settle(owner.closed ? cancelled : undefined);
+		const abortHandler = () => settle(cancelled);
+		const timer = setTimeout(() => settle("Worker 等待执行槽位超时"), timeoutMs).unref();
 		slotWaiters.push(wake);
 		signal?.addEventListener("abort", abortHandler, { once: true });
 	});
@@ -125,12 +117,13 @@ export async function runPiWorker(
 	let transcript: WorkerTranscriptWriter | undefined;
 	let phase = "等待执行槽位";
 	let phaseCode: WorkerPhaseCode = "waiting_slot";
+	const snapshot = () => ({ activities: activities.map(item => ({ ...item })), ...eventProgress.snapshot() });
 	let lastEmitAt = 0;
 	const emit = (force = false) => {
 		const now = Date.now();
 		if (!force && now - lastEmitAt < 150) return;
 		lastEmitAt = now;
-		present(() => onProgress?.({ phase, phaseCode, activities: activities.map((item) => ({ ...item })), ...eventProgress.snapshot(), actualModel: undefined, transcript: transcript ? { ...transcript.descriptor } : undefined }));
+		present(() => onProgress?.({ phase, phaseCode, ...snapshot(), actualModel: undefined, transcript: transcript ? { ...transcript.descriptor } : undefined }));
 	};
 	const setPhase = (code: WorkerPhaseCode, value: string, status: WorkerUiActivityStatus = "running") => {
 		phase = value;
@@ -150,7 +143,7 @@ export async function runPiWorker(
 		return {
 			exitCode: 1, stderr: "", assistantText: "", errorMessage, aborted: !timedOut, timedOut,
 			termination: { stage, code: source, source, parentPid: process.pid, ownerId: owner.id },
-			truncated: false, activities: activities.map(item => ({ ...item })), ...eventProgress.snapshot(),
+			truncated: false, ...snapshot(),
 		};
 	}
 
@@ -192,8 +185,7 @@ export async function runPiWorker(
 			let stop: "cleanup" | "cancelled" | "timed_out" | "output" | undefined;
 			let settled = false;
 			let stdoutBytes = 0;
-			let forceKillTimer: NodeJS.Timeout | undefined;
-			let forceSettleTimer: NodeJS.Timeout | undefined;
+			let escalationTimer: NodeJS.Timeout | undefined;
 			let groupCheckTimer: NodeJS.Timeout | undefined;
 			let closedCode: number | undefined;
 			let timeout: NodeJS.Timeout | undefined;
@@ -219,9 +211,8 @@ export async function runPiWorker(
 				if (settled) return;
 				settled = true;
 				clearTimeout(timeout);
-				if (forceKillTimer) clearTimeout(forceKillTimer);
-				if (forceSettleTimer) clearTimeout(forceSettleTimer);
-				if (groupCheckTimer) clearTimeout(groupCheckTimer);
+				clearTimeout(escalationTimer);
+				clearTimeout(groupCheckTimer);
 				signal?.removeEventListener("abort", abortHandler);
 				if (childClosed) forgetChild(owner, child);
 				const aborted = stop === "cancelled", timedOut = stop === "timed_out";
@@ -236,17 +227,29 @@ export async function runPiWorker(
 				}
 				appendUiActivity(activities, { id: "phase:finished", type: "phase", phaseCode, status: outcome === "completed" ? "completed" : "failed", label: phase, detail: errorMessage, at: Date.now() });
 				emit(true);
-				resolve({ transcript: transcript ? { ...transcript.descriptor } : undefined, exitCode, stderr: stderr.slice(-16_384), assistantText, actualProvider, actualModel, stopReason, errorMessage, termination: diagnostic, aborted, timedOut, truncated, activities: activities.map((item) => ({ ...item })), ...eventProgress.snapshot() });
+				resolve({ transcript: transcript ? { ...transcript.descriptor } : undefined, exitCode, stderr: stderr.slice(-16_384), assistantText, actualProvider, actualModel, stopReason, errorMessage, termination: diagnostic, aborted, timedOut, truncated, ...snapshot() });
 			};
+			// Windows retains the existing direct-child-only termination limitation.
+			const groupMayBeActive = () => process.platform !== "win32" && child.pid && processGroupActive(child.pid) !== false;
 			const checkClosedGroup = () => {
 				if (settled || closedCode === undefined) return;
-				// Windows retains the existing direct-child-only termination limitation.
-				if (process.platform === "win32" || !child.pid || processGroupActive(child.pid) === false) {
-					finish(closedCode);
-					return;
-				}
-				groupCheckTimer = setTimeout(checkClosedGroup, 100);
+				if (!groupMayBeActive()) return finish(closedCode);
 				// Keep the cleanup alive even when the group leader closed all its pipes.
+				groupCheckTimer = setTimeout(checkClosedGroup, 100);
+			};
+			const startCleanup = () => {
+				killProcessTree(child, "SIGTERM");
+				escalationTimer = setTimeout(() => {
+					if (settled) return;
+					killProcessTree(child, "SIGKILL");
+					escalationTimer = setTimeout(() => {
+						if (settled) return;
+						errorMessage = `${errorMessage ?? "Worker 子进程终止失败"} [cleanup=${closedCode === undefined ? "FORCE_SETTLE_NO_CLOSE" : "FORCE_SETTLE_GROUP_UNCONFIRMED"}]`;
+						// SIGKILL was sent to the original PGID. Bound unknown/unreapable
+						// groups by the existing force-settle window, never extend grace.
+						finish(1, closedCode !== undefined);
+					}, WORKER_FORCE_SETTLE_MS).unref();
+				}, WORKER_TERMINATE_GRACE_MS).unref();
 			};
 			const terminate = (reason: "abort" | "timeout" | "output" | "owner_shutdown" | "cleanup") => {
 				if (settled || (stop && stop !== "cleanup")) return;
@@ -259,32 +262,15 @@ export async function runPiWorker(
 					diagnostic ??= { stage: "process", code: source, source, parentPid: process.pid, workerPid: child.pid, ownerId: owner.id };
 					errorMessage ||= `Worker 已终止 [source=${source} parent=${process.pid} worker=${child.pid ?? "unknown"} owner=${owner.id}]`;
 				}
-				const reportStop = () => {
-					switch (stop) {
-						case "cleanup": return setPhase("cleanup", "清理子进程");
-						case "cancelled": return setPhase("cancelling", "正在取消", "failed");
-						case "timed_out": return setPhase("terminating_timeout", "正在终止超时任务", "failed");
-						case "output": return setPhase("terminating_output", "正在终止超限输出", "failed");
-					}
-				};
 				// A cancellation during normal cleanup changes the result, not its fixed grace.
-				if (alreadyCleaning) { reportStop(); return; }
-				killProcessTree(child, "SIGTERM");
-				forceKillTimer = setTimeout(() => {
-					if (settled) return;
-					killProcessTree(child, "SIGKILL");
-					forceSettleTimer = setTimeout(() => {
-						if (settled) return;
-						errorMessage = `${errorMessage ?? "Worker 子进程终止失败"} [cleanup=${closedCode === undefined ? "FORCE_SETTLE_NO_CLOSE" : "FORCE_SETTLE_GROUP_UNCONFIRMED"}]`;
-						// SIGKILL was sent to the original PGID. Bound unknown/unreapable
-						// groups by the existing force-settle window, never extend grace.
-						finish(1, closedCode !== undefined);
-					}, WORKER_FORCE_SETTLE_MS);
-					forceSettleTimer.unref();
-				}, WORKER_TERMINATE_GRACE_MS);
-				forceKillTimer.unref();
 				// Install cleanup before notifying presentation code (including reentrancy).
-				reportStop();
+				if (!alreadyCleaning) startCleanup();
+				switch (stop) {
+					case "cleanup": return setPhase("cleanup", "清理子进程");
+					case "cancelled": return setPhase("cancelling", "正在取消", "failed");
+					case "timed_out": return setPhase("terminating_timeout", "正在终止超时任务", "failed");
+					case "output": return setPhase("terminating_output", "正在终止超限输出", "failed");
+				}
 			};
 			const abortHandler = () => terminate("abort");
 			owner.stops.set(child, () => terminate("owner_shutdown"));
@@ -292,53 +278,45 @@ export async function runPiWorker(
 			// Standalone callers retain the independent process deadline by default.
 			if (!control?.managedTimeout) timeout = setTimeout(() => terminate("timeout"), Math.max(1, deadline - Date.now()));
 			if (signal?.aborted) abortHandler(); else signal?.addEventListener("abort", abortHandler, { once: true });
-			const processEvent = (event: any) => {
-				if (!event || typeof event !== "object" || typeof event.type !== "string") throw new Error("invalid worker event");
-				transcript?.record(event);
-				if (event.type === "message_end" && event.message?.role === "assistant") {
-					assistantText = extractText(event.message);
-					actualProvider = event.message.provider || actualProvider;
-					actualModel = event.message.model || actualModel;
-					stopReason = event.message.stopReason;
-					attemptError = event.message.errorMessage || (stopReason === "error" || stopReason === "aborted" ? `Assistant ${stopReason}` : undefined);
-				}
-				eventProgress.record(event);
-			};
 			const processLine = (line: string) => {
 				try {
-					const record = JSON.parse(line);
-					processEvent(record);
+					const event = JSON.parse(line);
+					if (!event || typeof event !== "object" || typeof event.type !== "string") throw new Error("invalid worker event");
+					transcript?.record(event);
+					if (event.type === "message_end" && event.message?.role === "assistant") {
+						const message = event.message;
+						assistantText = extractText(message);
+						actualProvider = message.provider || actualProvider;
+						actualModel = message.model || actualModel;
+						stopReason = message.stopReason;
+						attemptError = message.errorMessage || (stopReason === "error" || stopReason === "aborted" ? `Assistant ${stopReason}` : undefined);
+					}
+					eventProgress.record(event);
 				} catch { errorMessage ||= "Worker 协议事件无效"; transcript?.incomplete("protocol_error"); }
 			};
-			child.stdout!.on("data", (chunk: Buffer) => {
+			child.stdout.on("data", (chunk: Buffer) => {
 				if (settled) return;
 				stdoutBytes += chunk.length;
-				if (stdoutBytes > MAX_WORKER_STDOUT_BYTES) {
-					errorMessage = `Worker 事件流超过 ${MAX_WORKER_STDOUT_BYTES} 字节安全上限`;
-					truncated = true;
-					terminate("output");
-					return;
-				}
-				if (!stdoutLines.write(chunk, processLine)) {
-					errorMessage = `Worker 协议行超过 ${MAX_WORKER_EVENT_LINE_BYTES} 字节安全上限`;
-					truncated = true;
-					terminate("output");
-				}
+				if (stdoutBytes > MAX_WORKER_STDOUT_BYTES) errorMessage = `Worker 事件流超过 ${MAX_WORKER_STDOUT_BYTES} 字节安全上限`;
+				else if (!stdoutLines.write(chunk, processLine)) errorMessage = `Worker 协议行超过 ${MAX_WORKER_EVENT_LINE_BYTES} 字节安全上限`;
+				else return;
+				truncated = true;
+				terminate("output");
 			});
-			child.stderr!.on("data", (chunk: Buffer) => { stderr = `${stderr}${chunk.toString("utf8")}`.slice(-65_536); });
-			(child as any).on("error", (error: Error) => {
-				forgetChild(owner, child);
-				diagnostic ??= { stage: "spawn", code: (error as NodeJS.ErrnoException).code ?? "SPAWN_ERROR", source: "spawn", parentPid: process.pid, workerPid: child.pid, ownerId: owner.id };
+			child.stderr.on("data", (chunk: Buffer) => { stderr = `${stderr}${chunk.toString("utf8")}`.slice(-65_536); });
+			child.on("error", (error: NodeJS.ErrnoException) => {
+				if (settled) return forgetChild(owner, child);
+				diagnostic ??= { stage: "spawn", code: error.code ?? "SPAWN_ERROR", source: "spawn", parentPid: process.pid, workerPid: child.pid, ownerId: owner.id };
 				errorMessage ||= `Worker spawn failed [code=${diagnostic.code} parent=${process.pid} owner=${owner.id}]: ${error.message}`;
 				finish(1);
 			});
 			const reapDescendants = () => {
-				if (!settled && !stop && process.platform !== "win32" && child.pid && processGroupActive(child.pid) !== false) terminate("cleanup");
+				if (!settled && !stop && groupMayBeActive()) terminate("cleanup");
 			};
 			// Descendants can hold inherited output pipes open after the leader exits,
 			// so waiting for "close" before starting cleanup would deadlock until timeout.
 			child.on("exit", reapDescendants);
-			(child as any).on("close", (code: number | null, exitSignal: NodeJS.Signals | null) => {
+			child.on("close", (code, exitSignal) => {
 				if (settled) { forgetChild(owner, child); return; }
 				closedCode = code ?? 1;
 				if (code !== 0 && !diagnostic) {
@@ -361,23 +339,23 @@ export async function runPiWorker(
 }
 
 export function parseStructuredResult(text: string): Record<string, any> | null {
-	const cleaned = text.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+	let cleaned = text.trim().replace(/^```(?:json)?\s*/i, "");
+	// Check the fence first: an unanchored whitespace prefix can rescan a long run quadratically.
+	if (cleaned.endsWith("```")) cleaned = cleaned.slice(0, -3).trimEnd();
 	try {
 		const parsed = JSON.parse(cleaned);
 		return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
 	} catch {
 		const start = cleaned.indexOf("{");
 		const end = cleaned.lastIndexOf("}");
-		if (start >= 0 && end > start) {
-			try { return JSON.parse(cleaned.slice(start, end + 1)); } catch { return null; }
-		}
-		return null;
+		if (start < 0 || end <= start || (start === 0 && end === cleaned.length - 1)) return null;
+		try { return JSON.parse(cleaned.slice(start, end + 1)); } catch { return null; }
 	}
 }
 
 export function isBlockedFailure(child: ChildResult): boolean {
-	const text = `${child.stderr}\n${child.errorMessage ?? ""}\n${child.assistantText}`;
-	return /(permission denied|unauthorized|authentication|not found|no such file|command not found|missing dependency|external service|network is unreachable|allowedpaths|git 工作区|权限|认证|不存在|缺少依赖)/i.test(text);
+	const blocked = /permission denied|unauthorized|authentication|not found|no such file|command not found|missing dependency|external service|network is unreachable|allowedpaths|git 工作区|权限|认证|不存在|缺少依赖/i;
+	return blocked.test(child.stderr) || blocked.test(child.errorMessage ?? "") || blocked.test(child.assistantText);
 }
 
 export function baseExecution(task: WorkerTask, route: Route | null, attempt: number, warnings: string[]) {
@@ -448,47 +426,47 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	// Evaluate overlap after the snapshot delta: the scheduler mutates this
 	// execution context when a sibling starts after this task.
 	const attribution = attributeChangedFiles(task, ctx.cwd, delta.changed, hadConcurrentWriter());
-	const actualMismatch = Boolean(child.actualProvider && child.actualModel && `${child.actualProvider}/${child.actualModel}` !== route.modelId);
-	let status: "completed" | "blocked" | "failed" = parsed?.status === "completed" || parsed?.status === "blocked" || parsed?.status === "failed" ? parsed.status : "failed";
-	const risks = Array.isArray(parsed?.risks) ? [...parsed.risks] : [];
+	const actualModel = child.actualProvider && child.actualModel ? `${child.actualProvider}/${child.actualModel}` : route.modelId;
+	const actualMismatch = actualModel !== route.modelId;
+	let status: "completed" | "blocked" | "failed" = parsed?.status === "completed" || parsed?.status === "blocked" ? parsed.status : "failed";
+	const list = (value: unknown) => Array.isArray(value) ? value : [];
+	const risks = [...list(parsed?.risks)];
 	if (deltaError) { risks.push(deltaError); status = "failed"; }
 	const overlapRisk = concurrentAttributionRisk(attribution);
 	if (overlapRisk) risks.unshift(overlapRisk);
 	if (child.aborted || child.timedOut || child.exitCode !== 0 || child.errorMessage || !parsed || actualMismatch) status = isBlockedFailure(child) ? "blocked" : "failed";
-	if (actualMismatch) risks.push(`实际模型 ${child.actualProvider}/${child.actualModel} 与请求 ${route.modelId} 不一致`);
+	if (actualMismatch) risks.push(`实际模型 ${actualModel} 与请求 ${route.modelId} 不一致`);
 	if (child.truncated) risks.push("Worker 事件输出超过上限，已截断");
 	const summary = Array.isArray(parsed?.summary) ? parsed.summary : [child.aborted ? "Worker 已取消" : child.timedOut ? "Worker 超时" : child.errorMessage || child.stderr || "Worker 未返回可解析 JSON"];
 	let failure: ReturnType<typeof failureDetails> | undefined;
 	if (status !== "completed") {
-		const category = child.aborted ? "cancelled"
-			: child.timedOut ? "timeout"
-				: actualMismatch ? "model_mismatch"
-					: status === "blocked" ? "worker_blocked"
-						: child.truncated ? "protocol_output_limit"
-							: child.exitCode !== 0 ? "process_exit"
-								: child.errorMessage ? "runtime_error"
-									: !parsed ? "invalid_result" : deltaError ? "workspace_delta" : "worker_failed";
-		const reason = category === "model_mismatch" ? `实际模型与请求不一致: ${child.actualProvider}/${child.actualModel}`
-			: category === "cancelled" ? child.errorMessage ?? "Worker 已取消"
-				: category === "timeout" ? child.errorMessage ?? "Worker 超时"
-					: category === "workspace_delta" ? deltaError!
-					: String(child.errorMessage ?? summary[0] ?? child.stderr ?? "Worker 执行失败");
-		failure = failureDetails(category, reason);
+		const failed = (category: string, reason?: string) =>
+			failureDetails(category, reason ?? String(child.errorMessage ?? summary[0] ?? child.stderr ?? "Worker 执行失败"));
+		if (child.aborted) failure = failed("cancelled", child.errorMessage ?? "Worker 已取消");
+		else if (child.timedOut) failure = failed("timeout", child.errorMessage ?? "Worker 超时");
+		else if (actualMismatch) failure = failed("model_mismatch", `实际模型与请求不一致: ${actualModel}`);
+		else if (status === "blocked") failure = failed("worker_blocked");
+		else if (child.truncated) failure = failed("protocol_output_limit");
+		else if (child.exitCode !== 0) failure = failed("process_exit");
+		else if (child.errorMessage) failure = failed("runtime_error");
+		else if (!parsed) failure = failed("invalid_result");
+		else if (deltaError) failure = failed("workspace_delta", deltaError);
+		else failure = failed("worker_failed");
 	}
 	return {
 		status,
 		transcript: child.transcript,
-		execution: { ...baseExecution(task, route, 1, warnings), actual_model_id: child.actualProvider && child.actualModel ? `${child.actualProvider}/${child.actualModel}` : route.modelId, actual_thinking: route.thinking, usage: child.usage, exit_code: child.exitCode, timed_out: child.timedOut, cancelled: child.aborted, termination: child.termination },
+		execution: { ...baseExecution(task, route, 1, warnings), actual_model_id: actualModel, actual_thinking: route.thinking, usage: child.usage, exit_code: child.exitCode, timed_out: child.timedOut, cancelled: child.aborted, termination: child.termination },
 		failure,
 		summary,
 		changed_files: attribution.changedFiles,
-		validation: Array.isArray(parsed?.validation) ? parsed.validation : [],
-		acceptance: Array.isArray(parsed?.acceptance) ? parsed.acceptance : [],
-		findings: Array.isArray(parsed?.findings) ? parsed.findings : [],
+		validation: list(parsed?.validation),
+		acceptance: list(parsed?.acceptance),
+		findings: list(parsed?.findings),
 		risks,
-		out_of_scope: Array.isArray(parsed?.out_of_scope) ? parsed.out_of_scope : [],
+		out_of_scope: list(parsed?.out_of_scope),
 		// No host placeholder; failure.next_action already carries the failure guidance.
-		recommended_next_action: Array.isArray(parsed?.recommended_next_action) ? parsed.recommended_next_action : [],
+		recommended_next_action: list(parsed?.recommended_next_action),
 	};
 }
 export function beginWorkerShutdown(owner: WorkerOwner = defaultOwner): void {

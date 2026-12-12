@@ -51,46 +51,34 @@ export function writeRoutingConfig(filePath: string, config: RoutingConfig): voi
 	fs.renameSync(temp, filePath);
 }
 
-/** The former fast preset: removed from a legacy file rather than failing it.
- * Only valid modes are cleaned; an unknown mode is left intact for validation to reject. */
-function dropLegacyFast(config: unknown): boolean {
-	if (!config || typeof config !== "object") return false;
-	const record = config as { fast?: unknown; overrides?: unknown };
-	let dropped = "fast" in record;
-	delete record.fast;
-	if (record.overrides && typeof record.overrides === "object" && !Array.isArray(record.overrides)) {
-		for (const [mode, routes] of Object.entries(record.overrides as Record<string, unknown>)) {
-			if (!(MODES as readonly string[]).includes(mode) || !routes || typeof routes !== "object" || !("fast" in routes)) continue;
-			delete (routes as { fast?: unknown }).fast;
-			dropped = true;
-			if (Object.keys(routes).length === 0) delete (record.overrides as Record<string, unknown>)[mode];
+/** Clean the removed fast preset only in known modes. Former external CLI
+ * routes must still be rejected, including in otherwise invalid overrides. */
+function migrateRoutes(config: Record<string, unknown>): boolean {
+	let droppedFast = "fast" in config;
+	delete config.fast;
+	let droppedBackend = false;
+	function stripBackend(field: string, route: unknown) {
+		if (!route || typeof route !== "object" || !("backend" in route)) return;
+		if (route.backend !== "pi") throw new Error(`worker-settings.json 的 ${field}.backend 为 ${String(route.backend)}：Worker 已仅支持 pi，请改为 pi 可用的 provider/model 并删除 backend`);
+		delete route.backend;
+		droppedBackend = true;
+	}
+	for (const preset of PRESETS) stripBackend(preset, config[preset]);
+	const overrides = config.overrides;
+	if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
+		for (const [mode, routes] of Object.entries(overrides as Record<string, unknown>)) {
+			if (!routes || typeof routes !== "object") continue;
+			if ((MODES as readonly string[]).includes(mode) && "fast" in routes) {
+				delete routes.fast;
+				droppedFast = true;
+				if (!Object.keys(routes).length) Reflect.deleteProperty(overrides, mode);
+			}
+			if (Array.isArray(routes)) continue;
+			for (const [preset, route] of Object.entries(routes)) stripBackend(`overrides.${mode}.${preset}`, route);
 		}
-		if (dropped && Object.keys(record.overrides).length === 0) delete record.overrides;
+		if (droppedFast && !Object.keys(overrides).length) delete config.overrides;
 	}
-	return dropped;
-}
-
-/** Removes the legacy explicit `backend: "pi"` from preset and override routes.
- * Former external CLI routes are rejected; their models are not pi registry ids. */
-function dropLegacyBackend(config: unknown): boolean {
-	if (!config || typeof config !== "object") return false;
-	const record = config as Record<string, unknown>;
-	const routes: Array<[string, unknown]> = PRESETS.map((preset) => [preset, record[preset]]);
-	if (record.overrides && typeof record.overrides === "object" && !Array.isArray(record.overrides)) {
-		for (const [mode, items] of Object.entries(record.overrides as Record<string, unknown>)) {
-			if (!items || typeof items !== "object" || Array.isArray(items)) continue;
-			for (const [preset, route] of Object.entries(items)) routes.push([`overrides.${mode}.${preset}`, route]);
-		}
-	}
-	let dropped = false;
-	for (const [field, route] of routes) {
-		if (!route || typeof route !== "object" || !("backend" in route)) continue;
-		const backend = (route as { backend?: unknown }).backend;
-		if (backend !== "pi") throw new Error(`worker-settings.json 的 ${field}.backend 为 ${String(backend)}：Worker 已仅支持 pi，请改为 pi 可用的 provider/model 并删除 backend`);
-		delete (route as { backend?: unknown }).backend;
-		dropped = true;
-	}
-	return dropped;
+	return droppedFast || droppedBackend;
 }
 
 function normalizeConfig(raw: unknown) {
@@ -102,8 +90,7 @@ function normalizeConfig(raw: unknown) {
 		delete expanded[field];
 		migrate = true;
 	}
-	if (dropLegacyFast(expanded)) migrate = true;
-	if (dropLegacyBackend(expanded)) migrate = true;
+	if (migrateRoutes(expanded)) migrate = true;
 	const config = { ...DEFAULT_OPTIONS, ...expanded } as RoutingConfig;
 	config.maxConcurrentWorkers = Math.max(1, Math.min(16, Number(config.maxConcurrentWorkers) || 3));
 	config.defaultTimeoutMs = Math.max(1_000, Math.min(3_600_000, Number(config.defaultTimeoutMs) || 900_000));
@@ -134,11 +121,10 @@ export function splitModelId(full: string): { provider: string; id: string } | n
 
 export function supportedThinking(model: Model<any>): Thinking[] {
 	if (!model.reasoning) return ["off"];
-	const map = (model as Model<any> & { thinkingLevelMap?: Record<string, string | null> }).thinkingLevelMap ?? {};
-	const levels: Thinking[] = ["off", "minimal", "low", "medium", "high"];
-	if (typeof map.xhigh === "string") levels.push("xhigh");
-	if (typeof map.max === "string") levels.push("max");
-	return levels.filter((level) => map[level] !== null);
+	const map = model.thinkingLevelMap;
+	return THINKING_LEVELS.filter(level => level === "xhigh" || level === "max"
+		? typeof map?.[level] === "string"
+		: map?.[level] !== null);
 }
 
 export function loadRoutingConfig(options: { allowMissing?: boolean } = {}): { config: RoutingConfig; warnings: string[]; path: string } {
@@ -192,7 +178,7 @@ export function validateTask(task: WorkerTask, baseCwd: string): string[] {
 	}
 	for (const [label, patterns] of [["allowedPaths", task.allowedPaths], ["forbiddenPaths", task.forbiddenPaths]] as const) {
 		for (const pattern of patterns ?? []) {
-			if (!pattern.trim() || path.isAbsolute(pattern) || pattern.split(/[\\/]+/).includes("..")) {
+			if (!pattern.trim() || path.isAbsolute(pattern) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(pattern)) {
 				errors.push(`${label} 只能包含 cwd 下的相对路径或 glob: ${pattern}`);
 				continue;
 			}
@@ -201,14 +187,12 @@ export function validateTask(task: WorkerTask, baseCwd: string): string[] {
 			const normalized = pattern.replaceAll("\\", "/").replace(/^\.\/+/, "");
 			if (/[*?]/.test(normalized)) continue;
 			const literal = normalized.replace(/\/+$/, "") || ".";
-			let existingDirectory = false;
-			if (cwd) {
-				try { existingDirectory = fs.statSync(path.resolve(cwd, literal)).isDirectory(); }
-				catch { /* An absent bare path may be an exact new file. */ }
+			if (!normalized.endsWith("/")) {
+				try {
+					if (!cwd || !fs.statSync(path.resolve(cwd, literal), { throwIfNoEntry: false })?.isDirectory()) continue;
+				} catch { continue; } // An absent bare path may be an exact new file.
 			}
-			if (normalized.endsWith("/") || existingDirectory) {
-				errors.push(`${label} 目录声明 ${pattern} 只匹配精确路径，不匹配子文件；如需目录后代，请改为 ${literal}/**（相对 task.cwd）`);
-			}
+			errors.push(`${label} 目录声明 ${pattern} 只匹配精确路径，不匹配子文件；如需目录后代，请改为 ${literal}/**（相对 task.cwd）`);
 		}
 	}
 	return errors;

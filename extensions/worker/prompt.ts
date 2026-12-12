@@ -12,17 +12,18 @@ export function workerPromptBody(mode: WorkerMode): string {
 	}).join("\n\n");
 }
 
-const RESULT_FORMAT = {
+const RESULT_FORMAT = JSON.stringify({
 	status: "completed | blocked | failed",
 	summary: ["结论与限制，勿重复验证结果"],
 	validation: [{ command: "命令", result: "passed | failed | not_run", details: "简要证据" }],
 	acceptance: [{ criterion: "验收条件", result: "passed | failed | uncertain", evidence: "证据" }],
 	findings: [], risks: [], out_of_scope: [], recommended_next_action: [],
-};
+});
 
 /** Only send task context; route metadata and Git-derived changed_files are host-owned. */
 export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | null): string {
-	const existing = before ? [...before.statusPaths].map((item) => path.relative(before.cwd, path.join(before.gitRoot, item)).replaceAll("\\", "/")) : [];
+	const existing = before ? Array.from(before.statusPaths, item =>
+		path.relative(before.cwd, path.join(before.gitRoot, item)).replaceAll("\\", "/")) : [];
 	const contract: Record<string, unknown> = {
 		mode: task.mode,
 		sessionMode: task.sessionMode,
@@ -35,5 +36,5 @@ export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | nu
 		if (task[key]?.length) contract[key] = task[key];
 	}
 	if (existing.length) contract.preExistingUserChanges = existing;
-	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终仅返回下列 JSON，空数组可省略，changed_files 由宿主计算；不输出隐藏思考或完整日志：\n${JSON.stringify(RESULT_FORMAT)}`;
+	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终仅返回下列 JSON，空数组可省略，changed_files 由宿主计算；不输出隐藏思考或完整日志：\n${RESULT_FORMAT}`;
 }

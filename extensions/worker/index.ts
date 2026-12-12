@@ -63,15 +63,9 @@ const respond = <T>(text: string, details: T) => ({ content: [{ type: "text" as 
 export function batchUiSnapshot(batch: Batch): WorkerUiDetails {
 	const details = sanitizeUiDetails(batch.ui);
 	details.batchId = batch.id;
-	// Opaque Pi routing IDs are metadata, not user text: never redact or truncate them.
+	// sanitizeUiDetails already detaches transcripts and preserves opaque Pi routing IDs.
 	details.originToolCallId = batch.ui.originToolCallId;
-	for (let i = 0; i < details.tasks.length; i++) {
-		const transcript = batch.ui.tasks[i].transcript;
-		if (transcript) details.tasks[i].transcript = { ...transcript };
-	}
-	details.controlErrors = batch.ui.controlErrors?.map((error, index) => ({
-		toolCallId: error.toolCallId, message: details.controlErrors![index].message,
-	}));
+	details.controlErrors = details.controlErrors?.map(({ toolCallId, message }) => ({ toolCallId, message }));
 	details.snapshotAt = Date.now();
 	return details;
 }
@@ -79,7 +73,7 @@ export function batchUiSnapshot(batch: Batch): WorkerUiDetails {
 /** Keep IDs/control state outside result compression so truncation cannot strand a batch. */
 export function batchResponse(batch: Batch) {
 	// The serialized payload is also exposed in UI details: never share runtime results.
-	const results = batch.tasks.map((task) => structuredClone(task.result ?? { status: task.state }));
+	const results = batch.tasks.map(({ result, state }) => result == null ? { status: state } : structuredClone(result));
 	const resultPayload = { status: results.every((item) => item.status === "completed") ? "completed" : "partial", results };
 	// A finished batch is completed/partial, never running/cancelling: status alone marks it done.
 	const envelope = batch.finished ? { batchId: batch.id, status: resultPayload.status, result: null } : {
@@ -119,12 +113,13 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		};
 	});
 	let stopped = false;
-	const createSession = (branch: readonly any[] = [], awaitingHistory = false) => {
-		const history = workerBranchSnapshots(branch);
-		const persisted = new Map<string, string>();
+	const createSession = (branch?: readonly unknown[]) => {
+		let history = branch && workerBranchSnapshots(branch);
+		const persisted = new Map<Batch, { fingerprint: string; finished: boolean; errors: WorkerUiDetails["controlErrors"] }>();
 		const listeners = new Set<(change: WorkerStateChange) => void>();
 		let closed = false;
 		const publish = (change: WorkerStateChange) => {
+			if (!listeners.size) return;
 			const snapshot = Object.freeze({ ...change });
 			for (const listener of listeners) present(() => listener(snapshot));
 		};
@@ -132,26 +127,33 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			publish({ type: "changed" });
 			if (stopped) return; // Never append old-session cleanup into a newly selected branch.
 			for (const batch of runtime.batches.values()) {
-				const fingerprint = JSON.stringify([batch.tasks.map((t) => [t.state, t.result?.status]), batch.ui.controlErrors]);
-				if (persisted.get(batch.id) === fingerprint) continue;
-				persisted.set(batch.id, fingerprint);
+				const previous = persisted.get(batch);
+				const errors = batch.ui.controlErrors;
+				// Finished tasks are immutable; only a control error can replace their snapshot.
+				if (previous?.finished && previous.errors === errors) continue;
+				const fingerprint = JSON.stringify([batch.tasks.map((t) => [t.state, t.result?.status]), errors]);
+				if (previous?.fingerprint === fingerprint) {
+					previous.errors = errors;
+					continue;
+				}
+				persisted.set(batch, { fingerprint, finished: batch.finished, errors });
 				pi.appendEntry?.(WORKER_SNAPSHOT_ENTRY, batchUiSnapshot(batch));
 			}
 		});
 		const view: WorkerSessionView = {
-			get awaitingHistory() { return awaitingHistory; },
+			get awaitingHistory() { return !history; },
 			get closed() { return closed; },
 			lookup(id) { const batch = runtime.batches.get(id); return batch ? batchUiSnapshot(batch) : undefined; },
-			history(id) { const snapshot = history.get(id); return snapshot ? structuredClone(snapshot) : undefined; },
+			history(id) { const snapshot = history?.get(id); return snapshot ? structuredClone(snapshot) : undefined; },
 			subscribe(listener) { if (!closed) listeners.add(listener); return () => { listeners.delete(listener); }; },
 		};
-		return { runtime, view, history, publish, processes: createWorkerOwner(),
-			bindHistory() { awaitingHistory = false; publish({ type: "history" }); },
+		return { runtime, view, publish, processes: createWorkerOwner(),
+			bindHistory(entries: readonly unknown[]) { history = workerBranchSnapshots(entries); publish({ type: "history" }); },
 			close() { closed = true; publish({ type: "closed" }); listeners.clear(); },
 		};
 	};
 	const transcripts = new WorkerTranscriptReader(agentDir);
-	let session = createSession([], true);
+	let session = createSession();
 	registerSessionActivity(pi, "Worker", () => session.runtime.busy ? "tasks are running, queued, or cleaning up" : undefined);
 	registerCapability<WorkerCapability>(pi, WORKER_CAPABILITY, {
 		readTranscript: (request) => transcripts.read(request),
@@ -189,8 +191,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		// beforeSessionStart may already have built/rendered the original cards.
 		// Hydrate that initial owner only; real session replacements still freeze it.
 		initialized = true;
-		for (const [id, details] of workerBranchSnapshots(ctx.sessionManager.getBranch())) session.history.set(id, details);
-		session.bindHistory();
+		session.bindHistory(ctx.sessionManager.getBranch());
 	});
 	pi.on("session_tree", restart);
 	pi.registerTool({
@@ -200,20 +201,29 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		parameters: InputSchema,
 		async execute(toolCallId, input: WorkerToolInput, signal, onUpdate, ctx) {
 			const invocationSession = session;
-			const fail = (error: unknown): never => {
-				const batch = input?.batchId && invocationSession.runtime.batches.get(input.batchId);
-				if (batch && invocationSession === session && batch.ui.originToolCallId) {
-					batch.ui.controlErrors = [...(batch.ui.controlErrors ?? []), { toolCallId, message: error instanceof Error ? error.message : String(error) }].slice(-32);
-					invocationSession.runtime.changed();
-					invocationSession.publish({ type: "batch", batchId: batch.id });
-				}
-				throw error; // Still a genuine model-facing tool error, never a successful result.
-			};
+			const owner = invocationSession.runtime; // Session replacement must not redirect old callbacks.
 			try {
 				validateWorkerInput(input);
 				if (stopped) throw new Error("Worker 会话已关闭");
-			} catch (error) { fail(error); }
-			const activeStartError = (owner: WorkerRuntime) => {
+				if (input.batchId !== undefined) {
+					const batch = owner.get(input.batchId);
+					// A pre-aborted continuation must not leave orphan work.
+					if (signal?.aborted) owner.cancel(batch.id, "Worker 调用已取消", "invocation_abort");
+					else if (input.cancel) owner.cancel(batch.id);
+					await owner.wait(batch.id, signal);
+					return batchResponse(batch);
+				}
+			} catch (error) {
+				const batch = input?.batchId && owner.batches.get(input.batchId);
+				if (batch && invocationSession === session && batch.ui.originToolCallId) {
+					batch.ui.controlErrors = [...(batch.ui.controlErrors ?? []), { toolCallId, message: error instanceof Error ? error.message : String(error) }].slice(-32);
+					owner.changed();
+					invocationSession.publish({ type: "batch", batchId: batch.id });
+				}
+				throw error; // Still a genuine model-facing tool error, never a successful result.
+			}
+			const activeStartError = () => {
+				if (!owner.busy) return;
 				const active = [...owner.batches.values()].find((batch) => !batch.finished);
 				if (!active) return undefined;
 				const error = {
@@ -223,18 +233,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				};
 				return respond(JSON.stringify(error, null, 2), error);
 			};
-			if (input.batchId !== undefined) {
-				try {
-					const owner = session.runtime;
-					const batch = owner.get(input.batchId);
-					// A pre-aborted continuation must not leave orphan work.
-					if (signal?.aborted) owner.cancel(batch.id, "Worker 调用已取消", "invocation_abort");
-					else if (input.cancel) owner.cancel(batch.id);
-					await owner.wait(batch.id, signal);
-					return batchResponse(batch);
-				} catch (error) { return fail(error); }
-			}
-			const blocked = activeStartError(session.runtime);
+			const blocked = activeStartError();
 			if (blocked) return blocked;
 			const tasks = input.tasks!;
 			const taskErrors = tasks.map((task) => validateTask(task, ctx.cwd));
@@ -253,7 +252,6 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				return respond(JSON.stringify(error), error);
 			}
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });
-			const owner = session.runtime; // Session replacement must not redirect old callbacks.
 			let toolActive = true;
 			const uiDetails: WorkerUiDetails = {
 				kind: "worker-ui", originToolCallId: toolCallId, startedAt: Date.now(), limit: loaded.config.maxConcurrentWorkers, total: tasks.length, completed: 0,
@@ -265,7 +263,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			};
 			// Admission and start are synchronous: no second invocation can slip between this
 			// check and start, including reentrant calls from configuration/UI callbacks.
-			const blockedAtAdmission = activeStartError(owner);
+			const blockedAtAdmission = activeStartError();
 			if (blockedAtAdmission) return blockedAtAdmission;
 			let sessionSnapshot: WorkerSessionSnapshot | undefined;
 			try {
@@ -290,8 +288,8 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 					const sanitized = sanitizeStructuredValue(item) as Record<string, any>;
 					const compact = compactWorkerResult(sanitized);
 					// Fill UI metadata from the unpruned execution, never from a model-facing copy.
-					const execution = sanitized.execution && typeof sanitized.execution === "object" ? sanitized.execution : undefined;
-					if (execution) {
+					const { execution } = sanitized;
+					if (execution && typeof execution === "object") {
 						uiTask.resolvedPreset = execution.resolved_preset ?? uiTask.resolvedPreset;
 						uiTask.modelId = execution.actual_model_id ?? execution.resolved_model_id ?? uiTask.modelId;
 						uiTask.thinking = execution.actual_thinking ?? execution.resolved_thinking ?? uiTask.thinking;

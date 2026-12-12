@@ -93,7 +93,7 @@ function reasoningExtra(message: AgentMessage, model: PricingModel): { tokens: n
 		} catch { return; }
 		visibleChars += block.thinking.length;
 	}
-	if (new Set(ids).size !== ids.length) return;
+	if (ids.length > 1 && new Set(ids).size !== ids.length) return;
 	// estimateTokens already counted the visible thinking text. Usage is per
 	// assistant, NOT per reasoning item; neither may be counted twice.
 	return { tokens: Math.max(0, reasoning - Math.ceil(visibleChars / 4)), ids };
@@ -130,9 +130,16 @@ export function estimateCompactionPricing(input: {
 		// Find the suffix in branch order: projection moves the latest checkpoint to the front.
 		const anchor = branch.findIndex(entry => entry.id === input.observedLeafId);
 		if (anchor !== -1) {
-			const appended = new Set(branch.slice(anchor + 1).map(entry => entry.id));
-			const tail = projected.entries.flatMap(entry => appended.has(entry.sourceEntry.id) ? entry.messages : []);
-			const visible = [...observedMessages, ...tail];
+			const tail: AgentMessage[] = [];
+			if (anchor + 1 < branch.length) {
+				const appended = new Set<string>();
+				for (let i = anchor + 1; i < branch.length; i++) appended.add(branch[i].id);
+				for (const entry of projected.entries) {
+					if (!appended.has(entry.sourceEntry.id)) continue;
+					for (const message of entry.messages) tail.push(message);
+				}
+			}
+			const visible = tail.length ? observedMessages.concat(tail) : observedMessages;
 			const system = getCurrentSystemMessage(visible);
 			writeTokens = system ? estimateTokens(system) : 0;
 			for (const message of visible) if (message.role !== "system") writeTokens += estimateTokens(message);
@@ -152,24 +159,30 @@ export function estimateCompactionPricing(input: {
 
 	let observedReasoningTokens = 0, removableReasoningTokens = 0, matchedReasoningMessages = 0;
 	if (reasoningStatus === "available" && observedMessages && model) {
-		const sources = new Map<string, AgentMessage[]>();
-		for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
-			const key = assistantKey(message);
-			if (key !== undefined) sources.set(key, [...(sources.get(key) ?? []), message]);
+		// Keep a tombstone for ambiguous keys instead of collecting every duplicate.
+		const sources = new Map<string, AgentMessage | undefined>();
+		for (const messages of [preparation.messagesToSummarize, preparation.turnPrefixMessages]) {
+			for (const message of messages) {
+				const key = assistantKey(message);
+				if (key !== undefined) sources.set(key, sources.has(key) ? undefined : message);
+			}
 		}
-		const counts = new Map<string, number>(), signatureCounts = new Map<string, number>();
-		const candidates = observedMessages.map(message => {
-			const key = assistantKey(message), extra = reasoningExtra(message, model);
-			if (key !== undefined) counts.set(key, (counts.get(key) ?? 0) + 1);
-			for (const id of extra?.ids ?? []) signatureCounts.set(id, (signatureCounts.get(id) ?? 0) + 1);
-			return { key, extra };
-		});
-		for (const { key, extra } of candidates) {
-			if (!key || !extra || counts.get(key) !== 1 || extra.ids.some(id => signatureCounts.get(id) !== 1)) continue;
+		const candidates = new Map<string, ReturnType<typeof reasoningExtra>>();
+		const signatureCounts = new Map<string, number>();
+		for (const message of observedMessages) {
+			const key = assistantKey(message);
+			if (key === undefined) continue;
+			const extra = reasoningExtra(message, model);
+			candidates.set(key, candidates.has(key) ? undefined : extra);
+			if (!extra) continue;
+			for (const id of extra.ids) signatureCounts.set(id, (signatureCounts.get(id) ?? 0) + 1);
+		}
+		for (const [key, extra] of candidates) {
+			if (!extra || extra.ids.some(id => signatureCounts.get(id) !== 1)) continue;
 			observedReasoningTokens += extra.tokens;
 			const source = sources.get(key);
-			if (source?.length !== 1) continue;
-			const original = reasoningExtra(source[0], model);
+			if (!source) continue;
+			const original = reasoningExtra(source, model);
 			if (!original) continue;
 			removableReasoningTokens += Math.min(original.tokens, extra.tokens);
 			matchedReasoningMessages++;

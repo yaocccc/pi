@@ -11,11 +11,15 @@ export interface SummarySettings {
 	service_tier?: "auto" | "priority" | "fast" | "ultrafast";
 }
 
+function readSettings(path: string): string | undefined {
+	try { return readFileSync(path, "utf8"); }
+	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
 /** Read afresh when starting a job; never read an untrusted project's configuration. */
 export function resolveSummarySettings(ctx: ExtensionContext, path = join(getAgentDir(), "online-compact-settings.json")): SummarySettings {
-	let config: { model?: unknown; thinking?: unknown; service_tier?: unknown } = {};
-	try { config = JSON.parse(readFileSync(path, "utf8")); }
-	catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+	const text = readSettings(path);
+	const config: { model?: unknown; thinking?: unknown; service_tier?: unknown } = text === undefined ? {} : JSON.parse(text);
 	if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid online compaction settings");
 	const modelName = config.model ?? "auto";
 	const thinking = config.thinking ?? "auto";
@@ -52,11 +56,8 @@ export const resolveOnlineSettings: SettingsResolver = (ctx) => {
 		withLock(scope, read) {
 			if (scope === "project" && !trusted) { read(undefined); return; }
 			const path = scope === "global" ? join(getAgentDir(), "settings.json") : join(ctx.cwd, ".pi", "settings.json");
-			let text: string | undefined;
-			try { text = readFileSync(path, "utf8"); }
-			catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 			// SettingsManager reads/migrates in memory. Never persist its return value.
-			read(text);
+			read(readSettings(path));
 		},
 	}, { projectTrusted: trusted });
 	const errors = manager.drainErrors();

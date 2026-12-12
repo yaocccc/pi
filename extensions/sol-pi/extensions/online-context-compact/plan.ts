@@ -36,28 +36,27 @@ function isPlanStatus(value: unknown): value is PlanStatus {
 export function parsePlanSteps(value: unknown): readonly PlanStep[] | undefined {
 	if (!Array.isArray(value) || value.length > MAX_PLAN_STEPS) return;
 	const steps: PlanStep[] = [];
+	const ids = new Set<string>();
 	for (const item of value) {
-		if (
-			!isRecord(item) ||
-			Object.keys(item).length !== 3 ||
-			!isBoundedString(item.id) ||
-			!isBoundedString(item.goal) ||
-			!isPlanStatus(item.status)
-		) {
-			return;
-		}
-		steps.push({ id: item.id, goal: item.goal, status: item.status });
+		if (!isRecord(item) || Object.keys(item).length !== 3) return;
+		const { id, goal, status } = item;
+		if (!isBoundedString(id) || !isBoundedString(goal) || !isPlanStatus(status)) return;
+		ids.add(id);
+		steps.push({ id, goal, status });
 	}
-	if (new Set(steps.map((step) => step.id)).size !== steps.length) return;
-	return steps;
+	return ids.size === steps.length ? steps : undefined;
 }
 
 export function analyzePlanTransition(previous: readonly PlanStep[], next: readonly PlanStep[]): PlanTransition {
-	const previousById = new Map(previous.map((step) => [step.id, step]));
+	const previousById = new Map<string, PlanStep>();
+	for (const step of previous) previousById.set(step.id, step);
 	const completedSteps: PlanStep[] = [];
 	const advice: string[] = [];
+	let inProgress = 0, pending = false;
 
 	for (const step of next) {
+		if (step.status === "in_progress") inProgress++;
+		if (step.status === "pending") pending = true;
 		const prior = previousById.get(step.id);
 		// Newly introduced completed steps establish history, not a completion transition.
 		if (prior && prior.status !== "completed" && step.status === "completed") completedSteps.push(step);
@@ -66,11 +65,8 @@ export function analyzePlanTransition(previous: readonly PlanStep[], next: reado
 		}
 	}
 
-	const inProgress = next.filter((step) => step.status === "in_progress").length;
 	if (inProgress > 1) advice.push("Keep at most one plan step in_progress.");
-	if (inProgress === 0 && next.some((step) => step.status === "pending")) {
-		advice.push("Mark one pending plan step in_progress before starting it.");
-	}
+	if (!inProgress && pending) advice.push("Mark one pending plan step in_progress before starting it.");
 
 	return { completedSteps, advice };
 }

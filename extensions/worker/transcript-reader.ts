@@ -32,8 +32,12 @@ export class WorkerTranscriptReader {
 		if (!value || typeof value !== "object" || value.descriptor?.version !== 1 || typeof value.descriptor.id !== "string" || !ID.test(value.descriptor.id)
 			|| (value.cursor !== undefined && (typeof value.cursor !== "string" || !ID.test(value.cursor)))) throw invalid();
 		const now = Date.now();
-		for (const [key, position] of this.positions) if (now - position.touched > MAX_AGE) this.positions.delete(key);
-		const previous = value.cursor ? this.positions.get(value.cursor) : undefined;
+		let retained = 0;
+		for (const [key, position] of this.positions) {
+			if (now - position.touched > MAX_AGE) this.positions.delete(key);
+			else retained += position.tail.length;
+		}
+		let previous = value.cursor ? this.positions.get(value.cursor) : undefined;
 		if (previous && previous.id !== value.descriptor.id) throw invalid("Cursor belongs to another Worker transcript");
 		const agent = path.resolve(this.agentDirectory());
 		const primaryRoot = path.join(path.dirname(agent), "worker-transcripts");
@@ -52,26 +56,29 @@ export class WorkerTranscriptReader {
 		try {
 			const { fd, stat, root } = opened;
 			if (stat.size > LIMIT) throw invalid("Worker transcript exceeds recording limit");
-			let reset = !previous || previous.root !== root || previous.device !== stat.dev || previous.inode !== stat.ino || stat.size < previous.offset;
-			if (!reset && previous!.anchor.length) {
-				const anchor = Buffer.alloc(previous!.anchor.length);
-				const count = fs.readSync(fd, anchor, 0, anchor.length, previous!.offset - anchor.length);
-				reset = count !== anchor.length || !anchor.equals(previous!.anchor);
+			if (previous && (previous.root !== root || previous.device !== stat.dev || previous.inode !== stat.ino || stat.size < previous.offset)) previous = undefined;
+			if (previous?.anchor.length) {
+				const { anchor, offset } = previous;
+				const bytes = Buffer.alloc(anchor.length);
+				if (fs.readSync(fd, bytes, 0, bytes.length, offset - bytes.length) !== bytes.length || !bytes.equals(anchor)) previous = undefined;
 			}
-			let position: Position = reset
-				? { id: value.descriptor.id, root, device: stat.dev, inode: stat.ino, offset: 0, tail: Buffer.alloc(0), anchor: Buffer.alloc(0), header: false, primary, touched: now }
-				: { ...previous!, primary, touched: now };
-			const data = Buffer.alloc(Math.min(CHUNK, Math.max(0, stat.size - position.offset)));
+			const position: Position = previous
+				? { ...previous, primary, touched: now }
+				: { id: value.descriptor.id, root, device: stat.dev, inode: stat.ino, offset: 0, tail: Buffer.alloc(0), anchor: Buffer.alloc(0), header: false, primary, touched: now };
+			const data = Buffer.alloc(Math.min(CHUNK, stat.size - position.offset));
 			const count = fs.readSync(fd, data, 0, data.length, position.offset);
-			const bytes = data.subarray(0, count);
-			position.offset += count;
-			if (count) position.anchor = Buffer.from(Buffer.concat([position.anchor, bytes]).subarray(-64));
-			const pending = Buffer.concat([position.tail, bytes]);
+			let pending = position.tail;
+			if (count) {
+				position.offset += count;
+				const bytes = count === data.length ? data : Buffer.from(data.subarray(0, count));
+				position.anchor = Buffer.concat([position.anchor, bytes.subarray(-64)]).subarray(-64);
+				pending = pending.length ? Buffer.concat([pending, bytes]) : bytes;
+			}
 			if (pending.length > LIMIT) throw invalid("Worker transcript record exceeds limit");
 			const records: Record<string, unknown>[] = [];
 			let start = 0;
 			while (true) {
-				const end = pending.indexOf(10, start);
+				const end = pending.indexOf(10, start || position.tail.length); // The previous tail has no newline.
 				if (end < 0) break;
 				let record: Record<string, unknown>;
 				try { record = JSON.parse(pending.subarray(start, end).toString("utf8")); }
@@ -86,18 +93,18 @@ export class WorkerTranscriptReader {
 			}
 			// Leave room for the standard RPC envelope below its 64 MiB JSONL cap.
 			if (Buffer.byteLength(JSON.stringify(records), "utf8") > (64 << 20) - 1024) throw invalid("Worker transcript response exceeds transport limit");
-			position.tail = Buffer.from(pending.subarray(start));
+			position.tail = start ? Buffer.from(pending.subarray(start)) : pending;
 			const cursor = randomUUID();
 			this.positions.set(cursor, position);
 			// Bound both count and retained partial-line storage. Evicted cursors
 			// safely restart in primary storage only: lost provenance must never
 			// permit falling back from a removed primary to an obsolete legacy log.
-			let retained = [...this.positions.values()].reduce((sum, p) => sum + p.tail.length, 0);
+			retained += position.tail.length;
 			for (const [key, p] of this.positions) {
 				if (this.positions.size <= MAX_CURSORS && retained <= LIMIT) break;
 				this.positions.delete(key); retained -= p.tail.length;
 			}
-			return { cursor, reset, records, more: position.offset < stat.size, partial: position.tail.length > 0 };
+			return { cursor, reset: !previous, records, more: position.offset < stat.size, partial: position.tail.length > 0 };
 		} catch (error) { throw readError(error); }
 		finally { fs.closeSync(opened.fd); }
 	}

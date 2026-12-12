@@ -131,26 +131,10 @@ export function createObservationPackExtension(): ExtensionFactory {
 				if (Buffer.byteLength(content, "utf8") > RECALL_MAX_BYTES || countLines(content) > RECALL_MAX_LINES) {
 					throw new Error("Recall output exceeded its hard limit");
 				}
-				await ledgerFor(ctx)({
-					event: "recall",
-					id: params.id,
-					offset,
-					bytes: chunk.bytes,
-					lines: chunk.lines,
-					nextOffset: chunk.nextOffset,
-					eof: chunk.eof,
-				});
-				return {
-					content: [{ type: "text", text: content }],
-					details: {
-						id: params.id,
-						offset,
-						bytes: chunk.bytes,
-						lines: chunk.lines,
-						nextOffset: chunk.nextOffset,
-						eof: chunk.eof,
-					},
-				};
+				const { bytes, lines, nextOffset, eof } = chunk;
+				const details = { id: params.id, offset, bytes, lines, nextOffset, eof };
+				await ledgerFor(ctx)({ event: "recall", ...details });
+				return { content: [{ type: "text", text: content }], details };
 			},
 		});
 
@@ -168,37 +152,40 @@ export function createObservationPackExtension(): ExtensionFactory {
 				console.error(`[observationpack] fail-open for runtime root: ${reason}`);
 				return { messages: projected };
 			}
-			// How many provider requests each message has already been part of,
-			// counted by the assistant messages that follow it.
-			const priorAssistantCounts = new Array<number>(event.messages.length);
-			let assistantCount = 0;
-
-			for (let index = event.messages.length - 1; index >= 0; index -= 1) {
-				priorAssistantCounts[index] = assistantCount;
-				if (event.messages[index]?.role === "assistant") assistantCount += 1;
-			}
-
-			const requestIndex = assistantCount + 1;
-			for (let index = 0; index < event.messages.length; index += 1) {
-				const message = event.messages[index];
+			let requestIndex: number | undefined;
+			let assistantsBefore = 0;
+			for (let index = 0; index < projected.length; index += 1) {
+				const message = projected[index];
+				if (message?.role === "assistant") assistantsBefore += 1;
 				if (!message || !isPureTextResult(message)) continue;
 
 				try {
 					const observation = createObservation(message, root);
 					if (!observation) continue;
+					// Only observations need a request number. On resume, the assistants
+					// following this result count as its prior sends.
+					if (requestIndex === undefined) {
+						requestIndex = assistantsBefore + 1;
+						for (let i = index + 1; i < projected.length; i++) {
+							if (projected[i]?.role === "assistant") requestIndex += 1;
+						}
+					}
 					await ensureStored(observation);
 
 					const sendCountKey = `${root}\0${observation.id}`;
-					const previousSends = sentCounts.get(sendCountKey) ?? priorAssistantCounts[index] ?? 0;
+					const previousSends = sentCounts.get(sendCountKey) ?? requestIndex - 1 - assistantsBefore;
+					const original = {
+						tool: observation.toolName,
+						originalBytes: observation.bytes,
+						originalLines: observation.lines,
+						originalTokens: observation.tokens,
+					};
 					if (previousSends < FULL_SENDS) {
 						await ledgerFor(ctx)({
 							event: "full",
 							id: observation.id,
 							request: requestIndex,
-							tool: observation.toolName,
-							originalBytes: observation.bytes,
-							originalLines: observation.lines,
-							originalTokens: observation.tokens,
+							...original,
 							contentHash: observation.contentHash,
 						});
 						sentCounts.set(sendCountKey, previousSends + 1);
@@ -222,10 +209,7 @@ export function createObservationPackExtension(): ExtensionFactory {
 						id: observation.id,
 						request: requestIndex,
 						sendNumber: previousSends + 1,
-						tool: observation.toolName,
-						originalBytes: observation.bytes,
-						originalLines: observation.lines,
-						originalTokens: observation.tokens,
+						...original,
 						placeholderBytes: Buffer.byteLength(placeholder, "utf8"),
 						placeholderTokens,
 						removedTokens,

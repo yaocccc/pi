@@ -69,92 +69,67 @@ function stringArray(value: unknown): readonly string[] | undefined {
 function progressSummary(value: unknown): ProgressSummary | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return;
 	const record = value as Record<string, unknown>;
+	const { stepId, goal } = record;
+	if (typeof stepId !== "string" || typeof goal !== "string") return;
 	const filesChanged = stringArray(record.filesChanged);
 	const verification = stringArray(record.verification);
 	const decisions = stringArray(record.decisions);
 	const nextWork = stringArray(record.nextWork);
-	if (
-		typeof record.stepId !== "string" ||
-		typeof record.goal !== "string" ||
-		!filesChanged ||
-		!verification ||
-		!decisions ||
-		!nextWork
-	) {
-		return;
-	}
-	return { stepId: record.stepId, goal: record.goal, filesChanged, verification, decisions, nextWork };
+	if (!filesChanged || !verification || !decisions || !nextWork) return;
+	return { stepId, goal, filesChanged, verification, decisions, nextWork };
 }
 
 function parseOnlineState(value: unknown): OnlineState | undefined {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) return;
 	const record = value as Record<string, unknown>;
-	const plan = parsePlanSteps(record.plan);
-	const pendingProgress = Array.isArray(record.pendingProgress)
-		? record.pendingProgress.map(progressSummary)
-		: undefined;
-	const completedBoundaryRequestCounts = Array.isArray(record.completedBoundaryRequestCounts)
-		? record.completedBoundaryRequestCounts
-		: undefined;
+	const {
+		version, epoch, requestCount, lastBoundaryRequestCount, completedBoundaryRequestCounts,
+		lastContextTokens, positiveContextDeltaTotal, positiveContextDeltaCount,
+		nativeCompactionCount, cacheDebtTokens, cacheDebtRepaymentTokens,
+	} = record;
+	const lastCompactionRequestCount = record.lastCompactionRequestCount ?? null;
 	if (
-		record.version !== 1 ||
-		!plan ||
-		!pendingProgress ||
-		pendingProgress.some((item) => item === undefined) ||
-		!completedBoundaryRequestCounts ||
-		!completedBoundaryRequestCounts.every(nonNegativeInteger) ||
-		!nonNegativeInteger(record.epoch) ||
-		!nonNegativeInteger(record.requestCount) ||
-		(record.lastCompactionRequestCount !== undefined && record.lastCompactionRequestCount !== null &&
-			(!nonNegativeInteger(record.lastCompactionRequestCount) || record.lastCompactionRequestCount > record.requestCount)) ||
-		!nonNegativeInteger(record.lastBoundaryRequestCount) ||
-		record.lastBoundaryRequestCount > record.requestCount ||
-		!(record.lastContextTokens === null || nonNegativeInteger(record.lastContextTokens)) ||
-		!finiteNonNegative(record.positiveContextDeltaTotal) ||
-		!nonNegativeInteger(record.positiveContextDeltaCount) ||
-		!nonNegativeInteger(record.nativeCompactionCount) ||
-		!finiteNonNegative(record.cacheDebtTokens) ||
-		!finiteNonNegative(record.cacheDebtRepaymentTokens)
-	) {
-		return;
-	}
+		version !== 1 ||
+		!nonNegativeInteger(epoch) ||
+		!nonNegativeInteger(requestCount) ||
+		(lastCompactionRequestCount !== null &&
+			(!nonNegativeInteger(lastCompactionRequestCount) || lastCompactionRequestCount > requestCount)) ||
+		!nonNegativeInteger(lastBoundaryRequestCount) || lastBoundaryRequestCount > requestCount ||
+		!Array.isArray(completedBoundaryRequestCounts) || !completedBoundaryRequestCounts.every(nonNegativeInteger) ||
+		!(lastContextTokens === null || nonNegativeInteger(lastContextTokens)) ||
+		!finiteNonNegative(positiveContextDeltaTotal) ||
+		!nonNegativeInteger(positiveContextDeltaCount) ||
+		!nonNegativeInteger(nativeCompactionCount) ||
+		!finiteNonNegative(cacheDebtTokens) ||
+		!finiteNonNegative(cacheDebtRepaymentTokens)
+	) return;
+	const plan = parsePlanSteps(record.plan);
+	if (!plan || !Array.isArray(record.pendingProgress)) return;
+	const pendingProgress = record.pendingProgress.map(progressSummary);
+	if (!pendingProgress.every(item => item !== undefined)) return;
 	return {
-		version: 1,
-		epoch: record.epoch,
-		plan,
-		pendingProgress: pendingProgress as readonly ProgressSummary[],
-		requestCount: record.requestCount,
-		lastCompactionRequestCount: record.lastCompactionRequestCount ?? null,
-		lastBoundaryRequestCount: record.lastBoundaryRequestCount,
-		completedBoundaryRequestCounts: completedBoundaryRequestCounts as readonly number[],
-		lastContextTokens: record.lastContextTokens,
-		positiveContextDeltaTotal: record.positiveContextDeltaTotal,
-		positiveContextDeltaCount: record.positiveContextDeltaCount,
-		nativeCompactionCount: record.nativeCompactionCount,
-		cacheDebtTokens: record.cacheDebtTokens,
-		cacheDebtRepaymentTokens: record.cacheDebtRepaymentTokens,
+		version, epoch, plan, pendingProgress, requestCount, lastCompactionRequestCount,
+		lastBoundaryRequestCount, completedBoundaryRequestCounts, lastContextTokens,
+		positiveContextDeltaTotal, positiveContextDeltaCount, nativeCompactionCount,
+		cacheDebtTokens, cacheDebtRepaymentTokens,
 	};
 }
 
 /** Restore the latest valid snapshot and native/manual compactions not yet captured by it. */
 export function restoreOnlineState(entries: readonly SessionEntry[]): OnlineState {
-	let state = initialOnlineState();
-	let snapshotIndex = -1;
+	let state: OnlineState | undefined;
+	let compactions = 0;
+	// Invalid snapshots must not hide compactions, even when the valid state is initial.
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index];
+		if (entry?.type === "compaction") compactions++;
 		if (entry?.type !== "custom" || entry.customType !== ONLINE_STATE_ENTRY) continue;
-		const snapshot = parseOnlineState(entry.data);
-		if (snapshot) {
-			state = snapshot;
-			snapshotIndex = index;
-			break;
-		}
+		state = parseOnlineState(entry.data);
+		if (state) break;
 	}
-	// Invalid snapshots must not hide compactions, even when the valid state is initial.
-	for (let index = snapshotIndex + 1; index < entries.length; index++) {
-		if (entries[index]?.type === "compaction") {
-			state = recordCompaction(state, { debtTokens: 0, repaymentTokens: 0 });
-		}
+	state ??= initialOnlineState();
+	for (let i = 0; i < compactions; i++) {
+		state = recordCompaction(state, { debtTokens: 0, repaymentTokens: 0 });
 	}
 	return state;
 }
@@ -211,9 +186,7 @@ export function recordCompaction(
 	};
 }
 
-/** A new user task resets its horizon, but does not forgive outstanding cache investment. */
-export function recordCompletedPlanHandoff(state: OnlineState): OnlineState {
-	if (state.plan.length === 0 || state.plan.some((step) => step.status !== "completed")) return state;
+function resetPlan(state: OnlineState, clearDebt: boolean): OnlineState {
 	return {
 		...state,
 		epoch: state.epoch + 1,
@@ -224,21 +197,17 @@ export function recordCompletedPlanHandoff(state: OnlineState): OnlineState {
 		lastContextTokens: null,
 		positiveContextDeltaTotal: 0,
 		positiveContextDeltaCount: 0,
+		cacheDebtTokens: clearDebt ? 0 : state.cacheDebtTokens,
+		cacheDebtRepaymentTokens: clearDebt ? 0 : state.cacheDebtRepaymentTokens,
 	};
 }
 
+/** A new user task resets its horizon, but does not forgive outstanding cache investment. */
+export function recordCompletedPlanHandoff(state: OnlineState): OnlineState {
+	if (state.plan.length === 0 || state.plan.some((step) => step.status !== "completed")) return state;
+	return resetPlan(state, false);
+}
+
 export function recordCorrection(state: OnlineState): OnlineState {
-	return {
-		...state,
-		epoch: state.epoch + 1,
-		plan: [],
-		pendingProgress: [],
-		lastBoundaryRequestCount: state.requestCount,
-		completedBoundaryRequestCounts: [],
-		lastContextTokens: null,
-		positiveContextDeltaTotal: 0,
-		positiveContextDeltaCount: 0,
-		cacheDebtTokens: 0,
-		cacheDebtRepaymentTokens: 0,
-	};
+	return resetPlan(state, true);
 }

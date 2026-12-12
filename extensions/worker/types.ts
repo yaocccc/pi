@@ -114,18 +114,20 @@ export interface WorkerTranscript {
 	error?: "size_limit" | "io_error" | "protocol_error";
 }
 
-export interface ChildProgress {
+interface WorkerMetrics {
 	transcript?: WorkerTranscript;
-	phase: string;
-	phaseCode?: WorkerPhaseCode;
 	activities: WorkerUiActivity[];
 	toolCalls: number;
 	usage: WorkerUsage;
+}
+
+export interface ChildProgress extends WorkerMetrics {
+	phase: string;
+	phaseCode?: WorkerPhaseCode;
 	actualModel?: string;
 }
 
-export interface WorkerUiTask {
-	transcript?: WorkerTranscript;
+export interface WorkerUiTask extends WorkerMetrics {
 	index: number;
 	mode: WorkerMode;
 	title?: string;
@@ -141,9 +143,6 @@ export interface WorkerUiTask {
 	phaseCode?: WorkerPhaseCode;
 	startedAt?: number;
 	finishedAt?: number;
-	activities: WorkerUiActivity[];
-	toolCalls: number;
-	usage: WorkerUsage;
 	result?: Record<string, any>;
 }
 
@@ -164,8 +163,7 @@ export interface WorkerUiDetails {
 	payload?: Record<string, any>;
 }
 
-export interface ChildResult {
-	transcript?: WorkerTranscript;
+export interface ChildResult extends WorkerMetrics {
 	exitCode: number;
 	stderr: string;
 	assistantText: string;
@@ -177,7 +175,4 @@ export interface ChildResult {
 	aborted: boolean;
 	timedOut: boolean;
 	truncated: boolean;
-	activities: WorkerUiActivity[];
-	toolCalls: number;
-	usage: WorkerUsage;
 }

@@ -64,13 +64,18 @@ export class WorkerRuntime {
 		return batch;
 	}
 	private schedule() {
-		if (this.scheduling || this.closed) return;
+		if (this.scheduling || this.closed || !this.queue.length) return;
 		this.scheduling = true;
 		try {
-			const limits = [...this.batches.values()].filter((batch) => !batch.finished).map((batch) => batch.limit);
-			const limit = Math.max(1, Math.min(...limits));
+			let limit = Infinity;
+			for (const batch of this.batches.values()) if (!batch.finished) limit = Math.max(1, Math.min(limit, batch.limit));
 			while (this.active.size < limit) {
-				const index = this.queue.findIndex((task, i) => [...this.active].every((running) => !this.conflicts(task, running)) && this.queue.slice(0, i).every((earlier) => !this.conflicts(task, earlier)));
+				const index = this.queue.findIndex((task, i) => {
+					for (const running of this.active) if (this.conflicts(task, running)) return false;
+					// A later task must not overtake an earlier conflicting waiter.
+					for (let j = 0; j < i; j++) if (this.conflicts(task, this.queue[j])) return false;
+					return true;
+				});
 				if (index < 0) break;
 				const [task] = this.queue.splice(index, 1);
 				for (const other of this.active) {
@@ -85,7 +90,8 @@ export class WorkerRuntime {
 				this.active.add(task);
 				this.changed();
 				task.deadline = Date.now() + task.batch.timeoutMs;
-				task.timer = setTimeout(() => { task.timedOut = true; this.cancelTask(task, "Worker 任务超时", "task_timeout"); }, task.batch.timeoutMs);
+				const timeout = () => { task.timedOut = true; this.cancelTask(task, "Worker 任务超时", "task_timeout"); };
+				task.timer = setTimeout(timeout, task.batch.timeoutMs);
 				task.timer.unref();
 				void Promise.resolve().then(() => task.batch.execute(task)).then((result) => {
 					task.result = result;
@@ -93,19 +99,8 @@ export class WorkerRuntime {
 					task.result = this.failure(error instanceof Error ? error.message : String(error));
 				}).finally(() => {
 					// The event loop may resolve execute before dispatching an overdue timer.
-					if (!task.controller.signal.aborted && Date.now() >= task.deadline!) {
-						task.timedOut = true;
-						this.cancelTask(task, "Worker 任务超时", "task_timeout");
-					}
+					if (!task.controller.signal.aborted && task.deadline !== undefined && Date.now() >= task.deadline) timeout();
 					clearTimeout(task.timer);
-					// Cancellation wins over a late successful result from a cooperative runner.
-					if (task.controller.signal.aborted) {
-						const reason = String(task.controller.signal.reason?.message ?? "Worker 已取消");
-						task.result = { ...task.result, status: "failed", summary: [reason],
-							failure: { category: task.timedOut ? "timeout" : "cancelled", reason, retryable: false, next_action: "由主 Agent 检查，不要自动重试。" },
-							execution: { ...task.result?.execution, cancelled: !task.timedOut, timed_out: !!task.timedOut, termination_source: task.controller.signal.reason?.source },
-						};
-					}
 					this.finish(task);
 					this.active.delete(task);
 					this.changed();
@@ -117,29 +112,36 @@ export class WorkerRuntime {
 	private failure(reason: string) {
 		return { status: "failed", summary: [reason], changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [] };
 	}
-	private finish(task: RuntimeTask) {
+	private finish(task: RuntimeTask, queuedReason?: string) {
+		const { batch, controller: { signal } } = task;
+		// Cancellation wins over a late successful result from a cooperative runner.
+		if (signal.aborted) {
+			const reason = queuedReason ?? String(signal.reason?.message ?? "Worker 已取消");
+			task.result = { ...task.result, status: "failed", summary: [reason],
+				failure: { category: task.timedOut ? "timeout" : "cancelled", reason, retryable: false, next_action: "由主 Agent 检查，不要自动重试。" },
+				execution: { ...task.result?.execution, cancelled: !task.timedOut, timed_out: !!task.timedOut, termination_source: signal.reason?.source },
+			};
+		}
 		task.state = "finished";
-		const ui = task.batch.ui.tasks[task.index];
+		const ui = batch.ui.tasks[task.index];
 		ui.result = task.result;
 		ui.status = task.result?.status === "completed" ? "completed" : task.result?.status === "blocked" ? "blocked" : "failed";
 		ui.finishedAt = Date.now();
 		ui.phase = ui.status === "completed" ? "已完成" : ui.status === "blocked" ? "已阻塞" : "执行失败";
 		ui.phaseCode = task.result?.execution?.timed_out ? "timed_out" : task.result?.execution?.cancelled ? "cancelled" : ui.status;
-		task.batch.ui.completed = task.batch.tasks.filter((item) => item.state === "finished").length;
-		task.batch.finished = task.batch.tasks.every((item) => item.state === "finished");
-		if (task.batch.finished) task.batch.ui.finishedAt = Date.now();
+		batch.ui.completed = batch.tasks.reduce((n, item) => item.state === "finished" ? n + 1 : n, 0);
+		batch.finished = batch.ui.completed === batch.tasks.length;
+		if (batch.finished) batch.ui.finishedAt = Date.now();
 	}
 	private cancelTask(task: RuntimeTask, reason: string, source: string) {
 		if (task.state === "finished") return;
 		clearTimeout(task.timer);
 		task.controller.abort(Object.assign(new Error(reason), { source }));
 		if (task.state === "queued") {
-			this.queue = this.queue.filter((item) => item !== task);
-			task.result = { ...this.failure(reason),
-				failure: { category: task.timedOut ? "timeout" : "cancelled", reason, retryable: false, next_action: "由主 Agent 检查，不要自动重试。" },
-				execution: { cancelled: !task.timedOut, timed_out: !!task.timedOut, termination_source: task.controller.signal.reason?.source },
-			};
-			this.finish(task);
+			const index = this.queue.indexOf(task);
+			if (index !== -1) this.queue.splice(index, 1);
+			task.result = this.failure(reason);
+			this.finish(task, reason);
 		}
 	}
 	cancel(batchId: string, reason = "Worker 批次已取消", source = "batch_cancel") {
@@ -153,12 +155,17 @@ export class WorkerRuntime {
 	/** No polling deadline. An active invocation's abort cancels its batch and waits for cleanup. */
 	wait(batchId: string, signal?: AbortSignal): Promise<void> {
 		const batch = this.get(batchId);
-		return new Promise((resolve) => {
-			const finish = () => { this.listeners.delete(check); signal?.removeEventListener("abort", abort); resolve(); };
+		const abort = () => this.cancel(batch.id, "Worker 调用已取消", "invocation_abort");
+		return this.waitUntil(() => batch.finished, signal, abort);
+	}
+	private waitUntil(done: () => boolean, signal?: AbortSignal, abort: () => void = () => {}) {
+		return new Promise<void>((resolve) => {
 			const check = () => {
-				if (batch.finished) finish();
+				if (!done()) return;
+				this.listeners.delete(check);
+				signal?.removeEventListener("abort", abort);
+				resolve();
 			};
-			const abort = () => this.cancel(batch.id, "Worker 调用已取消", "invocation_abort");
 			this.listeners.add(check);
 			signal?.addEventListener("abort", abort, { once: true });
 			if (signal?.aborted) abort();
@@ -169,11 +176,6 @@ export class WorkerRuntime {
 		this.closed = true;
 		for (const batch of this.batches.values()) this.cancel(batch.id, "Worker 会话已关闭", "session_shutdown");
 		this.changed();
-		if (!this.active.size) return;
-		await new Promise<void>((resolve) => {
-			const check = () => { if (!this.active.size) { this.listeners.delete(check); resolve(); } };
-			this.listeners.add(check);
-			check();
-		});
+		if (this.active.size) await this.waitUntil(() => !this.active.size);
 	}
 }

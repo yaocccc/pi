@@ -83,19 +83,15 @@ export function estimateRemainingRequests(input: {
 	readonly contextWindowTokens: number | null;
 	readonly averageContextTokenIncrement: number | null;
 }): RequestHorizonEstimate {
-	const mean =
-		input.completedBoundaryRequestCounts.reduce((total, count) => total + count, 0) /
-		Math.max(1, input.completedBoundaryRequestCounts.length);
+	const { completedBoundaryRequestCounts: counts, averageContextTokenIncrement, contextWindowTokens } = input;
+	const mean = counts.reduce((total, count) => total + count, 0) / Math.max(1, counts.length);
 	let lowerBound = mean;
 	if (input.standardDeviationK !== 0) {
-		if (input.completedBoundaryRequestCounts.length < MINIMUM_VARIANCE_SAMPLES) {
+		if (counts.length < MINIMUM_VARIANCE_SAMPLES) {
 			lowerBound *= SMALL_SAMPLE_SCALE;
 		} else {
-			const variance = input.completedBoundaryRequestCounts.reduce(
-				(total, count) => total + (count - mean) ** 2,
-				0,
-			);
-			const deviation = Math.sqrt(variance / (input.completedBoundaryRequestCounts.length - 1));
+			const variance = counts.reduce((total, count) => total + (count - mean) ** 2, 0);
+			const deviation = Math.sqrt(variance / (counts.length - 1));
 			lowerBound = Math.max(0, mean - input.standardDeviationK * deviation);
 		}
 	}
@@ -103,21 +99,16 @@ export function estimateRemainingRequests(input: {
 	const unboundedExpectedRemainingRequests =
 		1 + Math.floor(lowerBound * Math.max(0, input.remainingBoundaries) * input.scale);
 	const windowRequestUpperBound =
-		input.contextWindowTokens === null ||
-		input.averageContextTokenIncrement === null ||
-		input.averageContextTokenIncrement <= 0
+		contextWindowTokens === null || averageContextTokenIncrement === null || averageContextTokenIncrement <= 0
 			? null
-			: Math.max(
-					0,
-					Math.floor((input.contextWindowTokens - input.contextTokens) / input.averageContextTokenIncrement),
-				);
+			: Math.max(0, Math.floor((contextWindowTokens - input.contextTokens) / averageContextTokenIncrement));
 
 	return {
-		completedBoundaryRequestCounts: [...input.completedBoundaryRequestCounts],
+		completedBoundaryRequestCounts: [...counts],
 		requestsPerBoundaryMean: mean,
 		requestsPerBoundaryLowerBound: lowerBound,
 		unboundedExpectedRemainingRequests,
-		averageContextTokenIncrement: input.averageContextTokenIncrement,
+		averageContextTokenIncrement,
 		windowRequestUpperBound,
 		expectedRemainingRequests:
 			windowRequestUpperBound === null
@@ -145,16 +136,17 @@ export function decideCompaction(input: {
 	readonly cacheWriteReadRatio: number | null;
 	readonly economics: CompactionEconomics;
 }): CompactionDecision {
+	const { economics, contextTokens, contextWindowTokens } = input;
 	const horizon =
 		input.completedBoundaryRequestCounts === null
 			? null
 			: estimateRemainingRequests({
 					completedBoundaryRequestCounts: input.completedBoundaryRequestCounts,
 					remainingBoundaries: input.remainingBoundaries,
-					scale: input.economics.remainingRequestScale,
-					standardDeviationK: input.economics.remainingRequestStddevK,
-					contextTokens: input.contextTokens,
-					contextWindowTokens: input.contextWindowTokens,
+					scale: economics.remainingRequestScale,
+					standardDeviationK: economics.remainingRequestStddevK,
+					contextTokens,
+					contextWindowTokens,
 					averageContextTokenIncrement: input.averageContextTokenIncrement,
 				});
 	const savingTokens = input.archiveTokens - input.memoTokens;
@@ -169,54 +161,46 @@ export function decideCompaction(input: {
 		savingTokens > 0 && incrementalCacheCostRatio !== null && combinedRepaymentTokens > 0
 			? (input.carriedDebtTokens + newDebtTokens) / combinedRepaymentTokens
 			: null;
+	const requestsSinceLastCompaction = input.requestsSinceLastCompaction ?? null;
 	const firstCompaction = input.priorCompactionCount === 0;
-	const effectiveHorizonRequests =
-		horizon === null
-			? null
-			: firstCompaction
-				? Math.min(
-						horizon.expectedRemainingRequests * input.economics.firstCompactionRequestScale,
-						horizon.windowRequestUpperBound ?? Number.POSITIVE_INFINITY,
-					)
-				: horizon.expectedRemainingRequests;
-	const windowProtection =
-		input.contextWindowTokens !== null &&
-		input.contextTokens >= input.contextWindowTokens - input.economics.windowReserveTokens;
-	const baseEconomic =
-		horizon !== null &&
-		horizon.expectedRemainingRequests > 0 &&
-		breakevenRequests !== null &&
-		breakevenRequests <= horizon.expectedRemainingRequests;
-	const firstEconomic =
-		firstCompaction &&
-		effectiveHorizonRequests !== null &&
-		effectiveHorizonRequests > 0 &&
-		breakevenRequests !== null &&
-		breakevenRequests <= effectiveHorizonRequests;
-	const subsequentMarginOpen =
-		!firstCompaction &&
-		horizon !== null &&
-		breakevenRequests !== null &&
-		breakevenRequests * input.economics.subsequentCompactionMargin <= horizon.expectedRemainingRequests;
-	const carriedDebtGateOpen =
-		!firstCompaction &&
-		horizon !== null &&
-		combinedBreakevenRequests !== null &&
-		combinedBreakevenRequests <= horizon.expectedRemainingRequests;
-	const economic = firstCompaction ? firstEconomic : baseEconomic && subsequentMarginOpen && carriedDebtGateOpen;
-	const compressible = savingTokens > 0;
-	const cooldownActive = input.requestsSinceLastCompaction !== null &&
-		input.requestsSinceLastCompaction !== undefined &&
-		input.requestsSinceLastCompaction < input.economics.minimumRequestsSinceCompaction;
+	let effectiveHorizonRequests = horizon?.expectedRemainingRequests ?? null;
+	if (firstCompaction && horizon) {
+		effectiveHorizonRequests = Math.min(
+			horizon.expectedRemainingRequests * economics.firstCompactionRequestScale,
+			horizon.windowRequestUpperBound ?? Number.POSITIVE_INFINITY,
+		);
+	}
+
 	// Window protection remains absolute, even during the economic cooldown.
-	const compact = compressible && (windowProtection || (economic && !cooldownActive));
+	// Require each economic comparison to pass; NaN must never open a gate.
+	let reason: CompactionReason;
+	if (!(savingTokens > 0)) {
+		reason = "non_positive_saving";
+	} else if (contextWindowTokens !== null && contextTokens >= contextWindowTokens - economics.windowReserveTokens) {
+		reason = "window_protection";
+	} else if (effectiveHorizonRequests === null) {
+		reason = "horizon_unavailable";
+	} else if (breakevenRequests === null) {
+		reason = "cache_ratio_unavailable";
+	} else if (!(effectiveHorizonRequests > 0 && breakevenRequests <= effectiveHorizonRequests)) {
+		reason = "deferred_economic";
+	} else if (!firstCompaction && !(breakevenRequests * economics.subsequentCompactionMargin <= effectiveHorizonRequests)) {
+		reason = "deferred_subsequent_margin";
+	} else if (!firstCompaction &&
+		(combinedBreakevenRequests === null || !(combinedBreakevenRequests <= effectiveHorizonRequests))) {
+		reason = "deferred_carried_debt";
+	} else if (requestsSinceLastCompaction !== null && requestsSinceLastCompaction < economics.minimumRequestsSinceCompaction) {
+		reason = "deferred_post_compaction_cooldown";
+	} else {
+		reason = "economic";
+	}
 
 	return {
 		writeTokens: input.writeTokens,
 		archiveTokens: input.archiveTokens,
 		memoTokens: input.memoTokens,
 		postCompactionTokens,
-		contextTokens: input.contextTokens,
+		contextTokens,
 		...(horizon ?? {
 			completedBoundaryRequestCounts: null,
 			requestsPerBoundaryMean: null,
@@ -232,24 +216,10 @@ export function decideCompaction(input: {
 		cacheWriteReadRatio: input.cacheWriteReadRatio,
 		incrementalCacheCostRatio,
 		priorCompactionCount: input.priorCompactionCount,
-		requestsSinceLastCompaction: input.requestsSinceLastCompaction ?? null,
+		requestsSinceLastCompaction,
 		carriedDebtTokens: input.carriedDebtTokens,
 		cacheDebtRepaymentTokens: input.cacheDebtRepaymentTokens,
-		compact,
-		reason: !compressible
-			? "non_positive_saving"
-			: windowProtection
-				? "window_protection"
-				: economic
-					? cooldownActive ? "deferred_post_compaction_cooldown" : "economic"
-					: horizon === null
-						? "horizon_unavailable"
-						: breakevenRequests === null
-							? "cache_ratio_unavailable"
-							: !firstCompaction && baseEconomic && !subsequentMarginOpen
-								? "deferred_subsequent_margin"
-								: !firstCompaction && baseEconomic && !carriedDebtGateOpen
-									? "deferred_carried_debt"
-									: "deferred_economic",
+		compact: reason === "economic" || reason === "window_protection",
+		reason,
 	};
 }

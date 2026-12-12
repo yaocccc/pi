@@ -4,8 +4,8 @@ import * as path from "node:path";
 export const WORKER_TRANSCRIPT_BUDGET = 10 * 1024 ** 3;
 export const WORKER_TRANSCRIPT_CHECK_INTERVAL = 24 * 60 * 60 * 1000;
 const UUID = "[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}";
-const LOG = new RegExp(`^(${UUID})\\.jsonl$`);
-const LEASE = new RegExp(`^(${UUID})\\.active$`);
+const ID = new RegExp(`^${UUID}$`);
+const ENTRY = new RegExp(`^(${UUID})\\.(jsonl|active)$`);
 const CHECK = ".retention.lock";
 const NOFOLLOW = fs.constants.O_NOFOLLOW ?? 0;
 type Owner = { version: 1; pid: number; start?: string; finished?: boolean };
@@ -33,6 +33,13 @@ function safeRoot(root: string, expected?: fs.Stats): fs.Stats {
 	if (!stat.isDirectory() || stat.isSymbolicLink() || (expected && !sameFile(stat, expected))) throw new Error("unsafe transcript root");
 	return stat;
 }
+function createMetadata(file: string, initialize: (fd: number) => void): fs.Stats {
+	const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
+	try {
+		initialize(fd);
+		return fs.fstatSync(fd);
+	} finally { fs.closeSync(fd); }
+}
 function readSmall(file: string): string {
 	const fd = fs.openSync(file, fs.constants.O_RDONLY | NOFOLLOW);
 	try {
@@ -46,14 +53,11 @@ function readSmall(file: string): string {
  * when recording stops at its size cap). A dead owner's lease can be reclaimed.
  */
 export function holdTranscript(root: string, id: string): () => void {
-	if (!new RegExp(`^${UUID}$`).test(id)) throw new Error("invalid transcript ID");
+	if (!ID.test(id)) throw new Error("invalid transcript ID");
 	const directory = safeRoot(root);
 	const file = path.join(root, `${id}.active`);
 	const owner: Owner = { version: 1, pid: process.pid, start: processStart(process.pid) };
-	const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
-	let stat: fs.Stats;
-	try { fs.writeFileSync(fd, JSON.stringify(owner)); stat = fs.fstatSync(fd); }
-	finally { fs.closeSync(fd); }
+	const stat = createMetadata(file, fd => fs.writeFileSync(fd, JSON.stringify(owner)));
 	return () => {
 		try {
 			safeRoot(root, directory);
@@ -97,8 +101,8 @@ function terminalLog(file: string): boolean {
 		fs.readSync(fd, tail, 0, tail.length, stat.size - tail.length);
 		const text = tail.toString("utf8");
 		if (!text.endsWith("\n")) return false;
-		const lines = text.trimEnd().split("\n");
-		const last = JSON.parse(lines.at(-1) ?? "{}");
+		const trimmed = text.trimEnd();
+		const last = JSON.parse(trimmed.slice(trimmed.lastIndexOf("\n") + 1));
 		// Legacy size-limit markers can precede execution completion. Without a
 		// lease we cannot distinguish those from still-running older writers.
 		return last.type === "worker_transcript_end" && last.complete === true;
@@ -126,36 +130,24 @@ export async function cleanupTranscripts(root: string, options: { now?: number; 
 			if (!sameFile(previous, current) || current.mtimeMs !== previous.mtimeMs) return;
 			fs.unlinkSync(claim);
 		} catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") return; }
-		const fd = fs.openSync(claim, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | NOFOLLOW, 0o600);
-		let claimed: fs.Stats;
-		try {
-			fs.futimesSync(fd, now / 1000, now / 1000);
-			claimed = fs.fstatSync(fd);
-		} finally { fs.closeSync(fd); }
+		const claimed = createMetadata(claim, fd => fs.futimesSync(fd, now / 1000, now / 1000));
 		const names = await fs.promises.readdir(root);
 		const logs: { file: string; id: string; stat: fs.Stats }[] = [];
 		let total = 0;
 		for (const name of names) {
 			safeRoot(root, directory);
-			const match = LOG.exec(name);
-			if (match) {
-				try {
-					const file = path.join(root, name);
-					const stat = await fs.promises.lstat(file);
-					if (stat.isFile()) { logs.push({ file, id: match[1], stat }); total += stat.size; }
-				} catch { /* a concurrent cleanup/manual removal may win */ }
-			} else {
-				const orphan = LEASE.exec(name);
-				if (orphan && leaseState(path.join(root, name)) === "dead") {
-					try { fs.lstatSync(path.join(root, `${orphan[1]}.jsonl`)); }
-					catch (error) {
-						if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-						try { fs.unlinkSync(path.join(root, name)); } catch { /* orphan lease */ }
-						}
-					}
+			const match = ENTRY.exec(name);
+			if (!match) continue;
+			const [, id, kind] = match;
+			const file = path.join(root, name);
+			try {
+				if (kind === "active") {
+					if (leaseState(file) === "dead" && !fs.lstatSync(path.join(root, `${id}.jsonl`), { throwIfNoEntry: false })) fs.unlinkSync(file);
+					continue;
 				}
-
-			}
+				const stat = await fs.promises.lstat(file);
+				if (stat.isFile()) { logs.push({ file, id, stat }); total += stat.size; }
+			} catch { /* a concurrent cleanup/manual removal may win */ }
 		}
 		if (total <= budget) return;
 		logs.sort((a, b) => a.stat.mtimeMs - b.stat.mtimeMs || a.id.localeCompare(b.id));
@@ -182,11 +174,11 @@ export async function cleanupTranscripts(root: string, options: { now?: number; 
 // No per-token work, recurring timers, or unbounded cleanup queue. Filesystem
 // enumeration runs asynchronously outside the stdout handler, at lifecycle edges.
 const scheduled = new Map<string, number>();
-const running = new Set<string>();
 export function scheduleTranscriptCleanup(root: string): void {
 	const now = Date.now();
-	if (running.has(root) || now < (scheduled.get(root) ?? 0)) return;
-	scheduled.set(root, now + WORKER_TRANSCRIPT_CHECK_INTERVAL);
-	running.add(root);
-	setImmediate(() => { void cleanupTranscripts(root).finally(() => running.delete(root)); });
+	if (now < (scheduled.get(root) ?? 0)) return;
+	scheduled.set(root, Infinity); // In flight, even if a scan outlasts its interval.
+	setImmediate(() => {
+		void cleanupTranscripts(root).finally(() => scheduled.set(root, now + WORKER_TRANSCRIPT_CHECK_INTERVAL));
+	});
 }
