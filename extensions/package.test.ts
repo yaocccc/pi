@@ -10,7 +10,7 @@ const lock = JSON.parse(readFileSync(new URL("package-lock.json", import.meta.ur
 
 test("package resources are explicit, relative, present and never user configuration", () => {
   assert.equal(manifest.private, true);
-  assert.equal(manifest.pi.extensions.length, 8);
+  assert.equal(manifest.pi.extensions.length, 7);
   const paths = [...manifest.pi.extensions, ...manifest.pi.skills];
   assert.equal(new Set(paths).size, paths.length);
   for (const path of paths) {

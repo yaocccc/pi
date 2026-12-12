@@ -43,7 +43,7 @@ extensions/pi-ui/<module>/   → <target>/ui/<module>/
 
 Copy both **complete directories**, preserve the layout, and load the capability/UI index.ts entries—or call `registerUI(pi)` from your own entry, without double registration. Helpers ship with each module; no shared directory, node_modules, build, or generation step is required. Pi supplies SDK dependencies. Each capability README is the pair's sole integration guide, with exact copy commands, registration, and RPC examples.
 
-Telegram is not one of these six pairs and needs an external dependency; follow its guide. Third-party frontends may omit native presentation, but the current structured RPC interactions still require a bridge adapter. Removing all UI code does not automatically provide those protocols.
+Third-party frontends may omit native presentation, but the current structured RPC interactions still require a bridge adapter. Removing all UI code does not automatically provide those protocols.
 
 ## Third-party UI: use the per-extension README
 
@@ -55,7 +55,6 @@ Telegram is not one of these six pairs and needs an external dependency; follow 
 | sol-pi | `obs_recall`, `update_plan`; archives and online compaction | [Configuration, protocol, compatibility](sol-pi/README_EN.md) |
 | autoname | Automatic primary-session names; may make extra model requests | [Naming policy](autoname/README_EN.md) |
 | filter-output | Heuristic sensitive-data filtering of successful tool results | [Scope and limitations](filter-output/README_EN.md) |
-| telegram | Environment-configured outbound notifications, no remote control | [Dependency and data disclosure](telegram/README_EN.md) |
 | pi-ui | Optional host adapter for these capabilities; does not replace execution | [Boundaries, discovery, and RPC](pi-ui/README_EN.md) |
 
 Each capability guide owns its usage, configuration, and wire examples; no reverse-engineering of a frontend is needed. Disable specialized controls without the capability/bridge, fall back to generic rendering for unknown payloads, and never invent remote methods or read extension-private files directly.

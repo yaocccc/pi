@@ -36,5 +36,5 @@ Root `settings.json`, `keybindings.json`, and module configurations are personal
 - Keep credentials, model keys, sessions, and memories in ignored local files. Prefer environment-variable references for custom model secrets; see [Pi model configuration](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md).
 - `.gitignore` does not protect tracked files. Before publishing, inspect `git status --short --ignored` and `git diff --cached`. Remove exposed content and rotate leaked secrets.
 - Worker path checks are not a shell/filesystem sandbox. The parent Agent must inspect actual diffs, existing changes, and verification evidence rather than trust summaries alone.
-- Telegram can send task content to a chat; autonaming and online compaction send context to models and may incur extra charges. Confirm recipients before enabling them.
+- Autonaming and online compaction send context to models and may incur extra charges. Confirm recipients before enabling them.
 - Output filtering is heuristic. Worker recordings and SoL-Pi archives may contain raw sensitive data; they are not necessarily redacted or encrypted. Their module guides own retention and cleanup rules.

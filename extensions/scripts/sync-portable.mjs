@@ -12,7 +12,7 @@ for (const name of modules) {
   copies.push(["pi-ui/shared/portable.ts", `pi-ui/${name}/support.ts`, [["../../shared/capabilities.ts", `../../${name}/capabilities.ts`]]]);
 }
 for (const name of ["worker", "codex-fast"]) copies.push(["pi-ui/rpc.ts", `pi-ui/${name}/bridge.ts`, [["../shared/capabilities.ts", `../../${name}/capabilities.ts`]]]);
-for (const name of ["autoname", "telegram"]) copies.push(["shared/session-policy.ts", `${name}/session-policy.ts`]);
+copies.push(["shared/session-policy.ts", "autoname/session-policy.ts"]);
 for (const name of ["autoname", "filter-output", "sol-pi", "worker"]) copies.push(["shared/frontend.ts", `${name}/frontend.ts`]);
 copies.push(["shared/token-estimate.ts", "worker/token-estimate.ts"]);
 copies.push(["pi-ui/shared/frame.ts", "pi-ui/ask-question/frame.ts"]);

@@ -23,7 +23,6 @@
       "./codex-fast/index.ts",
       "./filter-output/index.ts",
       "./sol-pi/index.ts",
-      "./telegram/index.ts",
       "./worker/index.ts",
       "./pi-ui/index.ts"
     ],
@@ -40,7 +39,6 @@
     "typescript": "^6.0.3"
   },
   "dependencies": {
-    "node-telegram-bot-api": "^1.2.0",
     "typebox": "^1.1.38"
   }
 }

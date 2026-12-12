@@ -43,7 +43,7 @@ extensions/pi-ui/<模块>/   → <目标>/ui/<模块>/
 
 复制两个**完整目录**并保持布局，加载能力与对应 UI index.ts，或由自己的入口调用 `registerUI(pi)`，不要重复注册。模块已附带 helper；无需 shared、node_modules、构建或生成步骤，SDK 依赖由 Pi 提供。每个能力 README 是该复制单元唯一接入指南，包含准确复制命令、注册与 RPC 示例。
 
-Telegram 不属于上述六组，需要外部依赖，按其指南安装。第三方前端也可不加载原生 UI，但当前结构化 RPC 交互仍需桥接适配器；删除整个 UI 不会自动提供这些协议。
+第三方前端也可不加载原生 UI，但当前结构化 RPC 交互仍需桥接适配器；删除整个 UI 不会自动提供这些协议。
 
 ## 第三方 UI：按单扩展 README 接入
 
@@ -55,7 +55,6 @@ Telegram 不属于上述六组，需要外部依赖，按其指南安装。第�
 | sol-pi | `obs_recall`、`update_plan`；归档与在线压缩 | [配置、协议与兼容限制](sol-pi/README.md) |
 | autoname | 主会话自动命名；可有额外模型请求 | [命名策略](autoname/README.md) |
 | filter-output | 成功工具结果的启发式敏感信息过滤 | [过滤范围与局限](filter-output/README.md) |
-| telegram | 环境变量配置的出站通知，无远程控制 | [依赖与数据外传](telegram/README.md) |
 | pi-ui | 上述能力的可选宿主适配器，不替换工具执行 | [通用边界、发现与 RPC](pi-ui/README.md) |
 
 各能力指南拥有本模块的用法、配置和 wire 示例，不必逆向前端实现。缺能力/桥时禁用专项入口，未知载荷回退通用工具显示；不虚构远程方法，也不直接读取第三方私有文件。

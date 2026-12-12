@@ -6,7 +6,7 @@ import { parseSettings } from "./worker/api.ts";
 import { WorkerTranscriptReader } from "./worker/transcript-reader.ts";
 import filterOutput from "./filter-output/index.ts";
 
-const guides = ["ask-question", "worker", "codex-fast", "sol-pi", "autoname", "filter-output", "telegram", "pi-ui"];
+const guides = ["ask-question", "worker", "codex-fast", "sol-pi", "autoname", "filter-output", "pi-ui"];
 function examples(name: string, language: string): any[] {
 	const source = readFileSync(new URL(`./${name}/README${language}.md`, import.meta.url), "utf8");
 	return [...source.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)].map((match, index) => {

@@ -36,5 +36,5 @@ https://github.com/user-attachments/assets/37766643-9320-4af4-a068-c3702b6a8467
 - 凭据、模型密钥、会话和记忆仅留在忽略的本地文件中。自定义模型建议通过环境变量引用密钥，见 [Pi 模型配置](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/models.md)。
 - `.gitignore` 不保护已跟踪文件；发布前检查 `git status --short --ignored` 与 `git diff --cached`。若已泄露，清除公开内容并轮换密钥。
 - Worker 路径检查不是 shell/文件系统沙箱。主 Agent 必须审核实际 diff、已有改动和验证证据，不能仅信任结果摘要。
-- Telegram 可向目标聊天发送任务内容；自动命名和在线压缩会向模型发送上下文并可能额外计费。启用前确认接收方。
+- 自动命名和在线压缩会向模型发送上下文并可能额外计费。启用前确认接收方。
 - 工具结果过滤只是启发式防护；Worker 记录与 SoL-Pi 归档可能含原始敏感数据，不等于已脱敏或加密，保留/清理规则见各模块指南。
