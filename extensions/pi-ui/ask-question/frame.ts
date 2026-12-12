@@ -1,30 +1,27 @@
 // Bundled support from pi-ui/shared/frame.ts; update via npm run sync:portable.
 // Self-contained at runtime: consumers do not need the source template.
 // Pure border colors shared by active extensions; no legacy UI hooks.
-const FRAME_COLORS = {
+const fg = (rgb: number) => `\x1b[38;2;${rgb >> 16};${(rgb >> 8) & 255};${rgb & 255}m`;
+const tool = fg(0x71899f);
+const frameAnsi = {
     user: {
-        topLeft: '#68d3ae', top: '#6ed8b4', topRight: '#79dcbc', right: '#87dec3',
-        bottomRight: '#7bd4b8', bottom: '#6ccdaf', bottomLeft: '#5fc6a5', left: '#62ccaa',
+        topLeft: fg(0x68d3ae), top: fg(0x6ed8b4), topRight: fg(0x79dcbc), right: fg(0x87dec3),
+        bottomRight: fg(0x7bd4b8), bottom: fg(0x6ccdaf), bottomLeft: fg(0x5fc6a5), left: fg(0x62ccaa),
     },
     assistant: {
-        topLeft: '#78b5ef', top: '#80bff5', topRight: '#8ac7f6', right: '#91c8ef',
-        bottomRight: '#85bbe8', bottom: '#77afe0', bottomLeft: '#6ea6dc', left: '#71afe6',
+        topLeft: fg(0x78b5ef), top: fg(0x80bff5), topRight: fg(0x8ac7f6), right: fg(0x91c8ef),
+        bottomRight: fg(0x85bbe8), bottom: fg(0x77afe0), bottomLeft: fg(0x6ea6dc), left: fg(0x71afe6),
     },
     tool: {
-        topLeft: '#71899f', top: '#71899f', topRight: '#71899f', right: '#71899f',
-        bottomRight: '#71899f', bottom: '#71899f', bottomLeft: '#71899f', left: '#71899f',
+        topLeft: tool, top: tool, topRight: tool, right: tool,
+        bottomRight: tool, bottom: tool, bottomLeft: tool, left: tool,
     },
     input: {
-        topLeft: '#b6a0e8', top: '#bca8ee', topRight: '#c4b0f2', right: '#c8b5ef',
-        bottomRight: '#bda9e7', bottom: '#b19ddd', bottomLeft: '#a892d8', left: '#ad97df',
+        topLeft: fg(0xb6a0e8), top: fg(0xbca8ee), topRight: fg(0xc4b0f2), right: fg(0xc8b5ef),
+        bottomRight: fg(0xbda9e7), bottom: fg(0xb19ddd), bottomLeft: fg(0xa892d8), left: fg(0xad97df),
     },
-} as const;
-export type FrameKind = keyof typeof FRAME_COLORS;
-export type FrameEdge = keyof typeof FRAME_COLORS.assistant;
-const frameAnsi = Object.fromEntries(Object.entries(FRAME_COLORS).map(([kind, colors]) => [kind,
-    Object.fromEntries(Object.entries(colors).map(([edge, color]) => [edge,
-        `\x1b[38;2;${[1, 3, 5].map(offset => parseInt(color.slice(offset, offset + 2), 16)).join(';')}m`,
-    ])),
-])) as Record<FrameKind, Record<FrameEdge, string>>;
+};
+export type FrameKind = keyof typeof frameAnsi;
+export type FrameEdge = keyof typeof frameAnsi.assistant;
 
 export const frameBorder = (text: string, edge: FrameEdge, kind: FrameKind = 'assistant'): string => frameAnsi[kind][edge] + text + '\x1b[39m';

@@ -22,29 +22,21 @@ export function registerExtensionRpc(pi: ExtensionAPI): void {
     const key = 'pi-ui.rpc.bridge:v1';
     if (getCapability(pi, key)) return;
     registerCapability(pi, key, true);
-    let generation = 0;
     let waitForIdle: (() => Promise<void>) | undefined;
-    let waiting = false;
-    let unobservedRun = false;
-    const reset = () => { generation++; waitForIdle = undefined; waiting = false; unobservedRun = false; };
+    // Late completions only update their original session, never the new one.
+    let session: { state?: 'waiting' | 'unobserved' } = {};
+    const reset = () => { session = {}; waitForIdle = undefined; };
     const observeRun = () => {
-        if (waiting) return;
-        if (!waitForIdle) { unobservedRun = true; return; }
-        const owner = generation;
-        waiting = true;
-        unobservedRun = false;
+        if (session.state === 'waiting') return;
+        const owner = session;
+        const missed = () => { owner.state = 'unobserved'; };
+        if (!waitForIdle) return missed();
+        owner.state = 'waiting';
         try {
             // Capture while Pi is busy. Calling waitForIdle only after settled
             // would bypass the SDK resolver and miss its deferred actions.
-            void waitForIdle().then(() => {
-                if (owner === generation) waiting = false;
-            }, () => {
-                if (owner === generation) { waiting = false; unobservedRun = true; }
-            });
-        } catch {
-            waiting = false;
-            unobservedRun = true;
-        }
+            void waitForIdle().then(() => { owner.state = undefined; }, missed);
+        } catch { missed(); }
     };
     const lifecycleAvailable = typeof pi.on === 'function';
     if (lifecycleAvailable) {
@@ -61,8 +53,8 @@ export function registerExtensionRpc(pi: ExtensionAPI): void {
         waitForIdle = () => ctx.waitForIdle();
         if (!ctx.isIdle()) observeRun();
         const reasons: string[] = [];
-        if (waiting) reasons.push('Pi is finishing its run and deferred actions');
-        if (unobservedRun) reasons.push('Pi run completion was not observed; keep this session open');
+        if (session.state === 'waiting') reasons.push('Pi is finishing its run and deferred actions');
+        if (session.state === 'unobserved') reasons.push('Pi run completion was not observed; keep this session open');
         if (!ctx.isIdle()) reasons.push('Pi is running or compacting');
         if (ctx.hasPendingMessages()) reasons.push('Pi has queued messages');
         for (const activity of sessionActivities(pi)) {
@@ -86,7 +78,7 @@ export function registerExtensionRpc(pi: ExtensionAPI): void {
                 if (!handler) throw new RpcUnavailableError(`Extension method unavailable: ${request.method}`);
                 const result = await handler(request.params, ctx);
                 response = { id, result: result ?? null };
-                // Serialization is transport validation, not capability validation.
+                // Keep validation separate: third-party methods can return custom toJSON objects.
                 JSON.stringify(response);
             } catch (error) {
                 response = { id, error: {
@@ -95,7 +87,9 @@ export function registerExtensionRpc(pi: ExtensionAPI): void {
                 } };
             }
             let message = EXTENSION_RPC_PREFIX + JSON.stringify(response);
-            if (Buffer.byteLength(JSON.stringify(message), 'utf8') > MAX_ENCODED_MESSAGE_BYTES) {
+            // At most six bytes per UTF-16 unit (\uXXXX) plus the surrounding quotes.
+            if (message.length * 6 + 2 > MAX_ENCODED_MESSAGE_BYTES &&
+                Buffer.byteLength(JSON.stringify(message)) > MAX_ENCODED_MESSAGE_BYTES) {
                 message = EXTENSION_RPC_PREFIX + JSON.stringify({ id, error: {
                     code: 'response-too-large', message: 'Extension response exceeds the RPC transport limit',
                 } });

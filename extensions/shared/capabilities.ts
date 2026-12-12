@@ -29,14 +29,14 @@ interface ActivityQuery { report(activity: SessionActivity): void }
 /** Observe detached work without cancelling it or starting a new agent turn.
  * Providers keep reporting activity through asynchronous cancellation/cleanup. */
 export function registerSessionActivity(pi: Host, name: string, reason: () => string | undefined): () => void {
+	const unavailable = "activity could not be confirmed";
 	return pi.events.on(ACTIVITY_CHANNEL, (data) => {
-		const query = data as ActivityQuery;
-		let value: unknown;
-		try { value = reason(); }
-		catch { value = "activity could not be confirmed"; }
-		query.report({ name, ...(value === undefined ? {} : {
-			reason: typeof value === "string" && value.trim() ? value.slice(0, 512) : "activity could not be confirmed",
-		}) });
+		const activity: SessionActivity = { name };
+		try {
+			const value = reason();
+			if (value !== undefined) activity.reason = typeof value === "string" && value.trim() ? value.slice(0, 512) : unavailable;
+		} catch { activity.reason = unavailable; }
+		(data as ActivityQuery).report(activity);
 	});
 }
 

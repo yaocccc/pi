@@ -28,25 +28,25 @@ function throwIfAborted(signal: AbortSignal | undefined, phase: string): void {
 	if (signal?.aborted) throw new Error(`${phase}已取消`);
 }
 
+function normalizeGlob(value: string): string {
+	return value.replaceAll("\\", "/").replace(/^\.\//, "");
+}
+
 export function globToRegExp(pattern: string): RegExp {
-	let result = "^";
-	const normalized = pattern.replaceAll("\\", "/").replace(/^\.\//, "");
-	for (let i = 0; i < normalized.length; i++) {
-		const char = normalized[i];
-		if (char === "*") {
-			if (normalized[i + 1] === "*") {
-				i++;
-				if (normalized[i + 1] === "/") { i++; result += "(?:.*/)?"; }
-				else result += ".*";
-			} else result += "[^/]*";
-		} else if (char === "?") result += "[^/]";
-		else result += char.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-	}
-	return new RegExp(`${result}$`);
+	const source = normalizeGlob(pattern).replace(/\*\*\/?|\*|\?|[.+^${}()|[\]\\]/g, token => {
+		switch (token) {
+			case "**/": return "(?:.*/)?";
+			case "**": return ".*";
+			case "*": return "[^/]*";
+			case "?": return "[^/]";
+			default: return `\\${token}`;
+		}
+	});
+	return new RegExp(`^${source}$`);
 }
 
 export function matchesAny(file: string, patterns: string[]): boolean {
-	const normalized = file.replaceAll("\\", "/").replace(/^\.\//, "");
+	const normalized = normalizeGlob(file);
 	return patterns.some((pattern) => globToRegExp(pattern).test(normalized));
 }
 
@@ -56,7 +56,7 @@ export interface WriteBoundary {
 }
 
 function pathExists(filePath: string): boolean {
-	try { fs.lstatSync(filePath); return true; }
+	try { return fs.lstatSync(filePath, { throwIfNoEntry: false }) !== undefined; }
 	catch { return false; }
 }
 
@@ -96,17 +96,12 @@ export function declaredWriteBoundary(task: WorkerTask, baseCwd: string): WriteB
 		const segments = pattern.split("/");
 		const wildcardIndex = segments.findIndex((segment) => /[*?]/.test(segment));
 		if (wildcardIndex === 0) return { unknown: true, ranges: [] };
-		if (wildcardIndex > 0) {
-			const root = canonicalizePotentialPath(path.resolve(cwd, ...segments.slice(0, wildcardIndex)));
-			if (!root) return { unknown: true, ranges: [] };
-			ranges.push({ root, kind: "subtree", relativePattern: segments.slice(wildcardIndex).join("/") });
-			continue;
-		}
-		const root = canonicalizePotentialPath(path.resolve(cwd, pattern));
+		const literal = wildcardIndex < 0;
+		const root = canonicalizePotentialPath(literal ? path.resolve(cwd, pattern) : path.resolve(cwd, ...segments.slice(0, wildcardIndex)));
 		if (!root) return { unknown: true, ranges: [] };
 		// This deliberately matches the write guard: a literal such as "src" only
 		// matches that exact path. Callers must declare "src/**" for its subtree.
-		ranges.push({ root, kind: "exact" });
+		ranges.push(literal ? { root, kind: "exact" } : { root, kind: "subtree", relativePattern: segments.slice(wildcardIndex).join("/") });
 	}
 	return { unknown: false, ranges };
 }
@@ -145,7 +140,7 @@ export function filterChangedFilesToBoundary(task: WorkerTask, baseCwd: string, 
 			if (range.kind === "exact") return range.root === candidate;
 			const relative = path.relative(range.root, candidate).replaceAll("\\", "/");
 			if (!relative || relative.startsWith("../") || path.isAbsolute(relative)) return false;
-			return matchesAny(relative, [range.relativePattern!]);
+			return range.relativePattern !== undefined && globToRegExp(range.relativePattern).test(normalizeGlob(relative));
 		});
 	});
 }
@@ -206,7 +201,7 @@ export function processGroupActive(pid: number): boolean | undefined {
 				return undefined;
 			}
 			const end = stat.lastIndexOf(") ");
-			const fields = stat.slice(end + 2).split(" ");
+			const fields = stat.slice(end + 2).split(" ", 3);
 			if (end < 0 || !/^\d+$/.test(fields[2] ?? "")) return undefined;
 			if (Number(fields[2]) !== pid) continue;
 			if (!["Z", "X"].includes(fields[0])) return true;
@@ -232,16 +227,14 @@ export async function runCommand(command: string, args: string[], cwd: string, o
 		let terminating = false;
 		let terminationError: Error | undefined;
 		let closedCode: number | undefined;
-		let killTimer: NodeJS.Timeout | undefined;
-		let forceTimer: NodeJS.Timeout | undefined;
+		let escalation: NodeJS.Timeout | undefined;
 		let groupTimer: NodeJS.Timeout | undefined;
 		let timeout: NodeJS.Timeout | undefined;
 		const finish = () => {
 			if (settled) return;
 			settled = true;
 			clearTimeout(timeout);
-			clearTimeout(killTimer);
-			clearTimeout(forceTimer);
+			clearTimeout(escalation);
 			clearTimeout(groupTimer);
 			options.signal?.removeEventListener("abort", abortHandler);
 			if (closedCode !== undefined || !child.pid) commandChildren.delete(child);
@@ -259,9 +252,9 @@ export async function runCommand(command: string, args: string[], cwd: string, o
 			if (terminating) return;
 			terminating = true;
 			killProcessTree(child, "SIGTERM");
-			killTimer = setTimeout(() => {
+			escalation = setTimeout(() => {
 				killProcessTree(child, "SIGKILL");
-				forceTimer = setTimeout(() => {
+				escalation = setTimeout(() => {
 					terminationError = new Error(`${terminationError?.message ?? `命令 ${command} 清理失败`} [cleanup=FORCE_SETTLE]`);
 					child.stdout.destroy();
 					child.stderr.destroy();
@@ -319,16 +312,19 @@ export async function gitChangedPaths(gitRoot: string, signal?: AbortSignal): Pr
 	];
 	// Do not release the task while a sibling command is still cleaning up.
 	const results = await Promise.allSettled(commands.map((args) => runCommand("git", args, gitRoot, { signal })));
-	return new Set(results.flatMap((result, index) => {
+	const paths = new Set<string>();
+	for (const [index, result] of results.entries()) {
 		if (result.status === "rejected") throw result.reason;
 		if (result.value.code !== 0) throw new Error(`git ${commands[index].join(" ")} 失败（${result.value.code}）：${result.value.stderr.toString("utf8").slice(-2048)}`);
-		return nulPaths(result.value.stdout);
-	}));
+		for (const file of nulPaths(result.value.stdout)) paths.add(file);
+	}
+	return paths;
 }
 
 export function fileHash(filePath: string): string | null {
 	try {
-		const stat = fs.lstatSync(filePath);
+		const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
+		if (!stat) return null;
 		// Git stores the link text, not its target's content, and only the owner
 		// executable bit is meaningful for regular-file modes.
 		if (stat.isSymbolicLink()) return `120000:${createHash("sha256").update(fs.readlinkSync(filePath, { encoding: "buffer" })).digest("hex")}`;
@@ -343,7 +339,8 @@ export async function indexHash(gitRoot: string, relativePath: string, signal?: 
 	const result = await runCommand("git", ["ls-files", "--stage", "-z", "--", `:(literal)${relativePath}`], gitRoot, { maxBytes: 16 * 1024, signal });
 	// Include mode and conflict stage as well as blob identity. Strip only the
 	// pathname; tabs/newlines in Git paths must not alter the fingerprint.
-	return result.code === 0 ? result.stdout.toString("utf8").split("\0").filter(Boolean).map((entry) => entry.slice(0, entry.indexOf("\t"))).join("\0") || null : null;
+	if (result.code !== 0) return null;
+	return nulPaths(result.stdout).map(entry => entry.slice(0, entry.indexOf("\t"))).join("\0") || null;
 }
 
 export async function snapshotWorkspace(cwd: string, includePaths: Set<string> = new Set(), signal?: AbortSignal): Promise<WorkspaceSnapshot> {
@@ -352,7 +349,8 @@ export async function snapshotWorkspace(cwd: string, includePaths: Set<string> =
 	if (rootResult.code !== 0) throw new Error("Worker 需要 Git 工作区以记录变更");
 	const gitRoot = fs.realpathSync(rootResult.stdout.toString("utf8").trim());
 	const statusPaths = await gitChangedPaths(gitRoot, signal);
-	const paths = new Set([...statusPaths, ...includePaths]);
+	const paths = new Set(statusPaths);
+	for (const file of includePaths) paths.add(file);
 	const files = new Map<string, { worktree: string | null; index: string | null }>();
 	for (const relativePath of paths) {
 		throwIfAborted(signal, "工作区快照");
@@ -364,7 +362,8 @@ export async function snapshotWorkspace(cwd: string, includePaths: Set<string> =
 export async function changedSince(before: WorkspaceSnapshot, signal?: AbortSignal): Promise<{ changed: string[]; after: WorkspaceSnapshot }> {
 	throwIfAborted(signal, "工作区变更校验");
 	const currentPaths = await gitChangedPaths(before.gitRoot, signal);
-	const union = new Set([...before.statusPaths, ...currentPaths]);
+	const union = new Set(before.statusPaths);
+	for (const file of currentPaths) union.add(file);
 	const after = await snapshotWorkspace(before.cwd, union, signal);
 	const changed = new Set<string>();
 	for (const relativePath of union) {

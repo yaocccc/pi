@@ -11,8 +11,8 @@ export const WORKER_CWD_ENV = "PI_WORKER_CWD";
 export const WORKER_ALLOWED_PATHS_ENV = "PI_WORKER_ALLOWED_PATHS";
 export const WORKER_FORBIDDEN_PATHS_ENV = "PI_WORKER_FORBIDDEN_PATHS";
 
-const MODES = new Set<WorkerMode>(["scout", "executor", "review", "advisor"]);
-const WRITE_MODES = new Set<WorkerMode>(["executor"]);
+const WRITE_MODE: WorkerMode = "executor";
+const MODES = new Set<WorkerMode>(["scout", WRITE_MODE, "review", "advisor"]);
 
 interface WorkerWritePolicy {
 	mode: WorkerMode;
@@ -37,7 +37,7 @@ export function loadWorkerWritePolicy(): WorkerWritePolicy {
 	const cwd = fs.realpathSync(configuredCwd);
 	const allowedPaths = parsePatterns(WORKER_ALLOWED_PATHS_ENV);
 	const forbiddenPaths = parsePatterns(WORKER_FORBIDDEN_PATHS_ENV);
-	if (WRITE_MODES.has(mode) && allowedPaths.length === 0) throw new Error(`${mode} 缺少 allowedPaths`);
+	if (mode === WRITE_MODE && allowedPaths.length === 0) throw new Error(`${mode} 缺少 allowedPaths`);
 	return { mode, cwd, allowedPaths, forbiddenPaths };
 }
 
@@ -64,12 +64,12 @@ function matchesCanonicalPatterns(cwd: string, candidate: string, patterns: stri
 		if (!root) throw new Error(`无法解析写入范围: ${pattern}`);
 		if (wildcard < 0) return root === candidate;
 		if (!isPathInside(root, candidate)) return false;
-		return matchesAny(path.relative(root, candidate).replaceAll("\\", "/"), [segments.slice(wildcard).join("/")]);
+		return matchesAny(path.relative(root, candidate), [segments.slice(wildcard).join("/")]);
 	});
 }
 
 export function validateWorkerWritePath(policy: WorkerWritePolicy, requestedPath: string): string | undefined {
-	if (!WRITE_MODES.has(policy.mode)) return `${policy.mode} 模式禁止调用 edit/write`;
+	if (policy.mode !== WRITE_MODE) return `${policy.mode} 模式禁止调用 edit/write`;
 	try {
 		const relativePath = guardedRelativePath(policy.cwd, requestedPath);
 		const target = canonicalizePotentialPath(path.resolve(policy.cwd, relativePath));
@@ -86,21 +86,18 @@ export function registerWorkerWriteGuard(pi: ExtensionAPI): void {
 	// Explicit child entry and an auto-discovered full Worker share one host guard.
 	const capability = "worker.write-guard:v1";
 	if (getCapability<boolean>(pi, capability)) return;
-	let policy: WorkerWritePolicy | undefined;
-	let policyError: string | undefined;
+	let validate: (requestedPath: string) => string | undefined;
 	try {
-		policy = loadWorkerWritePolicy();
+		const policy = loadWorkerWritePolicy();
+		validate = requestedPath => validateWorkerWritePath(policy, requestedPath);
 	} catch (error) {
-		policyError = error instanceof Error ? error.message : String(error);
+		const reason = error instanceof Error ? error.message : String(error);
+		validate = () => reason;
 	}
-	const guard = (requestedPath: string) => {
-		const reason = policyError ?? (policy ? validateWorkerWritePath(policy, requestedPath) : "Worker 写入策略不可用");
-		return reason ? { block: true as const, reason } : undefined;
-	};
 	pi.on("tool_call", (event) => {
-		if (isToolCallEventType("write", event)) return guard(event.input.path);
-		if (isToolCallEventType("edit", event)) return guard(event.input.path);
-		return undefined;
+		if (!isToolCallEventType("write", event) && !isToolCallEventType("edit", event)) return undefined;
+		const reason = validate(event.input.path);
+		return reason ? { block: true as const, reason } : undefined;
 	});
 	registerCapability(pi, capability, true);
 }
