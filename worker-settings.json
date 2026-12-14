@@ -6,13 +6,13 @@
         "fable-medium": "anthropic/claude-fable-5-2:medium",
         "fable-high": "anthropic/claude-fable-5-2:high"
     },
-    "preset": { "normal": "astra-medium", "deep": "astra-high" },
+    "preset": { "normal": "opus-medium", "deep": "astra-high" },
     "overrides": {
         "review": { "normal": "astra-medium", "deep": "astra-high" },
         "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": false }
     },
     "maxConcurrentWorkers": 5,
-    "maxDepth": 1,
+    "maxDepth": 2,
     "defaultTimeoutMs": 3600000,
     "maxOutputBytes": 131072
 }
