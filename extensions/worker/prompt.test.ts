@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { compactWorkerResult } from "./data.ts";
-import { InputSchema, TOOL_DESCRIPTION, validateWorkerInput } from "./index.ts";
-import { buildTaskPrompt, workerPromptBody } from "./prompt.ts";
+import workerExtension, { InputSchema, NESTED_TOOL_DESCRIPTION, TOOL_DESCRIPTION, validateWorkerInput } from "./index.ts";
+import { settings } from "./test-helpers.ts";
+import { buildTaskPrompt, delegationPrompt, workerPromptBody } from "./prompt.ts";
 import type { WorkerTask } from "./types.ts";
 
 const contract = (prompt: string) => JSON.parse(prompt.split("\n")[1]);
@@ -90,7 +91,8 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.match(TOOL_DESCRIPTION, /normal for ordinary work, deep for difficult work/);
 	assert.match(TOOL_DESCRIPTION, /ONE unfinished batch per session/);
 	assert.match(TOOL_DESCRIPTION, /Continue: \{batchId\}\. Cancel: \{batchId,cancel:true\}\. Never mix these forms/);
-	assert.match(TOOL_DESCRIPTION, /worker-orchestration/);
+	assert.match(TOOL_DESCRIPTION, /Omit allowDelegation unless that Worker may itself delegate within maxDepth/);
+	assert.match(TOOL_DESCRIPTION, /all parallel tasks in one array/);
 	assert.doesNotMatch(TOOL_DESCRIPTION, /advisor/i, "advisor triggers live in the skill");
 	assert.match(skill, /`sessionMode` 和 `preset` 均必填/);
 	assert.doesNotMatch(skill, /thinking|worker-settings\.json|思考强度/i);
@@ -106,4 +108,62 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.deepEqual(kept[0], { objective: "step 0" });
 	assert.match(skill, /Worker 不自动加载 skills 或项目上下文文件/);
 	assert.match(skill, /不默认追加 Review/);
+});
+
+function loadExtension(t: TestContext, env: Record<string, string | undefined>, maxDepth = 2) {
+	const handlers = new Map<string, any>();
+	const tools = new Map<string, any>();
+	for (const [key, value] of Object.entries(env)) {
+		const previous = process.env[key];
+		t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+		if (value === undefined) delete process.env[key]; else process.env[key] = value;
+	}
+	workerExtension({
+		on: (name: string, handler: any) => handlers.set(name, handler),
+		registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {},
+		events: { emit() {}, on() { return () => {}; } },
+	} as any, {
+		executeTask: async () => { throw new Error("unused"); },
+		loadRoutingConfig: () => ({ config: { ...settings(), maxDepth }, warnings: [], path: "fixture" }),
+	});
+	t.after(() => handlers.get("session_shutdown")?.({}));
+	const prompt = () => handlers.get("before_agent_start")?.({ systemPrompt: "base" })?.systemPrompt;
+	return { handlers, tools, prompt };
+}
+
+test("primary sessions register the skill without nested guidance", (t) => {
+	const main = loadExtension(t, { PI_WORKER_DEPTH: "0", PI_WORKER_ALLOW_DELEGATION: undefined });
+	assert.ok(main.handlers.has("resources_discover"));
+	assert.equal(main.tools.get("worker").description, TOOL_DESCRIPTION);
+	assert.match(TOOL_DESCRIPTION, /Read the worker-orchestration skill/);
+	assert.equal(main.prompt(), undefined, "primary session prompt stays unchanged");
+});
+
+test("delegating Workers get level-aware guidance instead of the skill", (t) => {
+	const nested = loadExtension(t, {
+		PI_WORKER_DEPTH: "1", PI_WORKER_ALLOW_DELEGATION: "1",
+		PI_WORKER_MODE: "scout", PI_WORKER_PRESET: "normal",
+	}, 3);
+	assert.ok(!nested.handlers.has("resources_discover"), "nested sessions keep --no-skills");
+	assert.equal(nested.tools.get("worker").description, NESTED_TOOL_DESCRIPTION);
+	assert.doesNotMatch(NESTED_TOOL_DESCRIPTION, /skill/i);
+	const prompt = nested.prompt();
+	assert.match(prompt, /^base\n\nWorker delegation: you are level 1 of maxDepth 3/);
+	assert.match(prompt, /preset at most normal, read-only modes only \(no executor\)/);
+	assert.match(prompt, /Set allowDelegation only when a child must coordinate/);
+	assert.match(prompt, /report failed or blocked children truthfully/);
+});
+
+test("leaf Workers get no tool or delegation guidance", (t) => {
+	const leaf = loadExtension(t, { PI_WORKER_DEPTH: "1", PI_WORKER_ALLOW_DELEGATION: undefined });
+	assert.equal(leaf.tools.size, 0);
+	assert.ok(!leaf.handlers.has("before_agent_start"), "leaf Workers get no delegation prompt");
+});
+
+test("last delegating level forbids further authorization and states write limits", () => {
+	const prompt = delegationPrompt(1, 2, "executor", "deep");
+	assert.match(prompt, /omit allowDelegation or set it false; true rejects the whole batch/);
+	assert.match(prompt, /preset at most deep, writes only inside your allowedPaths and outside your forbiddenPaths/);
+	assert.doesNotMatch(prompt, /Set allowDelegation only/);
+	assert.ok(Buffer.byteLength(prompt) <= 600);
 });

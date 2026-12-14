@@ -5,7 +5,9 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 # Worker 编排
 
-自主委派边界清晰、可独立验收且值得分担的任务，主 Agent 负责最终 diff、验证和交付。小任务或需连续用户反馈时直接完成；事实不明先调查。仅当任务设 `allowDelegation: true` 且未达 maxDepth 时 Worker 才可继续委派，子任务不得超出自身权限，只读 Worker 不派 executor，normal Worker 不派 deep。
+自主委派边界清晰、可独立验收的任务，主 Agent 核验 diff 并交付。小事或需持续反馈时直接做；不明先查。
+
+优先同层并行。仅当 Worker 适合自行拆分协调且未达 maxDepth 时设 `allowDelegation: true`；授权不强制派发。子任务不超父权限：只读不派 executor，normal 不派 deep。父 Worker 核验结果，如实上报失败或阻塞。
 
 ## 会话与路由
 

@@ -20,6 +20,19 @@ const RESULT_FORMAT = JSON.stringify({
 	findings: [], risks: [], out_of_scope: [], recommended_next_action: [],
 });
 
+/** Injected only into nested Workers that were granted further delegation. */
+export function delegationPrompt(depth: number, maxDepth: number, mode?: string, preset?: string): string {
+	const last = depth + 1 >= maxDepth;
+	return [
+		`Worker delegation: you are level ${depth} of maxDepth ${maxDepth} and may delegate, but do simple work yourself; put parallel tasks in one batch.`,
+		`Children cannot exceed your authority: preset at most ${preset ?? "your own"}${mode === "executor" ? ", writes only inside your allowedPaths and outside your forbiddenPaths" : ", read-only modes only (no executor)"}.`,
+		last
+			? "Children are the last level: omit allowDelegation or set it false; true rejects the whole batch."
+			: "Set allowDelegation only when a child must coordinate its own independent subtasks.",
+		"You own the result: verify child output and report failed or blocked children truthfully, never as success.",
+	].join("\n");
+}
+
 /** Only send task context; route metadata and Git-derived changed_files are host-owned. */
 export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | null): string {
 	const existing = before ? Array.from(before.statusPaths, item =>
