@@ -10,6 +10,9 @@ export const WORKER_MODE_ENV = "PI_WORKER_MODE";
 export const WORKER_CWD_ENV = "PI_WORKER_CWD";
 export const WORKER_ALLOWED_PATHS_ENV = "PI_WORKER_ALLOWED_PATHS";
 export const WORKER_FORBIDDEN_PATHS_ENV = "PI_WORKER_FORBIDDEN_PATHS";
+export const WORKER_DELEGATION_ENV = "PI_WORKER_ALLOW_DELEGATION";
+export const WORKER_PRESET_ENV = "PI_WORKER_PRESET";
+const ANCESTOR_POLICIES_ENV = "PI_WORKER_ANCESTOR_POLICIES";
 
 const WRITE_MODE: WorkerMode = "executor";
 const MODES = new Set<WorkerMode>(["scout", WRITE_MODE, "review", "advisor"]);
@@ -21,24 +24,58 @@ interface WorkerWritePolicy {
 	forbiddenPaths: string[];
 }
 
-function parsePatterns(name: string): string[] {
-	const raw = process.env[name];
-	if (!raw) return [];
-	const value = JSON.parse(raw);
-	if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) throw new Error(`${name} 格式无效`);
+function parsePatterns(name: string, value: unknown): string[] {
+	if (!Array.isArray(value) || value.some((item) => typeof item !== "string" || !item.trim() || path.isAbsolute(item) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(item))) {
+		throw new Error(`${name} 格式无效`);
+	}
 	return value;
 }
 
-export function loadWorkerWritePolicy(): WorkerWritePolicy {
-	const mode = process.env[WORKER_MODE_ENV] as WorkerMode | undefined;
+function parsePolicy(value: Partial<WorkerWritePolicy>): WorkerWritePolicy {
+	const { mode, cwd: configuredCwd } = value;
 	if (!mode || !MODES.has(mode)) throw new Error("缺少有效的 Worker mode");
-	const configuredCwd = process.env[WORKER_CWD_ENV];
-	if (!configuredCwd) throw new Error("缺少 Worker cwd");
+	if (!configuredCwd || !path.isAbsolute(configuredCwd) || !fs.statSync(configuredCwd).isDirectory()) throw new Error("缺少有效的 Worker cwd");
 	const cwd = fs.realpathSync(configuredCwd);
-	const allowedPaths = parsePatterns(WORKER_ALLOWED_PATHS_ENV);
-	const forbiddenPaths = parsePatterns(WORKER_FORBIDDEN_PATHS_ENV);
+	const allowedPaths = parsePatterns(WORKER_ALLOWED_PATHS_ENV, value.allowedPaths);
+	const forbiddenPaths = parsePatterns(WORKER_FORBIDDEN_PATHS_ENV, value.forbiddenPaths);
 	if (mode === WRITE_MODE && allowedPaths.length === 0) throw new Error(`${mode} 缺少 allowedPaths`);
 	return { mode, cwd, allowedPaths, forbiddenPaths };
+}
+
+export function loadWorkerWritePolicy(): WorkerWritePolicy {
+	return parsePolicy({
+		mode: process.env[WORKER_MODE_ENV] as WorkerMode | undefined,
+		cwd: process.env[WORKER_CWD_ENV],
+		allowedPaths: JSON.parse(process.env[WORKER_ALLOWED_PATHS_ENV] ?? "null"),
+		forbiddenPaths: JSON.parse(process.env[WORKER_FORBIDDEN_PATHS_ENV] ?? "null"),
+	});
+}
+
+function policyChain(): WorkerWritePolicy[] {
+	const depth = Number(process.env.PI_WORKER_DEPTH || 0);
+	if (!Number.isSafeInteger(depth) || depth < 0) throw new Error("PI_WORKER_DEPTH 无效");
+	if (depth === 0) return [];
+	const ancestors = JSON.parse(process.env[ANCESTOR_POLICIES_ENV] ?? "[]");
+	if (!Array.isArray(ancestors) || ancestors.length !== depth - 1) throw new Error("Worker 祖先策略与深度不符");
+	const policies = [...ancestors.map(parsePolicy), loadWorkerWritePolicy()];
+	for (let i = 1; i < policies.length; i++) {
+		if (!isPathInside(policies[i - 1].cwd, policies[i].cwd)) throw new Error("Worker cwd 越出父级范围");
+	}
+	return policies;
+}
+
+export function ancestorPolicyEnv(): NodeJS.ProcessEnv {
+	const policies = policyChain();
+	return { [ANCESTOR_POLICIES_ENV]: policies.length ? JSON.stringify(policies) : undefined };
+}
+
+export function validateNestedMode(mode: WorkerMode): string | undefined {
+	try {
+		const policies = policyChain();
+		if (mode === WRITE_MODE && policies.some(policy => policy.mode !== WRITE_MODE)) return "只读 Worker 禁止派发 executor";
+	} catch (error) {
+		return error instanceof Error ? error.message : String(error);
+	}
 }
 
 export function guardedRelativePath(baseCwd: string, requestedPath: string): string {
@@ -88,8 +125,18 @@ export function registerWorkerWriteGuard(pi: ExtensionAPI): void {
 	if (getCapability<boolean>(pi, capability)) return;
 	let validate: (requestedPath: string) => string | undefined;
 	try {
-		const policy = loadWorkerWritePolicy();
-		validate = requestedPath => validateWorkerWritePath(policy, requestedPath);
+		const ancestors = policyChain();
+		const policy = ancestors.pop() ?? loadWorkerWritePolicy();
+		validate = requestedPath => {
+			const reason = validateWorkerWritePath(policy, requestedPath);
+			if (reason || !ancestors.length) return reason;
+			// Resolve once against the writing Worker's cwd, not each ancestor's cwd.
+			const absolute = path.resolve(policy.cwd, requestedPath);
+			for (const ancestor of ancestors) {
+				const denied = validateWorkerWritePath(ancestor, absolute);
+				if (denied) return denied;
+			}
+		};
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
 		validate = () => reason;

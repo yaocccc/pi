@@ -32,6 +32,7 @@ export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | nu
 		allowedPaths: task.allowedPaths ?? [],
 	};
 	if (task.context) contract.context = task.context;
+	if (task.allowDelegation) contract.allowDelegation = true;
 	for (const key of ["relevantFiles", "forbiddenPaths", "acceptanceCriteria"] as const) {
 		if (task[key]?.length) contract[key] = task[key];
 	}

@@ -30,7 +30,7 @@ test("compact contracts preserve all supplied evidence, boundaries and relative 
 		mode: "executor", objective: "Implement\nwith evidence", sessionMode: "fork", preset: "deep",
 		context: 'Keep  spaces and "quotes"\n二行', relevantFiles: ["/external/hint.ts"],
 		allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"],
-		acceptanceCriteria: ["preserve API", "npm test passes"],
+		acceptanceCriteria: ["preserve API", "npm test passes"], allowDelegation: true,
 	};
 	const prompt = buildTaskPrompt(task, {
 		cwd: "/repo/pkg", gitRoot: "/repo", statusPaths: new Set(["pkg/src/existing.ts", "other.ts"]), files: new Map(),

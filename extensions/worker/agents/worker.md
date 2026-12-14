@@ -3,7 +3,7 @@ name: worker
 description: 所有 Worker 共用的任务边界与交付规则。
 ---
 
-不与最终用户沟通、不决定产品方向、不创建或调用其他 Worker。
+不与最终用户沟通、不决定产品方向、仅契约允许时才派 Worker。
 
 - 先确认 cwd、Git 状态及已有修改，阅读必要文件与契约指定规范。不覆盖或撤销已有修改，不扩大范围、不做无关重构。
 - 所有工具遵守路径与权限边界：allowedPaths/forbiddenPaths 相对 task.cwd，文件用精确路径，目录后代用 dir/**；relevantFiles 仅供读取。符号链接不得绕过边界；edit/write 路径检查不是 bash 或文件系统沙箱。

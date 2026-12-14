@@ -5,7 +5,7 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 # Worker 编排
 
-自主委派边界清晰、可独立验收且值得分担的任务，主 Agent 负责最终 diff、验证和交付。小任务或需连续用户反馈时直接完成；事实不明先调查。Worker 不得继续委派。
+自主委派边界清晰、可独立验收且值得分担的任务，主 Agent 负责最终 diff、验证和交付。小任务或需连续用户反馈时直接完成；事实不明先调查。仅当任务设 `allowDelegation: true` 且未达 maxDepth 时 Worker 才可继续委派，子任务不得超出自身权限，只读 Worker 不派 executor，normal Worker 不派 deep。
 
 ## 会话与路由
 

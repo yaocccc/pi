@@ -147,11 +147,11 @@ export function routeEntries(config: RoutingConfig, { enabledOnly = false } = {}
 /** Unlike legacy config loading, interactive saves reject rather than clamp/coerce input. */
 export function parseSettings(input: unknown): RoutingConfig {
 	const value: Record<string, unknown> = { version: 2, ...expandSettings(input) };
-	const fields = ["version", ...PRESETS, "maxConcurrentWorkers", "defaultTimeoutMs", "maxOutputBytes"];
+	const fields = ["version", ...PRESETS, "maxConcurrentWorkers", "maxDepth", "defaultTimeoutMs", "maxOutputBytes"];
 	if (fields.some((field) => !Object.hasOwn(value, field)) || Object.keys(value).some((key) => key !== "overrides" && key !== "aliases" && !fields.includes(key)) || value.version !== 2) {
 		return fail({ code: "invalid-config" });
 	}
-	for (const [field, min, max] of [["maxConcurrentWorkers", 1, 16], ["defaultTimeoutMs", 1_000, 3_600_000], ["maxOutputBytes", 8_192, 1_048_576]] as const) {
+	for (const [field, min, max] of [["maxConcurrentWorkers", 1, 16], ["maxDepth", 1, 3], ["defaultTimeoutMs", 1_000, 3_600_000], ["maxOutputBytes", 8_192, 1_048_576]] as const) {
 		const number = value[field];
 		if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) fail({ code: "invalid-number", field });
 	}

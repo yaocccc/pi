@@ -139,6 +139,26 @@ test("headless saves publish one fact only after a changed configuration is pers
 	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), serializeSettings(changed));
 });
 
+test("startup reports an invalid configuration such as maxDepth above 3, once per startup", async (t) => {
+	const h = fixture(t, true);
+	const file = join(h.dir, "worker-settings.json");
+	const observed: any[] = [];
+	h.pi.events.on(FRONTEND_EVENT, (message: any) => observed.push(message.event));
+	const preset = { model: "fixture/local", thinking: "off" };
+	const start = (reason: string) => h.handlers.get("session_start")({ type: "session_start", reason }, h.ctx);
+	await start("startup"); // A missing file is an unconfigured Worker, not an error.
+	writeFileSync(file, JSON.stringify({ normal: preset, deep: preset, maxDepth: 3 }));
+	await start("startup");
+	assert.equal(observed.length, 0);
+	writeFileSync(file, JSON.stringify({ normal: preset, deep: preset, maxDepth: 4 }));
+	await start("new");
+	assert.equal(observed.length, 0);
+	await start("startup");
+	assert.equal(observed.length, 1);
+	assert.equal(observed[0].name, "worker.settings-invalid");
+	assert.match(observed[0].data.message, /maxDepth: 4（允许 1–3）/);
+});
+
 test("failed persistence never publishes a saved fact", (t) => {
 	const h = fixture(t);
 	mkdirSync(join(h.dir, "settings.json"));

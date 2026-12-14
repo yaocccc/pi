@@ -36,14 +36,24 @@ worker({ batchId: "<returned batchId>", cancel: true })
 - Start accepts 1–12 `tasks`, never legacy `task`. Continue/cancel requires `batchId`; cancel must be true. Unknown/mixed fields fail before admission. Only one unfinished batch per session: another start returns blocked/`active_batch`/`activeBatchId`, without cancelling existing work. Put parallel tasks in one batch.
 - Start/continue waits for the whole batch (no polling/list/status-only mode); continuation neither creates tasks nor reloads routing. A finished batch response holds only `batchId`, `status` (completed/partial) and compressed `result: {status,results:[…]}`; an unfinished (running/cancelling) one also has `finished`, `tasks[].taskId` and `next_action`. Results preserve input order; a failed/blocked task does not cancel siblings. At most 64 batches are retained per session.
 - Cancel aborts queued/running work and waits for cleanup/lock release; finished cancellation is harmless. Aborting an active start/continue also cancels the batch; a pre-aborted start admits nothing, a pre-aborted continuation cancels existing work. Aborting after return has no effect; cancelling cleanup cannot itself be interrupted.
-- Missing information/decision/authorization returns blocked. Children cannot delegate or communicate with users; the main Agent resolves blockers and reviews evidence/full diffs before delivery. No automatic retries. Scope changes require cancel, cleanup and a new complete contract.
+- Missing information/decision/authorization returns blocked. Children never communicate with users and get the worker tool only when their task contract sets `allowDelegation: true` and the depth limit is not reached (see “Nested delegation”); the main Agent resolves blockers and reviews evidence/full diffs before delivery. No automatic retries. Scope changes require cancel, cleanup and a new complete contract.
 
 ## Isolation, paths and lifecycle
 
-`new` uses `--no-session`. `fork` snapshots the parent's active branch at batch admission, including finalized context/compaction/branch summaries but not unrecorded streaming output or inactive siblings. Queued tasks use that same snapshot, including for in-memory parents; parent entries/leaf/file are not mutated. Prefer fork for contextual work; inherited sensitive history goes to the selected model. Each child gets a fresh private temporary session (0600), deleted on completion/start failure/timeout/cancel; SIGKILL can leave sensitive files. History never expands authority: the child's contract, write guard, recursion ban, `--no-skills` and `--no-context-files` remain in force.
+`new` uses `--no-session`. `fork` snapshots the parent's active branch at batch admission, including finalized context/compaction/branch summaries but not unrecorded streaming output or inactive siblings. Queued tasks use that same snapshot, including for in-memory parents; parent entries/leaf/file are not mutated. Prefer fork for contextual work; inherited sensitive history goes to the selected model. Each child gets a fresh private temporary session (0600), deleted on completion/start failure/timeout/cancel; SIGKILL can leave sensitive files. History never expands authority: the child's contract, write guard, delegation depth limit, `--no-skills` and `--no-context-files` remain in force.
 
 - Write modes require `allowedPaths`, relative to `task.cwd`: `file.ts` is exact (including new files), `dir/**` covers descendants; the same applies to `forbiddenPaths`. Existing bare directories/trailing slashes are rejected before any task starts; whitespace matters. `relevantFiles` are read hints, possibly outside cwd, not write grants.
-- Children explicitly load the module-local `guard-entry.ts`, independently of global settings or autodiscovery. This entry installs only the write guard, never the Worker scheduler; loading it alongside the full Worker is deduplicated per host. Missing or invalid task policy blocks edit/write.
+- Children explicitly load a module-local entry, independently of global settings or autodiscovery: intermediate levels granted `allowDelegation` and below the depth limit load the full Worker (write guard + scheduler tool), while leaves load only `guard-entry.ts`, which installs the write guard and never the scheduler; duplicate loading is deduplicated per host. Missing or invalid task policy blocks edit/write.
+
+### Nested delegation
+
+`maxDepth` in `worker-settings.json` (integer 1–3, default 1 when omitted) limits delegation levels. The main session is depth 0 and each delegation adds 1. The default 1 lets only the main Agent delegate; 2 allows main → child → grandchild, with the grandchild as leaf. Out-of-range values invalidate the configuration: the main session publishes `worker.settings-invalid {message}` on startup/reload, dispatch returns blocked, and children install only the write guard.
+
+- Per-task grant: a Worker registers the worker tool only when its task sets `allowDelegation: true` and its depth is below `maxDepth`; setting the field on a task that would be a leaf blocks the batch.
+
+- Children inherit authority: a grandchild's edit/write must satisfy every ancestor's path policy as well as its own, so it cannot widen its parent's scope; read-only Workers (scout/review/advisor) cannot dispatch executors; a child task's preset cannot exceed its dispatcher's (normal cannot dispatch deep, deep may dispatch normal/deep).
+- Slots, path locks and batch limits belong to each scheduling process, not a global pool: nested totals can reach the product of per-level limits, and a parent Worker keeps its own slot and locks while waiting for its child batch.
+- Nesting adds cost, latency and information loss; Workers should prefer doing the work directly and delegate only clearly bounded, independently verifiable subtasks.
 - Edit/write must satisfy lexical and canonical allowed paths; forbidden paths match both. Explicit alias prefixes work, but symlinks inside globs cannot expand scope. Conflict locks normalize cwd/symlinks/allowed paths; exclusions do not shrink locks. Read-only work conflicts with writers because its read set is undeclared.
 - Shared Git worktrees, edit/write guards and path locks are **not a filesystem/bash sandbox or cross-window lock**. Preserve existing changes. Host-derived `changed_files` uses declared scopes for overlapping writers; risks report how many out-of-scope paths were filtered (origin unknown; check `git status`). Main Agent reviews the complete diff.
 - Session-owned slots/locks last through process termination and validation. Independent queued tasks can bypass conflicting work without overtaking earlier conflicts. Lower concurrency changes admission, not running tasks. One fixed task deadline includes Git checks and validation.
@@ -51,7 +61,7 @@ worker({ batchId: "<returned batchId>", cancel: true })
 
 ## Settings and progress
 
-Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset or manual flag. Runtime defaults: concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
+Use optional UI `/worker_settings` or in-process capability settings APIs. `worker-settings.json` lives in the configured agent directory. Supply both normal/deep model routes: there is no portable default model ID, keyword routing, auto preset or manual flag. Runtime defaults: delegation depth **1**, concurrency **3**, timeout **900000 ms**, output **65536 bytes**. Thinking is exactly `off/minimal/low/medium/high/xhigh/max`, subject to model support; changing a model does not silently change thinking or downgrade it. Legacy max routing migrates; obsolete automaticDelegationEnabled is removed.
 
 The former `fast` preset is removed: a task with `preset: "fast"` is rejected. Loading an older configuration file deletes `fast` and `overrides.*.fast` and writes the file back, while the settings save API rejects a configuration that still carries `fast`.
 
@@ -78,6 +88,8 @@ The file is strict JSON; comments below are illustrative only and not allowed in
     "review": { "normal": "astra-medium", "deep": "astra-high" },
     "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
   },
+  // Maximum delegation depth, default 1; 2 means main → child → grandchild
+  "maxDepth": 1,
   "maxConcurrentWorkers": 3,
   "defaultTimeoutMs": 900000,
   "maxOutputBytes": 65536
@@ -120,19 +132,19 @@ After discovery:
 ~~~
 
 ~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
+{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
 ~~~
 
 Parse placeholder: config is draft, original is committed baseline, models lists exact IDs/thinking choices; error is optional. Example model IDs are placeholders, not defaults. Return the **whole config JSON string**, not a wrapper. config may carry `overrides`: a response omitting that key keeps the existing overrides, a response including it is authoritative:
 ~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
+{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
 ~~~
 
 ~~~json
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-RPC config is expanded: version=2 and normal/deep are model/thinking objects; routes referencing an alias also carry `ref` (e.g. `"opus"`, `"astra-medium"`), and config may carry `aliases`. Round-tripping them keeps aliases on save; `ref` must match the expanded model/thinking. No other top-level fields are accepted beyond those shown and optional `overrides` and `aliases`. Integer ranges: concurrency 1–16, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
+RPC config is expanded: version=2 and normal/deep are model/thinking objects; routes referencing an alias also carry `ref` (e.g. `"opus"`, `"astra-medium"`), and config may carry `aliases`. Round-tripping them keeps aliases on save; `ref` must match the expanded model/thinking. No other top-level fields are accepted beyond those shown and optional `overrides` and `aliases`. Integer ranges: concurrency 1–16, delegation depth 1–3, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
 
 ### Read-only transcript RPC
 

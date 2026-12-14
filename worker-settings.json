@@ -12,6 +12,7 @@
         "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": false }
     },
     "maxConcurrentWorkers": 5,
+    "maxDepth": 1,
     "defaultTimeoutMs": 3600000,
     "maxOutputBytes": 131072
 }

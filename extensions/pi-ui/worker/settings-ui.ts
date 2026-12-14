@@ -6,6 +6,7 @@ type GetModels = () => ReturnType<WorkerCapability["getModels"]>;
 
 const LIMITS = {
 	maxConcurrentWorkers: { title: "并发上限", min: 1, max: 16, scale: 1 },
+	maxDepth: { title: "最大派发层级", min: 1, max: 3, scale: 1 },
 	defaultTimeoutMs: { title: "默认超时（秒）", min: 1, max: 3_600, scale: 1_000 },
 	maxOutputBytes: { title: "最大输出（KiB）", min: 8, max: 1_024, scale: 1_024 },
 };
@@ -125,6 +126,7 @@ const menuItems = (config: RoutingConfig) => [
 	...PRESETS.map((key) => ({ key, label: `${PRESET_LABELS[key]} · ${routeLabel(config[key])}` })),
 	{ key: "overrides", label: `模式覆盖 · ${overrideSummary(config)}` },
 	{ key: "maxConcurrentWorkers", label: `并发上限 · ${config.maxConcurrentWorkers}` },
+	{ key: "maxDepth", label: `最大派发层级 · ${config.maxDepth}` },
 	{ key: "defaultTimeoutMs", label: `默认超时 · ${formatDuration(config.defaultTimeoutMs)}` },
 	{ key: "maxOutputBytes", label: `最大输出 · ${formatOutput(config.maxOutputBytes)}` },
 	{ key: "save", label: "保存并退出" },

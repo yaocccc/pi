@@ -49,6 +49,15 @@ test("RPC settings sends data without protocol flags; cancellation never writes"
 	assert.equal(existsSync(fixture.path), false);
 });
 
+test("maxDepth survives a frontend that omits it", async (t) => {
+	const fixture = setup(t);
+	const current = { ...settings(), maxDepth: 3 };
+	const ctx = (response: object) => ({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: { input: async () => JSON.stringify(response) } });
+	const { maxDepth: _omitted, ...legacy } = { ...current, maxConcurrentWorkers: 4 };
+	assert.deepEqual(await configureWorkerSettings(ctx(legacy) as any, current, fixture.path), { ...legacy, maxDepth: 3 });
+	assertDisk(fixture.path, { ...legacy, maxDepth: 3 });
+});
+
 test("Go submits explicit responses without duplicating capability completion notices", async (t) => {
 	const fixture = setup(t);
 	const current = settings();
@@ -122,7 +131,7 @@ test("strict saves reject malformed shape, coercions, ranges and unavailable mod
 	const fixture = setup(t);
 	writeFileSync(fixture.path, "original");
 	const current = settings();
-	for (const raw of [null, [], {}, { ...current, extra: true }, { ...current, version: 1 }, { ...current, maxConcurrentWorkers: "3" }, { ...current, maxConcurrentWorkers: 1.5 }, { ...current, defaultTimeoutMs: 0 }, { ...current, maxOutputBytes: 1048577 }, { ...current, normal: { model: "test/model", thinking: "off", extra: true } }, { ...current, normal: { model: "test/model", thinking: "unknown" } }]) {
+	for (const raw of [null, [], {}, { ...current, extra: true }, { ...current, version: 1 }, { ...current, maxConcurrentWorkers: "3" }, { ...current, maxConcurrentWorkers: 1.5 }, { ...current, maxDepth: 0 }, { ...current, maxDepth: 4 }, { ...current, maxDepth: "2" }, { ...current, maxDepth: 1.5 }, { ...current, defaultTimeoutMs: 0 }, { ...current, maxOutputBytes: 1048577 }, { ...current, normal: { model: "test/model", thinking: "off", extra: true } }, { ...current, normal: { model: "test/model", thinking: "unknown" } }]) {
 		assert.throws(() => parseSettings(raw));
 		assert.throws(() => saveWorkerSettings({ modelRegistry: registry } as any, raw, fixture.path));
 	}

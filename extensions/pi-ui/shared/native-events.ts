@@ -8,7 +8,7 @@ export function nativeEventNotice(event: FrontendEvent): { message: string; leve
 	switch (event.name) {
 		case "autoname.renamed": return autoname(event);
 		case "filter.redacted": return filter(event);
-		case "worker.settings-saved": case "worker.settings-error": return worker(event);
+		case "worker.settings-saved": case "worker.settings-error": case "worker.settings-invalid": return worker(event);
 		default: return context(event);
 	}
 }

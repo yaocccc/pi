@@ -36,14 +36,24 @@ worker({ batchId: "<returned batchId>", cancel: true })
 - 启动接受 1–12 项 tasks，不接受旧 task；继续/取消必须有 batchId，cancel 只能为 true。未知或混用字段在接收前拒绝。每会话仅一个未完成批次：二次启动返回 blocked、active_batch、activeBatchId，不取消现有工作；并行任务放同一个数组。
 - 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。已结束批次的响应仅含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}；未结束（running/cancelling）响应另含 finished、tasks[].taskId 和 next_action。结果按输入顺序，一项失败/阻塞不取消其他任务；每会话最多保留 64 批次。
 - 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；取消调用的清理本身不可再被中断。
-- 缺信息、决策或授权即返回 blocked。子 Worker 禁止再次委派或与用户沟通；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
+- 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通，仅当任务契约带 `allowDelegation: true` 且未达深度上限时才有 worker 工具（见“嵌套派发”）；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
 ## 会话、路径与生命周期
 
-new 使用 --no-session。fork 在批次接收时复制父会话活动分支，含已落定上下文、压缩和分支摘要，不含尚未记录的流式输出或其他分支；排队任务仍使用该快照，内存父会话也支持，不改父 entries/leaf/file。上下文任务优先 fork；历史敏感内容会发送给所选模型。子任务获得新 ID 的私有临时会话（0600），结束/启动失败/超时/取消时删除；SIGKILL 可能留下敏感文件。历史不扩大授权：契约、写入检查、递归禁令、--no-skills、--no-context-files 仍生效。
+new 使用 --no-session。fork 在批次接收时复制父会话活动分支，含已落定上下文、压缩和分支摘要，不含尚未记录的流式输出或其他分支；排队任务仍使用该快照，内存父会话也支持，不改父 entries/leaf/file。上下文任务优先 fork；历史敏感内容会发送给所选模型。子任务获得新 ID 的私有临时会话（0600），结束/启动失败/超时/取消时删除；SIGKILL 可能留下敏感文件。历史不扩大授权：契约、写入检查、派发深度上限、--no-skills、--no-context-files 仍生效。
 
 - 写模式必须声明 allowedPaths，相对 task.cwd：file.ts 为精确文件（可新建），dir/** 为目录后代；forbiddenPaths 同理。已有裸目录和尾斜杠在任何任务启动前拒绝，文件名空白有意义。relevantFiles 仅为读取提示，可在 cwd 外，不授予写权限。
-- 子进程显式加载模块内的 `guard-entry.ts`，不依赖全局设置或自动发现；该入口只安装写入守卫，不暴露 Worker 调度工具，与完整 Worker 重复加载时按宿主去重。缺少或无效任务策略时 edit/write 拒绝执行。
+- 子进程显式加载模块内的入口，不依赖全局设置或自动发现：获准派发（`allowDelegation`）且未达深度上限的中间层加载完整 Worker（写入守卫 + 调度工具），叶子层只加载 `guard-entry.ts`，只安装写入守卫、不暴露调度工具；重复加载按宿主去重。缺少或无效任务策略时 edit/write 拒绝执行。
+
+### 嵌套派发
+
+`worker-settings.json` 的 `maxDepth`（整数 1–3，省略时为 1）限制派发层级。主会话深度为 0，每派发一层加 1。默认 1 即只有主 Agent 能派发；设为 2 允许 主 → 子 → 孙，孙为叶子。超出范围的值使配置无效：主会话启动/重载时发布 `worker.settings-invalid {message}`，派发返回 blocked，子进程只装写入守卫。
+
+- 逐任务授权：Worker 只有在其任务带 `allowDelegation: true` 且深度小于 `maxDepth` 时才注册 worker 工具；对将成为叶子的任务设置该字段会使批次 blocked。
+
+- 子级权限继承：孙任务的 edit/write 须同时满足所有祖先及自身的路径策略，不能扩大父任务范围；只读 Worker（scout/review/advisor）不能派发 executor；子任务 preset 不能高于派发它的 Worker（normal 不能派 deep，deep 可派 normal/deep）。
+- 并发槽、路径锁和批次限制属于各自的调度进程，不是全局共享：嵌套时总进程数可达各层上限之积，父 Worker 等待子批次期间仍占用自己的槽位与锁。
+- 嵌套增加成本、延迟和信息损耗；Worker 应优先直接完成，只有子任务边界清晰、可独立验收时才继续派发。
 - edit/write 必须同时满足词法与规范路径；禁止路径匹配两者。显式别名前缀可用，glob 内符号链接不能扩权。冲突锁规范化 cwd、符号链接及全部允许路径，排除项不缩小锁范围；只读任务因未声明完整读集也与写任务冲突。
 - 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。重叠写任务的宿主 changed_files 按声明范围归因，被过滤的范围外路径数量写入风险说明（来源无法判定，需查 git status）；主 Agent 必须审核完整 diff。
 - 会话持有的并发槽与锁直到进程终止及结果校验完毕才释放。独立任务可绕过冲突排队项，但不能越过更早冲突任务。降低并发不打断运行任务；固定总截止时间包括 Git 检查和校验。
@@ -51,7 +61,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 ## 设置与进度
 
-可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位或 manual 参数。运行默认项：并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
+可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位或 manual 参数。运行默认项：派发深度 **1**、并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
 
 原先的 `fast` 档已移除：任务里的 `preset: "fast"` 被拒绝；旧配置文件中的 `fast` 和 `overrides.*.fast` 在加载时删除并写回，设置保存接口则拒绝带 `fast` 的配置。
 
@@ -78,6 +88,8 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
     "review": { "normal": "astra-medium", "deep": "astra-high" },
     "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
   },
+  // 最大派发层级，省略时为 1；2 表示 主 → 子 → 孙
+  "maxDepth": 1,
   "maxConcurrentWorkers": 3,
   "defaultTimeoutMs": 900000,
   "maxOutputBytes": 65536
@@ -120,19 +132,19 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 ~~~
 
 ~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
+{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
 ~~~
 
 解析 placeholder：config 为草稿，original 为已提交基线，models 给出精确 ID/Thinking 选项，error 可选。示例模型只是占位符，不是默认值。返回**整个配置的 JSON 字符串**，不加包装；config 可能带 `overrides`，响应省略该键时保留已有覆盖，带该键时以响应为准：
 ~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
+{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
 ~~~
 
 ~~~json
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-RPC config 为展开后的格式：version=2，normal/deep 为 model/thinking 对象；引用别名的路由另带 `ref`（如 `"opus"`、`"astra-medium"`），config 另可带 `aliases`。响应保留它们即可在保存时保留别名，`ref` 须与展开后的 model/thinking 一致。除可选的 `overrides`、`aliases` 外，不接受示例以外的顶层字段。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
+RPC config 为展开后的格式：version=2，normal/deep 为 model/thinking 对象；引用别名的路由另带 `ref`（如 `"opus"`、`"astra-medium"`），config 另可带 `aliases`。响应保留它们即可在保存时保留别名，`ref` 须与展开后的 model/thinking 一致。除可选的 `overrides`、`aliases` 外，不接受示例以外的顶层字段。整数范围：并发 1–16、派发深度 1–3、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
 
 ### 只读记录 RPC
 

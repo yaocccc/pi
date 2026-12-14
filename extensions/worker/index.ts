@@ -6,12 +6,12 @@ import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { MODES, SESSION_MODES, agentDir, loadRoutingConfig, supportedThinking, validateTask } from "./config.ts";
 import { WORKER_USAGE_EVENT, type WorkerUsageSnapshot } from "./events.ts";
-import { registerWorkerWriteGuard } from "./guard.ts";
+import { registerWorkerWriteGuard, validateNestedMode, WORKER_DELEGATION_ENV, WORKER_PRESET_ENV } from "./guard.ts";
 import { captureWorkerSession, type WorkerSessionSnapshot } from "./session.ts";
-import { beginWorkerShutdown, createWorkerOwner, executeTask } from "./process.ts";
+import { beginWorkerShutdown, createWorkerOwner, currentWorkerDepth, executeTask } from "./process.ts";
 import { workerTaskScopesConflict } from "./security.ts";
 import { saveWorkerSettings } from "./settings.ts";
-import { registerCapability, registerSessionActivity } from "./capabilities.ts";
+import { getCapability, registerCapability, registerSessionActivity } from "./capabilities.ts";
 import { WorkerTranscriptReader } from "./transcript-reader.ts";
 import { notifyFrontendEvent } from "./frontend.ts";
 import { PRESETS, WORKER_CAPABILITY, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
@@ -23,6 +23,7 @@ import { workerBranchSnapshots, WORKER_SNAPSHOT_ENTRY } from "./history.ts";
 
 export const TOOL_DESCRIPTION = `Autonomously delegate bounded, verifiable tasks. Preset: normal for ordinary work, deep for difficult work. Every task requires explicit preset and sessionMode. Choose each task's sessionMode yourself: prefer fork; use new only when little context handoff is needed; do not ask the user.
 ONE unfinished batch per session. Start: {tasks:[...]}, all parallel tasks in one array, even a single task. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
+allowDelegation lets that Worker delegate, if maxDepth allows.
 Read the worker-orchestration skill for non-trivial delegation.`;
 
 export const TaskSchema = Type.Object({
@@ -37,6 +38,7 @@ export const TaskSchema = Type.Object({
 	forbiddenPaths: Type.Optional(Type.Array(Type.String({ description: "Write exclusions; same syntax as allowedPaths." }))),
 	acceptanceCriteria: Type.Optional(Type.Array(Type.String())),
 	cwd: Type.Optional(Type.String({ description: "Existing subdirectory relative to main agent cwd; no absolute paths or escapes." })),
+	allowDelegation: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 
 export const InputSchema = Type.Object({
@@ -94,9 +96,15 @@ export function batchResponse(batch: Batch) {
 }
 
 export default function workerExtension(pi: ExtensionAPI, services = { executeTask, loadRoutingConfig }) {
-	if (Number(process.env.PI_WORKER_DEPTH || "0") >= 1) {
+	const depth = currentWorkerDepth();
+	if (depth > 0) {
 		registerWorkerWriteGuard(pi);
-		return;
+		// Explicit and auto-discovered copies must share a single scheduler.
+		if (getCapability(pi, WORKER_CAPABILITY)) return;
+		if (process.env[WORKER_DELEGATION_ENV] !== "1") return;
+		try {
+			if (depth >= services.loadRoutingConfig().config.maxDepth) return;
+		} catch { return; } // A missing or invalid child configuration is guard-only.
 	}
 	pi.on("resources_discover", () => ({
 		skillPaths: [fileURLToPath(new URL("./SKILL.md", import.meta.url))],
@@ -186,6 +194,11 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	};
 	pi.on("session_shutdown", async () => { transcripts.clear(); await shutdown(); });
 	pi.on("session_start", async (event, ctx) => {
+		if (depth === 0 && (event?.reason === "startup" || event?.reason === "reload")) {
+			// Surface an unusable configuration (e.g. maxDepth > 3) before the first dispatch.
+			try { services.loadRoutingConfig({ allowMissing: true }); }
+			catch (error) { notifyFrontendEvent(pi, ctx, { name: "worker.settings-invalid", data: { message: error instanceof Error ? error.message : String(error) } }); }
+		}
 		if (initialized || stopped) return restart(event, ctx);
 		// beforeSessionStart may already have built/rendered the original cards.
 		// Hydrate that initial owner only; real session replacements still freeze it.
@@ -235,7 +248,15 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			const blocked = activeStartError();
 			if (blocked) return blocked;
 			const tasks = input.tasks!;
-			const taskErrors = tasks.map((task) => validateTask(task, ctx.cwd));
+			const taskErrors = tasks.map((task) => {
+				const errors = validateTask(task, ctx.cwd);
+				const reason = validateNestedMode(task.mode);
+				if (reason) errors.push(reason);
+				// PRESETS is ordered weakest first; an unknown own preset permits nothing.
+				const own = process.env[WORKER_PRESET_ENV];
+				if (depth > 0 && PRESETS.indexOf(task.preset) > PRESETS.indexOf(own as typeof PRESETS[number])) errors.push(`preset ${task.preset} 高于当前 Worker 的 ${own ?? "未知"}，不能派发`);
+				return errors;
+			});
 			if (taskErrors.some((errors) => errors.length)) {
 				const details = taskErrors.map((errors, index) => ({ index, errors }));
 				return respond(JSON.stringify({ status: "failed", validation_errors: details }, null, 2), details);
@@ -244,6 +265,14 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			try { loaded = services.loadRoutingConfig(); }
 			catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [error instanceof Error ? error.message : String(error)] }, null, 2), { status: "blocked" });
+			}
+			if (depth >= loaded.config.maxDepth) {
+				const error = { status: "blocked", summary: [`Worker 当前层级 ${depth} 已达到 maxDepth=${loaded.config.maxDepth}，本批次未启动。`] };
+				return respond(JSON.stringify(error), error);
+			}
+			if (depth + 1 >= loaded.config.maxDepth && tasks.some((task) => task.allowDelegation)) {
+				const error = { status: "blocked", summary: [`allowDelegation 需要 maxDepth ≥ ${depth + 2}（当前 ${loaded.config.maxDepth}），本批次未启动。请去掉该字段或调整 worker-settings.json。`] };
+				return respond(JSON.stringify(error), error);
 			}
 			const disabled = [...new Set(tasks.map((task) => task.mode))].filter((mode) => !modeEnabled(loaded.config, mode));
 			if (disabled.length) {

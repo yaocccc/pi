@@ -24,6 +24,7 @@ export async function configureWorkerSettings(ctx: ExtensionContext, service: Se
 			if (parsed && typeof parsed === "object") {
 				// A frontend that only round-trips model/thinking must not erase mode overrides.
 				if (current.overrides && !Object.hasOwn(parsed, "overrides")) parsed.overrides = structuredClone(current.overrides);
+				if (!Object.hasOwn(parsed, "maxDepth")) parsed.maxDepth = current.maxDepth;
 				if (current.aliases && !Object.hasOwn(parsed, "aliases")) parsed.aliases = structuredClone(current.aliases);
 				// A frontend that edits aliases owns its routes; stale refs may no longer match.
 				if (current.aliases && isDeepStrictEqual(parsed.aliases, current.aliases)) restoreAliasRefs(parsed, current);

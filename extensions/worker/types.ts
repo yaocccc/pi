@@ -19,6 +19,8 @@ export interface WorkerTask {
 	forbiddenPaths?: string[];
 	acceptanceCriteria?: string[];
 	cwd?: string;
+	/** Give this Worker the worker tool; still bounded by maxDepth. */
+	allowDelegation?: boolean;
 }
 
 export interface WorkerToolInput {
@@ -46,6 +48,8 @@ export type RoutingConfig = Record<WorkerPreset, PresetConfig> & {
 	version: number;
 	aliases?: ModelAliases;
 	maxConcurrentWorkers: number;
+	/** Maximum Worker nesting depth; the main session is depth 0. */
+	maxDepth: number;
 	defaultTimeoutMs: number;
 	maxOutputBytes: number;
 	overrides?: RouteOverrides;

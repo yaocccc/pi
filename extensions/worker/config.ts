@@ -14,6 +14,7 @@ export const WRITE_MODES = new Set<WorkerMode>(["executor"]);
 export const DEFAULT_OPTIONS = {
 	version: 2,
 	maxConcurrentWorkers: 3,
+	maxDepth: 1,
 	defaultTimeoutMs: 900_000,
 	maxOutputBytes: 65_536,
 };
@@ -93,6 +94,7 @@ function normalizeConfig(raw: unknown) {
 	if (migrateRoutes(expanded)) migrate = true;
 	const config = { ...DEFAULT_OPTIONS, ...expanded } as RoutingConfig;
 	config.maxConcurrentWorkers = Math.max(1, Math.min(16, Number(config.maxConcurrentWorkers) || 3));
+	if (!Number.isInteger(config.maxDepth) || config.maxDepth < 1 || config.maxDepth > 3) throw new Error(`worker-settings.json 无效的 maxDepth: ${String(config.maxDepth)}（允许 1–3）`);
 	config.defaultTimeoutMs = Math.max(1_000, Math.min(3_600_000, Number(config.defaultTimeoutMs) || 900_000));
 	config.maxOutputBytes = Math.max(8_192, Math.min(1_048_576, Number(config.maxOutputBytes) || 65_536));
 	for (const preset of PRESETS) {

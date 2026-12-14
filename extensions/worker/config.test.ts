@@ -291,6 +291,23 @@ test("migration writes the compact format without version, preserving aliases, r
 });
 
 
+test("maxDepth defaults to 1, allows 1-3 and rejects other explicit values without rewriting", (t) => {
+	const file = settingsFile(t);
+	const { maxDepth: _omitted, ...legacy } = { ...settings() } as Record<string, unknown>;
+	fs.writeFileSync(file, JSON.stringify(legacy));
+	assert.equal(loadRoutingConfig().config.maxDepth, 1);
+	assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).maxDepth, 1);
+	fs.writeFileSync(file, JSON.stringify({ ...settings(), maxDepth: 3 }));
+	assert.equal(loadRoutingConfig().config.maxDepth, 3);
+	for (const maxDepth of [0, -1, 1.5, 4, "2", null]) {
+		const text = JSON.stringify({ ...settings(), maxDepth });
+		fs.writeFileSync(file, text);
+		assert.throws(() => loadRoutingConfig(), /maxDepth/);
+		assert.equal(fs.readFileSync(file, "utf8"), text);
+		assert.throws(() => parseSettings({ ...settings(), maxDepth }), (error: any) => error.data.field === "maxDepth");
+	}
+});
+
 test("invalid settings remain untouched rather than persisting defaults", (t) => {
 	const file = settingsFile(t);
 	for (const text of ["{", "null", "[]", "42", '"text"', "{}", JSON.stringify({ normal: settings().normal })]) {
