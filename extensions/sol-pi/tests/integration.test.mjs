@@ -69,7 +69,31 @@ test("entry registers only OP/OCC tools without overriding native mutations", ()
   assert.equal(pi.handlers.get("context").length, 1);
 });
 
-test("large text is sent twice, then referenced; recall reconstructs the original bytes", async t => {
+test("mixed tool results use their own full-send counts after resuming", async t => {
+  const cwd = await sandbox(t);
+  const pi = fakePi();
+  entry(pi);
+  const ctx = context(cwd);
+  const text = "x".repeat(THRESHOLD_BYTES + 1);
+  const messages = ["bash", "codemode", "read", "worker", "custom"].map(toolName => ({
+    role: "toolResult", toolCallId: toolName, toolName, isError: false, content: [{ type: "text", text }],
+  }));
+  // A fresh extension infers one previous send from the following assistant message.
+  const history = [...messages, { role: "assistant", content: [] }];
+  const second = await project(pi, history, ctx);
+  const third = await project(pi, [...history, { role: "assistant", content: [] }], ctx);
+  for (const [i, message] of messages.entries()) {
+    if (message.toolName === "bash" || message.toolName === "codemode") {
+      assert.match(resultText(second[i]), /full for first 1 provider request;/);
+      assert.equal(resultText(third[i]), resultText(second[i]));
+    } else {
+      assert.equal(resultText(second[i]), text);
+      assert.match(resultText(third[i]), /full for first 2 provider requests;/);
+    }
+  }
+});
+
+test("large bash text is sent once, then referenced; recall reconstructs the original bytes", async t => {
   const cwd = await sandbox(t);
   const pi = fakePi();
   entry(pi);
@@ -81,8 +105,8 @@ test("large text is sent twice, then referenced; recall reconstructs the origina
   const second = await project(pi, [message], ctx);
   const third = await project(pi, [message], ctx);
   assert.equal(resultText(first[0]), original);
-  assert.equal(resultText(second[0]), original);
-  assert.notEqual(resultText(third[0]), original);
+  assert.notEqual(resultText(second[0]), original);
+  assert.equal(resultText(third[0]), resultText(second[0]));
   assert.equal(resultText((await project(pi, [message], ctx))[0]), resultText(third[0]));
   assert.equal(resultText(message), original, "stored history stays unmodified");
   const id = resultText(third[0]).match(/id: (obs_[a-f0-9]{24})/)?.[1];
@@ -109,7 +133,7 @@ test("error, short, mixed results stay unmodified even after three projections",
   const base = { role: "toolResult", toolCallId: "call-1", toolName: "bash", isError: false, timestamp: 1 };
   for (const message of [
     { ...base, toolCallId: "err", isError: true, content: [{ type: "text", text: large }] },
-    { ...base, toolCallId: "short", content: [{ type: "text", text: "short" }] },
+    { ...base, toolCallId: "boundary", content: [{ type: "text", text: "x".repeat(THRESHOLD_BYTES) }] },
     { ...base, toolCallId: "mixed", content: [{ type: "text", text: large }, { type: "image", mimeType: "image/png", data: "AA==" }] },
   ]) {
     for (let i = 0; i < 3; i++) assert.deepEqual((await project(pi, [message], context(cwd)))[0], message);

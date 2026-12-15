@@ -11,8 +11,13 @@ import type { TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
 
 /** Only tool results larger than this participate. */
 export const THRESHOLD_BYTES = 10 * 1024;
-/** Provider requests that still carry the full payload before the placeholder takes over. */
+/** Default number of provider requests that carry the full result. */
 export const FULL_SENDS = 2;
+
+export function fullSendsFor(toolName: string): number {
+	return toolName === "codemode" || toolName === "bash" ? 1 : FULL_SENDS;
+}
+
 /** Placeholder excerpt budget, split evenly between head and tail, whole lines only. */
 export const PLACEHOLDER_EXCERPT_BYTES = 1024;
 
@@ -168,12 +173,13 @@ function completeLineExcerpt(text: string, budgetBytes: number, fromEnd: boolean
 }
 
 export function placeholderFor(observation: Observation): string {
+	const sends = fullSendsFor(observation.toolName);
 	const headBudget = Math.floor(PLACEHOLDER_EXCERPT_BYTES / 2);
 	const tailBudget = PLACEHOLDER_EXCERPT_BYTES - headBudget;
 	const head = completeLineExcerpt(observation.text, headBudget, false);
 	const tail = completeLineExcerpt(observation.text, tailBudget, true);
 	return [
-		`[full for first ${FULL_SENDS} provider requests; now packed]`,
+		`[full for first ${sends} provider request${sends === 1 ? "" : "s"}; now packed]`,
 		`id: ${observation.id}`,
 		`tool: ${observation.toolName}`,
 		`original_bytes: ${observation.bytes}`,

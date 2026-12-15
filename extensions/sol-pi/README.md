@@ -32,10 +32,18 @@ RPC 在上述命令添加 `--mode rpc`，默认使用结构化 UI，无需协议
 ## 工具与数据
 
 - `update_plan` 每次提交完整 `steps`，保留稳定 ID 和顺序；状态为 `pending|in_progress|completed`，最多一个 in_progress。可选 `progress` 含 `files_changed/verification/decisions` 三个字符串数组。先登记未完成步骤，再报告完成；全新 completed 步骤只作历史。完整 schema 见 [tools.ts](extensions/online-context-compact/tools.ts)。
-- ObservationPack 只打包 **超过 10 KiB、纯文本、非错误**工具结果；前 **两次 provider 请求**保留全文，之后替换为稳定 ID、首尾和召回引用。只改 Pi 上下文副本中的消息内容，保留中途 system 增量的位置，避免不必要的缓存前缀变动。短结果、错误、混合媒体、`obs_recall` 结果不打包。存储失败 fail-open，保留原结果。
+- ObservationPack 只打包 **超过 10 KiB、纯文本、非错误**工具结果；`codemode` 和 `bash` 结果只在首次 provider 请求中保留全文，其他工具保留两次。之后替换为稳定 ID、首尾和召回引用。只改 Pi 上下文副本中的消息内容，保留中途 system 增量的位置，避免不必要的缓存前缀变动。短结果、错误、混合媒体、`obs_recall` 结果不打包。存储失败 fail-open，保留原结果。
 - `obs_recall` 按 **UTF-8 字节偏移**分页返回原文；从 offset=0 开始，严格跟随 next_offset，不能假设每页固定 4096 字节。只允许召回当前分支按最新 `context_edit` 仍有效的结果。普通压缩不撤销召回权限；显式删除或更换内容后旧 ID 失效。归档对象缺失时可从分支重建，删除文件不等于清除历史。
 - 归档原文和追加式 ledger 位于会话目录的 `sol-pi/<session-id>/observation-pack/{objects,ledger.jsonl}`；不改写历史。Pi 1.10.0 恢复自定义目录时须使用 `SessionManager.open(path, sessionDir)`；省略第二个参数会使用默认目录。无会话/内存会话使用私有随机临时根，同进程会话共享；退出不自动删除，重启不恢复临时根映射。归档可能包含敏感工具输出，应按会话数据保护并自行清理。
 - 内置适配器隐藏这两个工具的调用/结果（含进度和错误）及计划提醒，不改变模型可见结果；原生 edit/write 展示不变。第三方 UI 可以按普通工具显示。
+
+### 2026-12-15：按工具提前折叠大结果
+
+这是本地策略，参考 [上游 PR #121](https://github.com/NVlabs/SoL-Pi/pull/121)，不是直接移植。此前所有合格结果都完整发送两次。现在仅 `codemode`、`bash` 从第二次请求起折叠；`read`、`worker` 和其他工具仍从第三次起折叠。门槛仍为 **超过 10 KiB**，不是 4K 或 8K tokens。首次始终提供原文，不改存储历史或 `obs_recall`。
+
+**原因**：调整前 7 天可用的本地记录中，`codemode` 占大结果估算 token 的 86%，而 `worker` 结果约 62% 在折叠后被召回。提前折叠旨在减少改写缓存前缀时需要重算的后续内容；低召回率不代表首次可以省略原文。样本不包含已清理的临时记录，且不证明成本或命中率改善。
+
+**维护与回退**：[fullSendsFor](extensions/observation-pack/observation.ts) 同时决定[投影](extensions/observation-pack/index.ts)和占位符文案。同步上游时注意这处差异。若同类任务的未缓存输入、缓存写入或召回开销明显上升，可让该函数统一返回 `FULL_SENDS`（2），同步测试与说明。改动时 Pi 1.10.0 离线测试 251 项通过；在本目录用 `node tests/run-global.mjs` 复验，重点检查混合工具、会话恢复及原文召回。
 
 ## 配置与默认语义
 

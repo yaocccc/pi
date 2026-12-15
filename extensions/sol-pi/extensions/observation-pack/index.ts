@@ -29,7 +29,7 @@ import {
 	createObservation,
 	ensureStored,
 	estimateTokens,
-	FULL_SENDS,
+	fullSendsFor,
 	isObservationId,
 	isPureTextResult,
 	observationPath,
@@ -180,7 +180,7 @@ export function createObservationPackExtension(): ExtensionFactory {
 						originalLines: observation.lines,
 						originalTokens: observation.tokens,
 					};
-					if (previousSends < FULL_SENDS) {
+					if (previousSends < fullSendsFor(observation.toolName)) {
 						await ledgerFor(ctx)({
 							event: "full",
 							id: observation.id,

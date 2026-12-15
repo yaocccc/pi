@@ -61,7 +61,7 @@ function legacyPlaceholder(observation) {
   const headBudget = Math.floor(PLACEHOLDER_EXCERPT_BYTES / 2);
   const tailBudget = PLACEHOLDER_EXCERPT_BYTES - headBudget;
   return [
-    `[full for first ${FULL_SENDS} provider requests; now packed]`,
+    "[full for first 1 provider request; now packed]",
     `id: ${observation.id}`, `tool: ${observation.toolName}`,
     `original_bytes: ${observation.bytes}`, `original_lines: ${observation.lines}`,
     `estimated_tokens: ${observation.tokens}`,
@@ -236,7 +236,6 @@ test("standalone pack and paged recall preserve UTF-8 data and stored message hi
   const message = { role: "toolResult", toolCallId: "op-test", toolName: "bash", isError: false, content: [{ type: "text", text: original }] };
   const project = async () => (await contextHandler({ messages: [message] }, ctx)).messages[0].content[0].text;
   assert.equal(await project(), original);
-  assert.equal(await project(), original);
   const packed = await project();
   assert.notEqual(packed, original);
   assert.equal(await project(), packed);
@@ -267,7 +266,6 @@ test("packed observations still validate archive bytes and recreate missing obje
   const text = "原始🙂 observation\r\n".repeat(3000) + "no final newline";
   const message = resultFixture(text);
   const project = async () => (await contextHandler({ messages: [message] }, ctx)).messages[0].content[0].text;
-  assert.equal(await project(), text);
   assert.equal(await project(), text);
   const packed = await project();
   const observation = createObservation(message, runtimeRoot(ctx));
@@ -303,7 +301,7 @@ test("large hidden toolResult details are never serialized or counted as visible
     const projected = (await contextHandler({ messages }, ctx)).messages;
     for (let i = 0; i < messages.length; i++) {
       assert.equal(projected[i].details, details, "native details stay untouched");
-      if (i < 12 || send < 2) assert.equal(projected[i].content[0].text, messages[i].content[0].text);
+      if (i < 12 || send === 0) assert.equal(projected[i].content[0].text, messages[i].content[0].text);
       else assert.match(projected[i].content[0].text, /now packed/);
     }
   }
@@ -331,14 +329,12 @@ test("one OP instance isolates temporary sessions and send counts, and refuses u
     return (await contextHandler({ messages: [message] }, ctx)).messages[0].content[0].text;
   };
   assert.equal(await project(contexts[0]), original);
-  assert.equal(await project(contexts[0]), original);
   const packed = await project(contexts[0]);
   assert.notEqual(packed, original);
   const id = createObservation(message, runtimeRoot(contexts[0])).id;
   await assert.rejects(tool.execute("foreign", { id }, undefined, undefined, contexts[1]), /Unknown observation id/);
   assert.equal(await project(contexts[1]), original, "no inherited sends from the first session");
   assert.equal(await project(contexts[0]), packed, "switching contexts does not reset the first session");
-  assert.equal(await project(contexts[1]), original);
   assert.equal(await project(contexts[1]), packed);
   for (const ctx of contexts) {
     const recall = await tool.execute("same-session", { id }, undefined, undefined, ctx);
@@ -508,7 +504,7 @@ test("unwritable archive directory fails open and does not consume successful fu
   assert.ok(errors.every(message => /fail-open.*EACCES/.test(message)));
   assert.deepEqual(await readdir(directory), []);
   await chmod(directory, 0o700);
-  for (let i = 0; i < 2; i++) assert.deepEqual((await contextHandler({ messages: [message] }, ctx)).messages, [message]);
+  assert.deepEqual((await contextHandler({ messages: [message] }, ctx)).messages, [message]);
   const packed = (await contextHandler({ messages: [message] }, ctx)).messages[0].content[0].text;
   assert.match(packed, /now packed/);
   const observation = createObservation(message, runtimeRoot(ctx));
@@ -535,7 +531,7 @@ test("real SDK in-memory root creation in an unwritable TMPDIR fails open and re
     const message = { role: "toolResult", toolName: "bash", toolCallId: "denied-temp", isError: false, content: [{ type: "text", text: "exact observation\\n".repeat(2000) }] };
     for (let i = 0; i < 4; i++) assert.deepEqual((await handler({ messages: [message] }, ctx)).messages, [message]);
     await chmod(process.env.TMPDIR, 0o700);
-    for (let i = 0; i < 2; i++) assert.deepEqual((await handler({ messages: [message] }, ctx)).messages, [message]);
+    assert.deepEqual((await handler({ messages: [message] }, ctx)).messages, [message]);
     assert.match((await handler({ messages: [message] }, ctx)).messages[0].content[0].text, /now packed/);
     const observation = createObservation(message, runtimeRoot(ctx));
     assert.equal(await readFile(observation.filePath, "utf8"), message.content[0].text);

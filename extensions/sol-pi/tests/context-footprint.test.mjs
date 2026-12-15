@@ -47,7 +47,7 @@ test("typical placeholder retains metadata, paged retrieval and first-full-send 
   assert.equal(FULL_SENDS, 2);
   assert.equal(PLACEHOLDER_EXCERPT_BYTES, 1024);
   // Static guard only; SDK-dependent projection lifecycle tests remain in the full suite.
-  assert.match(packSource, /if \(previousSends < FULL_SENDS\) \{[\s\S]*?sentCounts\.set\(sendCountKey, previousSends \+ 1\);\s*continue;/u);
+  assert.match(packSource, /if \(previousSends < fullSendsFor\(observation\.toolName\)\) \{[\s\S]*?sentCounts\.set\(sendCountKey, previousSends \+ 1\);\s*continue;/u);
   const text = typicalLines.join("");
   const observation = observationFor(text);
   const packed = placeholderFor(observation);
@@ -56,7 +56,7 @@ test("typical placeholder retains metadata, paged retrieval and first-full-send 
   assert.equal(observation.tokens, estimateTokens(text));
   const header = packed.split("\n");
   assert.deepEqual(header.slice(0, 6), [
-    `[full for first ${FULL_SENDS} provider requests; now packed]`,
+    "[full for first 1 provider request; now packed]",
     `id: ${observation.id}`,
     "tool: bash",
     `original_bytes: ${utf8Bytes(text)}`,
