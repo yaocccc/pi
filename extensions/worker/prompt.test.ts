@@ -83,10 +83,13 @@ test("role resources do not depend on the current agent installation directory",
 
 test("dispatch instructions preserve session, authority and routing guidance within budget", () => {
 	assert.match(TOOL_DESCRIPTION, /Choose each task's sessionMode yourself/);
-	assert.match(TOOL_DESCRIPTION, /prefer fork; use new only when little context handoff is needed/);
+	assert.match(NESTED_TOOL_DESCRIPTION, /new if self-contained, fork if history matters/);
+	assert.match(NESTED_TOOL_DESCRIPTION, /Bundle tiny same-scope checks/);
 	assert.match(TOOL_DESCRIPTION, /do not ask the user/);
 	const skill = fs.readFileSync(new URL("./SKILL.md", import.meta.url), "utf8");
 	assert.ok(Buffer.byteLength(skill) <= 4500);
+	assert.match(skill, /同目标、同权限的小检查合成一项/);
+	assert.match(skill, /独立审查、不同权限不合并/);
 	assert.match(TOOL_DESCRIPTION, /requires explicit preset and sessionMode/);
 	assert.match(TOOL_DESCRIPTION, /normal for ordinary work, deep for difficult work/);
 	assert.match(TOOL_DESCRIPTION, /ONE unfinished batch per session/);

@@ -7,6 +7,7 @@ import { Check } from "typebox/value";
 import { MODES, SESSION_MODES, agentDir, loadRoutingConfig, supportedThinking, validateTask } from "./config.ts";
 import { WORKER_USAGE_EVENT, type WorkerUsageSnapshot } from "./events.ts";
 import { registerWorkerWriteGuard, validateNestedMode, WORKER_DELEGATION_ENV, WORKER_MODE_ENV, WORKER_PRESET_ENV } from "./guard.ts";
+import { registerForkCache } from "./fork-cache.ts";
 import { delegationPrompt } from "./prompt.ts";
 import { captureWorkerSession, type WorkerSessionSnapshot } from "./session.ts";
 import { beginWorkerShutdown, createWorkerOwner, currentWorkerDepth, executeTask } from "./process.ts";
@@ -23,8 +24,8 @@ import { present } from "./callbacks.ts";
 import { workerBranchSnapshots, WORKER_SNAPSHOT_ENTRY } from "./history.ts";
 
 /** Shared by nested sessions, which run without skills. */
-export const NESTED_TOOL_DESCRIPTION = `Delegate bounded, verifiable tasks. Preset: normal for ordinary work, deep for difficult work. Every task requires explicit preset and sessionMode. Choose each task's sessionMode yourself: prefer fork; use new only when little context handoff is needed; do not ask the user.
-ONE unfinished batch per session. Start: {tasks:[...]}, all parallel tasks in one array, even a single task. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
+export const NESTED_TOOL_DESCRIPTION = `Delegate bounded, verifiable tasks. Preset: normal for ordinary work, deep for difficult work. Every task requires explicit preset and sessionMode. Choose each task's sessionMode yourself: new if self-contained, fork if history matters; do not ask the user. Bundle tiny same-scope checks.
+ONE unfinished batch per session. Start: {tasks:[...]}, all parallel tasks in one array. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
 Omit allowDelegation unless that Worker may itself delegate within maxDepth.`;
 export const TOOL_DESCRIPTION = `${NESTED_TOOL_DESCRIPTION}
 Read the worker-orchestration skill for non-trivial delegation.`;
@@ -100,14 +101,15 @@ export function batchResponse(batch: Batch) {
 
 export default function workerExtension(pi: ExtensionAPI, services = { executeTask, loadRoutingConfig }) {
 	const depth = currentWorkerDepth();
+	if (depth > 0) registerWorkerWriteGuard(pi);
+	const forkCache = registerForkCache(pi, depth > 0);
 	if (depth > 0) {
-		registerWorkerWriteGuard(pi);
 		// Explicit and auto-discovered copies must share a single scheduler.
 		if (getCapability(pi, WORKER_CAPABILITY)) return;
 		if (process.env[WORKER_DELEGATION_ENV] !== "1") return;
 		try {
 			if (depth >= services.loadRoutingConfig().config.maxDepth) return;
-		} catch { return; } // A missing or invalid child configuration is guard-only.
+		} catch { return; } // Invalid child configuration never enables delegation.
 	}
 	// Nested Workers run with --no-skills; resources_discover would bypass that.
 	if (depth === 0) pi.on("resources_discover", () => ({
@@ -300,7 +302,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			if (blockedAtAdmission) return blockedAtAdmission;
 			let sessionSnapshot: WorkerSessionSnapshot | undefined;
 			try {
-				if (tasks.some((task) => task.sessionMode === "fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager);
+				if (tasks.some((task) => task.sessionMode === "fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager, forkCache(ctx));
 			} catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [`Worker 会话快照失败：${error instanceof Error ? error.message : String(error)}`] }), { status: "blocked" });
 			}

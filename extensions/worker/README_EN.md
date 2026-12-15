@@ -29,7 +29,7 @@ There are four modes: `scout` investigates read-only, `review` reviews read-only
 
 Every task requires `objective`, `mode`, explicit `preset: normal|deep` and `sessionMode: new|fork`, selected by the dispatching model, not routinely by the user. Optional `title` is a short meaningful label; blank/missing titles display the full objective, without changing the execution goal.
 ~~~js
-worker({ tasks: [{ mode: "scout", objective: "Trace the call chain", preset: "normal", sessionMode: "fork" }] })
+worker({ tasks: [{ mode: "scout", objective: "Trace the call chain in src/router.ts", preset: "normal", sessionMode: "new" }] })
 worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
@@ -40,14 +40,18 @@ worker({ batchId: "<returned batchId>", cancel: true })
 
 ## Isolation, paths and lifecycle
 
-`new` uses `--no-session`. `fork` snapshots the parent's active branch at batch admission, including finalized context/compaction/branch summaries but not unrecorded streaming output or inactive siblings. Queued tasks use that same snapshot, including for in-memory parents; parent entries/leaf/file are not mutated. Prefer fork for contextual work; inherited sensitive history goes to the selected model. Each child gets a fresh private temporary session (0600), deleted on completion/start failure/timeout/cancel; SIGKILL can leave sensitive files. History never expands authority: the child's contract, write guard, delegation depth limit, `--no-skills` and `--no-context-files` remain in force.
+Prefer `new` when a short contract and paths suffice; use `fork` for dependencies on earlier decisions or investigations. Bundle tiny checks with the same objective and permissions, preserving independent parallel work and independent reviews. This is dispatch guidance, not a rewrite of submitted tasks or permissions.
+
+`new` uses `--no-session`. `fork` snapshots the parent's active branch at batch admission, including finalized context/compaction/branch summaries but not unrecorded streaming output or inactive siblings. Queued tasks use that same snapshot, including for in-memory parents; parent entries/leaf/file are not mutated. Inherited sensitive history goes to the selected model. Each child gets a fresh private temporary session (0600), deleted on completion/start failure/timeout/cancel; SIGKILL can leave sensitive files. History never expands authority: the child's contract, write guard, delegation depth limit, `--no-skills` and `--no-context-files` remain in force.
+
+**Same-model cache hint (local experiment)**: For Pi’s built-in OpenAI Codex endpoint, admission captures the observed default parent cache key. A matching `fork` uses this routing hint from its first turn onward, changing only the request body’s `prompt_cache_key`. Child session IDs, headers and WebSocket continuation state remain independent. No override for `new`, model mismatches, disabled caching or custom keys. Roles and tools can still split the prefix; a shared key does not guarantee hits. Compare uncached input, writes, cost and quality on similar tasks. To roll back, explicitly set `FORK_CACHE_ENV` to `undefined` in the child environment in `process.ts`.
 
 - Write modes require `allowedPaths`, relative to `task.cwd`: `file.ts` is exact (including new files), `dir/**` covers descendants; the same applies to `forbiddenPaths`. Existing bare directories/trailing slashes are rejected before any task starts; whitespace matters. `relevantFiles` are read hints, possibly outside cwd, not write grants.
-- Children explicitly load a module-local entry, independently of global settings or autodiscovery: intermediate levels granted `allowDelegation` and below the depth limit load the full Worker (write guard + scheduler tool), while leaves load only `guard-entry.ts`, which installs the write guard and never the scheduler; duplicate loading is deduplicated per host. Missing or invalid task policy blocks edit/write.
+- Children explicitly load a module-local entry, independently of global settings or autodiscovery: intermediate levels granted `allowDelegation` and below the depth limit load the full Worker (write guard + scheduler tool), while leaves load only `guard-entry.ts`, which installs the write guard and cache hook but never the scheduler; duplicate loading is deduplicated per host. Missing or invalid task policy blocks edit/write.
 
 ### Nested delegation
 
-`maxDepth` in `worker-settings.json` (integer 1–3, default 1 when omitted) limits delegation levels. The main session is depth 0 and each delegation adds 1. The default 1 lets only the main Agent delegate; 2 allows main → child → grandchild, with the grandchild as leaf. Out-of-range values invalidate the configuration: the main session publishes `worker.settings-invalid {message}` on startup/reload, dispatch returns blocked, and children install only the write guard.
+`maxDepth` in `worker-settings.json` (integer 1–3, default 1 when omitted) limits delegation levels. The main session is depth 0 and each delegation adds 1. The default 1 lets only the main Agent delegate; 2 allows main → child → grandchild, with the grandchild as leaf. Out-of-range values invalidate the configuration: the main session publishes `worker.settings-invalid {message}` on startup/reload, dispatch returns blocked, and children retain the write guard without delegation.
 
 - Per-task grant: a Worker registers the worker tool only when its task sets `allowDelegation: true` and its depth is below `maxDepth`; setting the field on a task that would be a leaf blocks the batch.
 

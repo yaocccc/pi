@@ -5,6 +5,7 @@ import * as path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
+import { FORK_CACHE_ENV } from "./fork-cache.ts";
 import { DEFAULT_OPTIONS, validateTask } from "./config.ts";
 import { THINKING_LEVELS } from "./api.ts";
 import { isFinishedPayload, until } from "./fixtures/helpers.ts";
@@ -159,6 +160,25 @@ test("real process arguments retain isolation guards; explicit fork inherits con
 	assert.equal(parentState(manager), before);
 });
 
+test("only a matching fork receives the cache hint even with a stale environment", async (t) => {
+	useProbe(t);
+	const manager = SessionManager.inMemory();
+	const cacheHint = { modelId: "openai-codex/fixture", key: manager.getSessionId() };
+	const sessionSnapshot = captureWorkerSession(manager, cacheHint);
+	const matching = { ...route, provider: "openai-codex", modelId: cacheHint.modelId };
+	const old = process.env[FORK_CACHE_ENV];
+	process.env[FORK_CACHE_ENV] = "stale";
+	t.after(() => { if (old === undefined) delete process.env[FORK_CACHE_ENV]; else process.env[FORK_CACHE_ENV] = old; });
+	for (const [mode, target] of [["fork", matching], ["fork", route], ["new", matching]] as const) {
+		const result = await runPiWorker({ ...task, sessionMode: mode }, target, process.cwd(), "system", "inspect", undefined, 10_000, 1, undefined, { owner: createWorkerOwner(), sessionSnapshot });
+		assert.equal(result.exitCode, 0, result.stderr);
+		const report = JSON.parse(result.assistantText);
+		assert.equal(report.env[FORK_CACHE_ENV], mode === "fork" && target === matching ? JSON.stringify(cacheHint) : undefined);
+		assert.notEqual(report.header.id, cacheHint.key);
+		assert.ok(!JSON.stringify([report.args, report.entries, report.header]).includes(cacheHint.key));
+	}
+});
+
 test("configured thinking is passed to the child unchanged at every supported level", async (t) => {
 	useProbe(t);
 	for (const thinking of THINKING_LEVELS) {
@@ -239,13 +259,17 @@ test("mixed queued tasks share admission snapshot; new tasks do not inherit it",
 		},
 	});
 	t.after(() => handlers.get("session_shutdown")({}));
-	const result = await tools.get("worker").execute("session-fixture", { tasks: [task, { ...task, sessionMode: "new" }, { ...task, sessionMode: "fork" }] }, undefined, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: manager });
+	const model = { provider: "openai-codex", api: "openai-codex-responses", id: "fixture", baseUrl: "https://chatgpt.com/backend-api" };
+	const ctx = { cwd: process.cwd(), hasUI: false, sessionManager: manager, model };
+	handlers.get("before_provider_request")({ payload: { model: model.id, prompt_cache_key: manager.getSessionId() } }, ctx);
+	const result = await tools.get("worker").execute("session-fixture", { tasks: [task, { ...task, sessionMode: "new" }, { ...task, sessionMode: "fork" }] }, undefined, undefined, ctx);
 	assert.ok(isFinishedPayload(JSON.parse(result.content[0].text)));
 	assert.equal(seen.length, 3);
 	assert.ok(seen[0]?.branchJsonl.includes("at-admission"));
 	assert.ok(!seen[0]?.branchJsonl.includes("after-admission"));
 	assert.equal(seen[1], undefined);
 	assert.strictEqual(seen[0], seen[2]);
+	assert.deepEqual(seen[0]?.cacheHint, { modelId: "openai-codex/fixture", key: manager.getSessionId() });
 	assert.deepEqual(result.details.tasks.map((item: any) => item.sessionMode), ["fork", "new", "fork"]);
 });
 

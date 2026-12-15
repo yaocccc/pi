@@ -1,17 +1,19 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { SessionManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ForkCacheHint } from "./fork-cache.ts";
 import type { WorkerTask } from "./types.ts";
 
 /** Serialized at admission, not when a queued task eventually gets a slot. */
 export interface WorkerSessionSnapshot {
 	readonly branchJsonl: string;
+	readonly cacheHint?: ForkCacheHint;
 }
 
-export function captureWorkerSession(manager: Pick<ExtensionContext["sessionManager"], "getBranch">): WorkerSessionSnapshot {
+export function captureWorkerSession(manager: Pick<ExtensionContext["sessionManager"], "getBranch">, cacheHint?: ForkCacheHint): WorkerSessionSnapshot {
 	// getEntries()/forkFrom(file) would include inactive branches and miss in-memory
 	// state. Serializing also detaches nested message content from later mutations.
-	return Object.freeze({ branchJsonl: manager.getBranch().map((entry) => JSON.stringify(entry)).join("\n") });
+	return Object.freeze({ cacheHint, branchJsonl: manager.getBranch().map((entry) => JSON.stringify(entry)).join("\n") });
 }
 
 export async function workerSessionArgs(task: WorkerTask, cwd: string, tempDir: string, snapshot?: WorkerSessionSnapshot): Promise<string[]> {

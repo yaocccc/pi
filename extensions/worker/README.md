@@ -29,7 +29,7 @@ UI 可选，执行与校验仍归能力层；不支持的交互必须不可用�
 
 每任务必须提供 objective、mode、显式 `preset: normal|deep` 和 `sessionMode: new|fork`，由调度模型选择，不需例行询问用户。可选 title 是简短有意义的标签；空缺时显示完整 objective，不改变执行目标。
 ~~~js
-worker({ tasks: [{ mode: "scout", objective: "Trace the call chain", preset: "normal", sessionMode: "fork" }] })
+worker({ tasks: [{ mode: "scout", objective: "Trace the call chain in src/router.ts", preset: "normal", sessionMode: "new" }] })
 worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
@@ -40,14 +40,18 @@ worker({ batchId: "<returned batchId>", cancel: true })
 
 ## 会话、路径与生命周期
 
-new 使用 --no-session。fork 在批次接收时复制父会话活动分支，含已落定上下文、压缩和分支摘要，不含尚未记录的流式输出或其他分支；排队任务仍使用该快照，内存父会话也支持，不改父 entries/leaf/file。上下文任务优先 fork；历史敏感内容会发送给所选模型。子任务获得新 ID 的私有临时会话（0600），结束/启动失败/超时/取消时删除；SIGKILL 可能留下敏感文件。历史不扩大授权：契约、写入检查、派发深度上限、--no-skills、--no-context-files 仍生效。
+短契约和路径足够时首选 `new`；需要先前决策或排查过程时才用 `fork`。同目标、同权限的小检查合成一项，保留独立并行和独立审查。只调整派发指引，不改写提交的任务或权限。
+
+new 使用 --no-session。fork 在批次接收时复制父会话活动分支，含已落定上下文、压缩和分支摘要，不含尚未记录的流式输出或其他分支；排队任务仍使用该快照，内存父会话也支持，不改父 entries/leaf/file。fork 的历史敏感内容会发送给所选模型。子任务获得新 ID 的私有临时会话（0600），结束/启动失败/超时/取消时删除；SIGKILL 可能留下敏感文件。历史不扩大授权：契约、写入检查、派发深度上限、--no-skills、--no-context-files 仍生效。
+
+**同模型缓存提示（本地实验）**：仅对 Pi 内置 OpenAI Codex 接口，入队时记录父请求使用的默认缓存键。同模型 `fork` 从首轮起沿用该路由提示，只改请求体的 `prompt_cache_key`；子会话 ID、请求头和 WebSocket 续传状态仍独立。`new`、模型不符、缓存关闭或自定义键均不覆盖。前缀仍可能因角色和工具不同而分叉；同键不保证命中。用相似任务对比未缓存输入、缓存写入、费用和质量。回退时停止在 `process.ts` 传递 `FORK_CACHE_ENV`（显式设为 `undefined`）。
 
 - 写模式必须声明 allowedPaths，相对 task.cwd：file.ts 为精确文件（可新建），dir/** 为目录后代；forbiddenPaths 同理。已有裸目录和尾斜杠在任何任务启动前拒绝，文件名空白有意义。relevantFiles 仅为读取提示，可在 cwd 外，不授予写权限。
-- 子进程显式加载模块内的入口，不依赖全局设置或自动发现：获准派发（`allowDelegation`）且未达深度上限的中间层加载完整 Worker（写入守卫 + 调度工具），叶子层只加载 `guard-entry.ts`，只安装写入守卫、不暴露调度工具；重复加载按宿主去重。缺少或无效任务策略时 edit/write 拒绝执行。
+- 子进程显式加载模块内的入口，不依赖全局设置或自动发现：获准派发（`allowDelegation`）且未达深度上限的中间层加载完整 Worker（写入守卫 + 调度工具），叶子层只加载 `guard-entry.ts`，安装写入守卫和缓存提示钩子、不暴露调度工具；重复加载按宿主去重。缺少或无效任务策略时 edit/write 拒绝执行。
 
 ### 嵌套派发
 
-`worker-settings.json` 的 `maxDepth`（整数 1–3，省略时为 1）限制派发层级。主会话深度为 0，每派发一层加 1。默认 1 即只有主 Agent 能派发；设为 2 允许 主 → 子 → 孙，孙为叶子。超出范围的值使配置无效：主会话启动/重载时发布 `worker.settings-invalid {message}`，派发返回 blocked，子进程只装写入守卫。
+`worker-settings.json` 的 `maxDepth`（整数 1–3，省略时为 1）限制派发层级。主会话深度为 0，每派发一层加 1。默认 1 即只有主 Agent 能派发；设为 2 允许 主 → 子 → 孙，孙为叶子。超出范围的值使配置无效：主会话启动/重载时发布 `worker.settings-invalid {message}`，派发返回 blocked，子进程保留写入守卫、不开放派发。
 
 - 逐任务授权：Worker 只有在其任务带 `allowDelegation: true` 且深度小于 `maxDepth` 时才注册 worker 工具；对将成为叶子的任务设置该字段会使批次 blocked。
 

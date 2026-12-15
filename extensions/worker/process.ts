@@ -3,6 +3,7 @@ import { WorkerEventLines } from "./event-lines.ts";
 import { WorkerTranscriptWriter } from "./transcript.ts";
 import { spawn, type ChildProcess } from "node:child_process";
 import { present } from "./callbacks.ts";
+import { FORK_CACHE_ENV } from "./fork-cache.ts";
 import { captureWorkerSession, workerSessionArgs, type WorkerSessionSnapshot } from "./session.ts";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -162,6 +163,7 @@ export async function runPiWorker(
 	try {
 		const systemPath = path.join(tempDir, "worker-system.md");
 		await fs.promises.writeFile(systemPath, systemPrompt, { encoding: "utf8", mode: 0o600 });
+		const cacheHint = task.sessionMode === "fork" ? control?.sessionSnapshot?.cacheHint : undefined;
 		const sessionArgs = await workerSessionArgs(task, cwd, tempDir, control?.sessionSnapshot);
 		const entry = fileURLToPath(new URL(task.allowDelegation && depth + 1 < maxDepth ? "./index.ts" : "./guard-entry.ts", import.meta.url));
 		const invocation = control?.invocation ?? getPiInvocation(["--mode", "json", "--print", ...sessionArgs, "-e", entry, "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt]);
@@ -207,6 +209,7 @@ export async function runPiWorker(
 				env: {
 					...process.env,
 					...ancestorPolicyEnv(),
+					[FORK_CACHE_ENV]: cacheHint?.modelId === route.modelId ? JSON.stringify(cacheHint) : undefined,
 					PI_WORKER_DEPTH: String(depth + 1),
 					PI_SKIP_VERSION_CHECK: "1",
 					[WORKER_DELEGATION_ENV]: task.allowDelegation ? "1" : "0",
