@@ -121,10 +121,12 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 先发现 source=extension 的 worker_settings 与 pi-ui-rpc，再发送命令；缺失能力/命令则禁用入口。不发送未知斜杠命令（可能成为模型输入）。**没有 worker.start、worker.cancel、worker.settings.get、worker.settings.save RPC**。Worker 是 Agent 工具，不是 /worker 命令；Pi abort 不是指定批次控制 API。
 
-进度读取 tool_execution_update.partialResult.details、tool_execution_end.result.details 及历史 toolResult.details：
+初始和进度 `onUpdate`（`tool_execution_update.partialResult.details`）只推送轻量 `worker-ui` 卡片。`objective` 固定为 `""`，不含 `task.result`、`payload` 或 `controlErrors`。保留标题、状态（含已完成任务）、阶段、时间、模型与预设、用量及 `transcript` 引用。每个任务的 `activities` 为空或仅含最后一条；`label` 和 `detail` 先净化，再取首行，各最多 384 UTF-8 字节。示例：
 ~~~json
-{"kind":"worker-ui","batchId":"batch-1","originToolCallId":"call-1","revision":3,"snapshotAt":1730000001000,"startedAt":1730000000000,"limit":2,"total":1,"completed":0,"tasks":[{"index":0,"mode":"scout","objective":"Inspect the project","status":"running","requestedPreset":"normal","sessionMode":"fork","attempt":1,"phase":"Waiting for a slot","phaseCode":"waiting_slot","activities":[],"toolCalls":0,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":0,"turns":0},"transcript":{"version":1,"id":"11111111-1111-4111-8111-111111111111"}}]}
+{"kind":"worker-ui","batchId":"batch-1","originToolCallId":"call-1","revision":3,"snapshotAt":1730000001000,"startedAt":1730000000000,"limit":2,"total":1,"completed":0,"tasks":[{"index":0,"mode":"scout","title":"Project overview","objective":"","status":"running","requestedPreset":"normal","sessionMode":"fork","attempt":1,"phase":"Waiting for a slot","phaseCode":"waiting_slot","activities":[],"toolCalls":0,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":0,"turns":0},"transcript":{"version":1,"id":"11111111-1111-4111-8111-111111111111"}}]}
 ~~~
+
+`tool_execution_end.result.details`、历史 `toolResult.details`、`worker-snapshot-v1` 条目和会话 `lookup` 仍提供原有的净化快照（含任务正文、有界活动历史及可用的结果与控制错误）。不要用实时占位符清空已有详情。
 
 按 kind=worker-ui、batchId/originToolCallId/revision 合并活动分支最新快照（worker-snapshot-v1 自定义条目的 data 同形），忽略过期 revision/废弃分支，不猜标签。任务 status 为 queued/running/completed/blocked/failed；逻辑使用稳定 phaseCode（如 waiting_slot、cleanup、cancelling、timed_out），不解析翻译文案。未知码仍可显示，未知 details 回退通用工具。时间戳为 epoch ms，历史计时冻结于 snapshotAt/finishedAt；activities/usage 是有界摘要而非全文记录。原卡片显示进度与 controlErrors，继续/取消卡片不重复显示，未知批次错误单独保留；渲染失败不能悬挂执行。
 

@@ -51,6 +51,84 @@ function completingHarness(t: TestContext, execute: typeof executeTask) {
 	return h;
 }
 
+test("registered Worker streams only detached card metadata and the latest safe activity per task", async (t) => {
+	const updates: any[] = [];
+	const tasks = [
+		{ ...task, title: "Inspect cards", objective: "first-body:" + "正文".repeat(2000) },
+		{ ...task, sessionMode: "new", objective: "second-body" },
+	] as const;
+	const usage = { input: 20, output: 10, cacheRead: 3, cacheWrite: 4, contextTokens: 1200, turns: 2, lastInput: 15 };
+	const transcript = { version: 1 as const, id: "12345678-1234-4234-8234-123456789abc" };
+	const findings = Array(10).fill("report-only:" + "证".repeat(240));
+	const activity = { id: "latest", type: "tool" as const, status: "running" as const, at: 42, contextSizeEstimate: 77 };
+	let historyReads = 0, readsDuringProgress = -1;
+	const h = harness(async (received, _config, _warnings, _ctx, _signal, progress) => {
+		if (received.title) {
+			progress!({ activities: [{ ...activity, label: "read\nsecond-line", detail: "file.ts" }] });
+			return { ...complete, findings, transcript, execution: { usage, actual_model_id: "fixture/local", actual_thinking: "high", resolved_preset: "normal", attempt: 1 } };
+		}
+		progress!({ phase: "Checking", phaseCode: "validating", toolCalls: 3, activities: [
+			{ ...activity, id: "old", get label() { historyReads++; return "history-only"; } },
+			{ ...activity, label: "查" + "🚀".repeat(200), detail: "界".repeat(119) + " " + "X".repeat(90) + "\r\nsecond-line" },
+		] });
+		readsDuringProgress = historyReads;
+		return complete;
+	}, 1);
+	t.after(h.close);
+	const pending = h.tools.get("worker").execute("origin", { tasks }, undefined, (update: any) => updates.push(update),
+		{ cwd: process.cwd(), hasUI: false, sessionManager: { getBranch: () => [] } });
+	const initial = updates[0].details;
+	await assert.rejects(h.call({ batchId: initial.batchId, cancel: false }), /参数错误/);
+	const final = await pending;
+	assert.equal(updates.length, 3);
+	assert.equal(readsDuringProgress, 0);
+	assert.deepEqual(initial.tasks.map((item: any) => [item.index, item.status, item.activities]), [[0, "running", []], [1, "queued", []]]);
+	for (const update of updates) {
+		const { details } = update;
+		assert.doesNotMatch(JSON.stringify(update), /first-body|second-body|report-only|history-only|second-line|X{8}|�/);
+		assert.equal(details.kind, "worker-ui");
+		assert.equal(details.batchId, final.details.batchId);
+		assert.equal(details.originToolCallId, "origin");
+		assert.equal(typeof details.snapshotAt, "number");
+		assert.equal(details.startedAt, final.details.startedAt);
+		assert.equal("payload" in details || "controlErrors" in details, false);
+		for (const item of details.tasks) {
+			assert.equal(item.objective, "");
+			assert.equal("result" in item, false);
+			assert.ok(item.activities.length <= 1);
+		}
+	}
+	const live = updates[2].details;
+	assert.ok(live.revision > initial.revision);
+	assert.deepEqual([live.limit, live.total, live.completed], [1, 2, 1]);
+	const [done, running] = live.tasks;
+	assert.deepEqual([done.title, done.mode, done.sessionMode, done.requestedPreset, done.resolvedPreset], [tasks[0].title, "scout", "fork", "normal", "normal"]);
+	assert.deepEqual([done.status, done.phaseCode, done.modelId, done.thinking, done.attempt], ["completed", "completed", "fixture/local", "high", 1]);
+	assert.ok(done.finishedAt >= done.startedAt);
+	assert.deepEqual(done.usage, usage);
+	assert.deepEqual(done.transcript, transcript);
+	assert.equal(done.activities[0].label, "read");
+	assert.deepEqual([running.title, running.status, running.phase, running.phaseCode, running.toolCalls], [undefined, "running", "Checking", "validating", 3]);
+	const [latest] = running.activities;
+	assert.deepEqual(latest, { ...activity, phaseCode: undefined, label: "查" + "🚀".repeat(95), detail: "界".repeat(119) + " [高熵内容已隐藏]" });
+	assert.ok(Buffer.byteLength(latest.detail) <= 384);
+	assert.ok(Buffer.byteLength(JSON.stringify(live)) * 5 < Buffer.byteLength(JSON.stringify(final.details)));
+	done.usage.input = -1;
+	done.transcript.id = latest.label = done.activities[0].label = "mutated";
+	assert.equal(updates[1].details.tasks[0].activities[0].label, "read");
+	const queried = await h.call({ batchId: live.batchId });
+	for (const { details } of [final, queried]) {
+		assert.deepEqual(details.tasks.map((item: any) => item.objective), tasks.map((item) => item.objective));
+		assert.deepEqual(details.tasks[0].result.findings, findings);
+		assert.deepEqual(details.payload.result.results[0].findings, findings);
+		assert.deepEqual(details.tasks[0].usage, usage);
+		assert.deepEqual(details.tasks[0].transcript, transcript);
+		assert.equal(details.tasks[0].activities[0].label, "read\nsecond-line");
+		assert.deepEqual(details.tasks[1].activities.map((item: any) => item.label), ["history-only", "查" + "🚀".repeat(200)]);
+		assert.equal(details.controlErrors.length, 1);
+	}
+});
+
 test("disabled modes block a whole batch before execution and refresh on the next turn", async (t) => {
 	const overrides = { advisor: { enabled: false } };
 	const starts: string[] = [];

@@ -18,7 +18,7 @@ import { WorkerTranscriptReader } from "./transcript-reader.ts";
 import { notifyFrontendEvent } from "./frontend.ts";
 import { PRESETS, WORKER_CAPABILITY, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
 import type { WorkerToolInput, WorkerUiDetails } from "./types";
-import { compactWorkerResult, emptyWorkerUsage, modelVisibleResult, sanitizeStructuredValue, sanitizeUiDetails, serializePayload } from "./data.ts";
+import { compactWorkerResult, emptyWorkerUsage, modelVisibleResult, sanitizeStructuredValue, sanitizeUiDetails, sanitizeUiText, serializePayload, truncateUtf8Text } from "./data.ts";
 import { WorkerRuntime, type Batch } from "./runtime.ts";
 import { present } from "./callbacks.ts";
 import { workerBranchSnapshots, WORKER_SNAPSHOT_ENTRY } from "./history.ts";
@@ -64,7 +64,37 @@ export function validateWorkerInput(input: unknown): asserts input is WorkerTool
 
 const respond = <T>(text: string, details: T) => ({ content: [{ type: "text" as const, text }], details });
 
-/** One sanitized, detached view shared by live rows and serialized tool results. */
+function livePreview(value: string): string {
+	// Redact before either cut: a secret may cross a newline or the byte limit.
+	return truncateUtf8Text(sanitizeUiText(value).split(/[\r\n\u2028\u2029]/, 1)[0]!, 384);
+}
+
+/** Project only card fields for onUpdate. Never walk reports, objectives or activity history. */
+function liveBatchUiSnapshot({ id, ui }: Batch): WorkerUiDetails {
+	return {
+		kind: ui.kind, batchId: id, originToolCallId: ui.originToolCallId, revision: ui.revision,
+		snapshotAt: Date.now(), startedAt: ui.startedAt, finishedAt: ui.finishedAt,
+		limit: ui.limit, total: ui.total, completed: ui.completed,
+		tasks: ui.tasks.map((task) => {
+			const latest = task.activities.at(-1);
+			return {
+				index: task.index, mode: task.mode, title: task.title === undefined ? undefined : livePreview(task.title), objective: "",
+				status: task.status, phase: livePreview(task.phase), phaseCode: task.phaseCode,
+				startedAt: task.startedAt, finishedAt: task.finishedAt, sessionMode: task.sessionMode,
+				requestedPreset: task.requestedPreset, resolvedPreset: task.resolvedPreset, attempt: task.attempt,
+				modelId: task.modelId === undefined ? undefined : truncateUtf8Text(sanitizeUiText(task.modelId), 16 * 1024), thinking: task.thinking,
+				toolCalls: task.toolCalls, usage: { ...task.usage }, transcript: task.transcript && { ...task.transcript },
+				activities: latest ? [{
+					id: latest.id, type: latest.type, phaseCode: latest.phaseCode, status: latest.status,
+					at: latest.at, contextSizeEstimate: latest.contextSizeEstimate, label: livePreview(latest.label),
+					detail: latest.detail === undefined ? undefined : livePreview(latest.detail),
+				}] : [],
+			};
+		}),
+	};
+}
+
+/** Full sanitized, detached view for lookup, persistence and serialized tool results. */
 export function batchUiSnapshot(batch: Batch): WorkerUiDetails {
 	const details = sanitizeUiDetails(batch.ui);
 	details.batchId = batch.id;
@@ -316,7 +346,10 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 						Object.assign(uiTask, patch);
 						emitTaskUsage(uiTask);
 						owner.changed();
-						if (toolActive) present(() => onUpdate?.(respond(`${running.task.mode} ${uiTask.phase}`, batchUiSnapshot(running.batch))));
+						if (toolActive && onUpdate) present(() => {
+							const details = liveBatchUiSnapshot(running.batch);
+							return onUpdate(respond(`${running.task.mode} ${details.tasks[running.index].phase}`, details));
+						});
 					}, () => running.overlappedWriter, true, invocationSession.processes, running.task.sessionMode === "fork" ? sessionSnapshot : undefined);
 					// Preserve the host-produced locator even when no progress callback ran.
 					if (item.transcript) uiTask.transcript = { ...item.transcript };
@@ -338,7 +371,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			try {
 				// Attach the original card even when every task is queued or emits no progress.
 				// Presentation failures must not orphan the newly admitted batch.
-				present(() => onUpdate?.(respond(`准备执行 ${tasks.length} 个 Worker 任务`, batchUiSnapshot(batch))));
+				present(() => onUpdate?.(respond(`准备执行 ${tasks.length} 个 Worker 任务`, liveBatchUiSnapshot(batch))));
 				await owner.wait(batch.id, signal);
 				return batchResponse(batch);
 			} finally {
