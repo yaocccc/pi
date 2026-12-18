@@ -2,9 +2,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import fs, { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -254,6 +255,137 @@ test("standalone pack and paged recall preserve UTF-8 data and stored message hi
     offset = result.details.nextOffset;
   }
   assert.equal(recalled, original);
+});
+
+async function storageFixture(t) {
+  const root = await mkdtemp(join(tmpdir(), "op-store-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const observation = createObservation(resultFixture("archive\n".repeat(2048)), root);
+  const directory = dirname(observation.filePath);
+  await fs.mkdir(directory, { recursive: true });
+  return { observation, directory, file: observation.filePath };
+}
+
+// Keep named node:fs/promises imports in sync with the test-local fault injection.
+function mockFs(t, method, implementation) {
+  const stub = t.mock.method(fs, method, implementation);
+  syncBuiltinESMExports();
+  t.after(() => {
+    stub.mock.restore();
+    syncBuiltinESMExports();
+  });
+  return stub.mock;
+}
+
+test("a partial write is never published, leaves no residue and permits concurrent retries", async t => {
+  const { observation, directory, file } = await storageFixture(t);
+  const open = fs.open;
+  let during;
+  mockFs(t, "open", async (path, flags, mode) => {
+    const handle = await open(path, flags, mode);
+    if ((flags & fs.constants.O_CREAT) && !during) {
+      t.mock.method(handle, "writeFile", async text => {
+        await handle.write(text.slice(0, text.length / 2));
+        during = await readdir(directory);
+        throw new Error("interrupted write");
+      });
+    }
+    return handle;
+  });
+  await t.test("a transient unlink failure is retried without masking the write failure", async t => {
+    const unlink = fs.unlink;
+    let attempts = 0;
+    mockFs(t, "unlink", async path => {
+      if (++attempts === 1) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      return unlink(path);
+    });
+    await assert.rejects(ensureStored(observation), /interrupted write/);
+    assert.equal(attempts, 2);
+  });
+  assert.deepEqual(
+    { visibleDuringWrite: during.includes(basename(file)), leftovers: await readdir(directory) },
+    { visibleDuringWrite: false, leftovers: [] },
+  );
+  await Promise.all(Array.from({ length: 8 }, () => ensureStored(observation)));
+  assert.equal(await readFile(file, "utf8"), observation.text);
+  assert.deepEqual(await readdir(directory), [basename(file)]);
+});
+
+test("a persistent cleanup failure is reported alongside the original write error", async t => {
+  const { observation, file } = await storageFixture(t);
+  const open = fs.open;
+  const writeError = new Error("interrupted write");
+  const cleanupError = Object.assign(new Error("cleanup denied"), { code: "EACCES" });
+  let temp;
+  mockFs(t, "open", async (path, flags, mode) => {
+    const handle = await open(path, flags, mode);
+    if (flags & fs.constants.O_CREAT) {
+      temp = path;
+      t.mock.method(handle, "writeFile", async () => { throw writeError; });
+    }
+    return handle;
+  });
+  const attempts = [];
+  mockFs(t, "unlink", async path => {
+    attempts.push(path);
+    throw cleanupError;
+  });
+  await assert.rejects(ensureStored(observation), error => {
+    assert.match(error.message, /interrupted write/);
+    assert.match(error.message, /cleanup denied/);
+    assert.equal(error.errors[0], writeError);
+    assert.equal(error.errors[1], cleanupError);
+    return true;
+  });
+  assert.notEqual(temp, file);
+  assert.deepEqual(attempts, [temp, temp]);
+});
+
+test("hard-link fallback publishes only if still missing and validates competing objects", async t => {
+  const { observation, directory, file } = await storageFixture(t);
+  for (const [code, competing, rejection] of [
+    ["ENOTSUP", undefined],
+    ["ENOTSUP", observation.text],
+    ["ENOTSUP", "x".repeat(observation.bytes), /hash mismatch/],
+    ["EEXIST", "short", /size mismatch/],
+    ["EEXIST", observation.text],
+  ]) {
+    const scenario = rejection?.source ?? (competing === undefined ? "missing" : "matching winner");
+    await t.test(`${code}: ${scenario}`, async t => {
+      if (competing === undefined) {
+        mockFs(t, "unlink", async () => assert.fail("rename already consumed the temporary path"));
+      } else {
+        mockFs(t, "rename", async () => assert.fail("must not replace the competing object"));
+      }
+      const link = mockFs(t, "link", async (temp, target) => {
+        assert.equal(target, file);
+        assert.equal(await readFile(temp, "utf8"), observation.text);
+        if (competing !== undefined) await writeFile(file, competing);
+        if (code === "ENOTSUP" && competing === observation.text) await fs.unlink(temp); // Already gone at cleanup.
+        throw Object.assign(new Error(code), { code });
+      });
+      if (rejection) await assert.rejects(ensureStored(observation), rejection);
+      else await ensureStored(observation);
+      assert.equal(link.callCount(), 1);
+      assert.equal(await readFile(file, "utf8"), competing ?? observation.text);
+      assert.deepEqual(await readdir(directory), [basename(file)]);
+      await rm(file);
+    });
+  }
+});
+
+test("existing observation symlinks are neither followed nor replaced", async t => {
+  if (process.platform === "win32") return t.skip("symlink creation can require elevated privileges");
+  const { observation, file } = await storageFixture(t);
+  const target = file + ".target";
+  await fs.symlink(target, file);
+  await assert.rejects(ensureStored(observation));
+  assert.equal(await fs.readlink(file), target);
+  await writeFile(target, observation.text, { flag: "wx" });
+  await assert.rejects(ensureStored(observation));
+  await assert.rejects(readRecallChunk(observation, 0, { maxBytes: 4096, maxLines: 398 }));
+  assert.equal(await fs.readlink(file), target);
+  assert.equal(await readFile(target, "utf8"), observation.text);
 });
 
 test("packed observations still validate archive bytes and recreate missing objects", async t => {
@@ -645,6 +777,13 @@ test("unwritable archive directory fails open and does not consume successful fu
   const observation = createObservation(message, runtimeRoot(ctx));
   assert.equal(await readFile(observation.filePath, "utf8"), original);
   assert.equal((await stat(observation.filePath)).mode & 0o777, 0o600);
+  const objects = dirname(observation.filePath);
+  await chmod(objects, 0o500);
+  try {
+    await ensureStored(observation);
+  } finally {
+    await chmod(objects, 0o700);
+  }
 });
 
 test("real SDK in-memory root creation in an unwritable TMPDIR fails open and retries safely", async t => {

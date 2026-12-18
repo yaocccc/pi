@@ -2,9 +2,9 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: MIT
  */
-import { hash as digest } from "node:crypto";
+import { hash as digest, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { type FileHandle, lstat, mkdir, open } from "node:fs/promises";
+import { type FileHandle, link, lstat, mkdir, open, rename, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
@@ -23,7 +23,7 @@ export const PLACEHOLDER_EXCERPT_BYTES = 1024;
 
 const CHARS_PER_TOKEN = 4;
 const OBSERVATION_ID_PATTERN = /^obs_[a-f0-9]{24}$/u;
-const READ_OBJECT_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW;
+const READ_OBJECT_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const CREATE_OBJECT_FLAGS = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW;
 
 /**
@@ -123,10 +123,58 @@ export function createObservation(
 	};
 }
 
-/**
- * Write the payload to its content-addressed path, refusing symlinks and
- * verifying an existing object byte for byte before reusing it.
- */
+function ignoreMissing(error: NodeJS.ErrnoException): undefined {
+	if (error.code !== "ENOENT") throw error;
+}
+
+async function openObject(path: string): Promise<FileHandle> {
+	// Without O_NOFOLLOW, reject existing symlinks (including dangling ones) before open.
+	if (!constants.O_NOFOLLOW && (await lstat(path).catch(ignoreMissing))?.isSymbolicLink()) {
+		throw new Error("Stored observation is a symbolic link");
+	}
+	return open(path, READ_OBJECT_FLAGS);
+}
+
+// A close failure matters on success, but must not mask a read or write failure.
+async function closeAfter(handle: FileHandle, action: () => Promise<void>): Promise<void> {
+	try {
+		await action();
+	} catch (error) {
+		await handle.close().catch(() => {});
+		throw error;
+	}
+	await handle.close();
+}
+
+async function verifyStored(observation: Observation): Promise<boolean> {
+	const handle = await openObject(observation.filePath).catch(ignoreMissing);
+	if (!handle) return false;
+	await closeAfter(handle, async () => {
+		const existing = await handle.stat();
+		if (!existing.isFile()) {
+			throw new Error(`Content-addressed observation is not a regular file for ${observation.id}`);
+		}
+		if (existing.size !== observation.bytes) {
+			throw new Error(`Content-addressed observation size mismatch for ${observation.id}`);
+		}
+		if (hash(await handle.readFile()) !== observation.contentHash) {
+			throw new Error(`Content-addressed observation hash mismatch for ${observation.id}`);
+		}
+	});
+	return true;
+}
+
+async function removeTemp(temp: string): Promise<void> {
+	try {
+		await unlink(temp);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") return;
+		if (!code || !["EBUSY", "EPERM", "EACCES", "EINTR"].includes(code)) throw error;
+		await unlink(temp).catch(ignoreMissing);
+	}
+}
+
 export async function ensureStored(observation: Observation): Promise<void> {
 	const directoryPath = dirname(observation.filePath);
 	await mkdir(directoryPath, { recursive: true, mode: 0o700 });
@@ -134,32 +182,32 @@ export async function ensureStored(observation: Observation): Promise<void> {
 	if (!directoryStats.isDirectory() || directoryStats.isSymbolicLink()) {
 		throw new Error(`Observation directory is not a regular directory for ${observation.id}`);
 	}
+	if (await verifyStored(observation)) return;
 
-	let handle: FileHandle | undefined;
+	const temp = join(directoryPath, `.${randomUUID()}.tmp`);
+	const handle = await open(temp, CREATE_OBJECT_FLAGS, 0o600);
 	try {
-		handle = await open(observation.filePath, CREATE_OBJECT_FLAGS, 0o600);
-		await handle.writeFile(observation.text, { encoding: "utf8" });
-	} catch (error) {
-		if (!(error instanceof Error) || !("code" in error) || error.code !== "EEXIST") throw error;
-		const existingHandle = await open(observation.filePath, READ_OBJECT_FLAGS);
+		await closeAfter(handle, () => handle.writeFile(observation.text, { encoding: "utf8" }));
 		try {
-			const existing = await existingHandle.stat();
-			if (!existing.isFile()) {
-				throw new Error(`Content-addressed observation is not a regular file for ${observation.id}`);
+			await link(temp, observation.filePath);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "EEXIST") {
+				if (!await verifyStored(observation)) throw error;
+			} else if (code && ["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM", "EXDEV"].includes(code)) {
+				// No hard links: recheck first. Rename is atomic, but not no-replace.
+				if (!await verifyStored(observation)) return await rename(temp, observation.filePath);
+			} else {
+				throw error;
 			}
-			if (existing.size !== observation.bytes) {
-				throw new Error(`Content-addressed observation size mismatch for ${observation.id}`);
-			}
-			const existingContent = await existingHandle.readFile();
-			if (hash(existingContent) !== observation.contentHash) {
-				throw new Error(`Content-addressed observation hash mismatch for ${observation.id}`);
-			}
-		} finally {
-			await existingHandle.close();
 		}
-	} finally {
-		await handle?.close();
+	} catch (error) {
+		await removeTemp(temp).catch(cleanupError => {
+			throw new AggregateError([error, cleanupError], `${error}; temporary file cleanup failed: ${cleanupError}`);
+		});
+		throw error;
 	}
+	await removeTemp(temp);
 }
 
 function completeLineExcerpt(text: string, budgetBytes: number, fromEnd: boolean): string {
@@ -252,7 +300,7 @@ export async function readRecallChunk(
 	offset: number,
 	limits: { readonly maxBytes: number; readonly maxLines: number },
 ): Promise<RecallChunk> {
-	const handle = await open(observation.filePath, READ_OBJECT_FLAGS);
+	const handle = await openObject(observation.filePath);
 	try {
 		const fileStats = await handle.stat();
 		if (!fileStats.isFile()) throw new Error("Stored observation is not a regular file");
