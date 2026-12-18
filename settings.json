@@ -18,7 +18,7 @@
     "claude-opus-5-5"
   ],
   "extensionChangelogVersions": {
-    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.48.0"
+    "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.49.0"
   },
   "followUpMode": "one-at-a-time",
   "fullscreenCopyOnSelect": true,

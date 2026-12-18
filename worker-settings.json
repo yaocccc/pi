@@ -1,18 +1,19 @@
 {
     "aliases": {
         "opus-medium": "anthropic/claude-opus-5-5:medium",
+        "sol-medium": "openai-codex/gpt-6.2-sol:medium",
         "astra-medium": "openai-codex/gpt-6.3-astra:medium",
         "astra-high": "openai-codex/gpt-6.3-astra:high",
         "fable-medium": "anthropic/claude-fable-5-2:medium",
         "fable-high": "anthropic/claude-fable-5-2:high"
     },
-    "preset": { "normal": "opus-medium", "deep": "astra-high" },
+    "preset": { "normal": "opus-medium", "deep": "opus-high" },
     "overrides": {
         "review": { "normal": "astra-medium", "deep": "astra-high" },
-        "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": false }
+        "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": true }
     },
-    "maxConcurrentWorkers": 5,
-    "maxDepth": 2,
+    "maxConcurrentWorkers": 10,
+    "maxDepth": 1,
     "defaultTimeoutMs": 3600000,
     "maxOutputBytes": 131072
 }
