@@ -34,8 +34,8 @@ worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
 - 启动接受 1–12 项 tasks，不接受旧 task；继续/取消必须有 batchId，cancel 只能为 true。未知或混用字段在接收前拒绝。每会话仅一个未完成批次：二次启动返回 blocked、active_batch、activeBatchId，不取消现有工作；并行任务放同一个数组。
-- 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。已结束批次的响应仅含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}；未结束（running/cancelling）响应另含 finished、tasks[].taskId 和 next_action。结果按输入顺序，一项失败/阻塞不取消其他任务；每会话最多保留 64 批次。
-- 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；取消调用的清理本身不可再被中断。
+- 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。已结束批次的响应仅含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}；未结束（running/cancelling）响应另含 finished、tasks[].taskId 和 next_action。结果按输入顺序，一项失败/阻塞不取消其他任务；批次结束时释放执行闭包，历史结果仍可查询（每会话最多保留 64 批次）。
+- 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；中止取消调用不会打断清理。
 - 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通，仅当任务契约带 `allowDelegation: true` 且未达深度上限时才有 worker 工具（见“嵌套派发”）；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
 ## 会话、路径与生命周期
@@ -61,7 +61,8 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 - edit/write 必须同时满足词法与规范路径；禁止路径匹配两者。显式别名前缀可用，glob 内符号链接不能扩权。冲突锁规范化 cwd、符号链接及全部允许路径，排除项不缩小锁范围；只读任务因未声明完整读集也与写任务冲突。
 - 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。重叠写任务的宿主 changed_files 按声明范围归因，被过滤的范围外路径数量写入风险说明（来源无法判定，需查 git status）；主 Agent 必须审核完整 diff。
 - 对任务前后 Git 列出的变更路径取并集，比较变更状态、工作区内容和文件模式，以及暂存区的对象 ID、模式和冲突阶段。若路径枚举、工作区文件读取或暂存区读取失败，启动前会阻塞任务，结束校验时则不会将任务判为成功。
-- 会话持有的并发槽与锁直到进程终止及结果校验完毕才释放。独立任务可绕过冲突排队项，但不能越过更早冲突任务。降低并发不打断运行任务；固定总截止时间包括 Git 检查和校验。
+- 调度槽和子进程槽都按批次入队时的 `maxConcurrentWorkers` 限流，改设置只影响后续批次。子进程槽在最终校验前释放；调度槽和路径锁保留到清理、校验结束。独立任务可绕过冲突排队项，但不能越过更早冲突任务。直接调用子进程接口不受会话调度器约束，也没有跨调用方或独立嵌套进程的全局限额。
+- 任务时限包括 Git 检查和校验，但最终 Git 采证不随任务信号立即中止。若开始时已取消或超时，从采证开始算；若校验中才取消或超时，从收到信号算。整次采证有约 2 秒宽限，会话关闭可提前中断。命令清理、同步哈希还会耗时，不保证 2 秒内返回。采证失败会写入 `risks`（输出预算不足时可能省略）；空的 `changed_files` 不能证明没有改动。
 - Unix 使用有界进程组 TERM/KILL 清理，包括主进程退出后的后代及辅助 Git 命令；并行 Git 检查等待全部收敛，非零退出使证据无效。Windows 仅终止直接子进程。会话关闭/替换/树导航清理而非恢复任务，不影响其他会话的运行时。
 
 ## 设置与进度
@@ -112,7 +113,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 首次没有配置文件时，设置界面提供模型为空、Thinking 为 off 的未保存草稿。分别为 normal/deep 选择可用模型和兼容 Thinking，再保存；取消不创建文件。执行任务仍要求完整配置；已有损坏配置报错并保留原文件，不会作为首次安装重置。
 
-结果字段达到数量上限时带 `truncated: true` 和 `omitted` 省略计数（`.bytes`/`.keys` 表示文本字节/对象字段裁剪）；明确失败及高严重度项优先保留。后续字节压缩保留截断提示，完整输出可通过现有 Worker transcript 入口查看。
+执行抛出异常时，摘要与成功结果一样经过净化并限制长度。结果字段达到数量上限时带 `truncated: true` 和 `omitted` 省略计数（`.bytes`/`.keys` 表示文本字节/对象字段裁剪）；明确失败及高严重度项优先保留。后续字节压缩保留截断提示，完整输出可通过现有 Worker transcript 入口查看。
 
 模型可见的任务结果省略空数组字段：completed 的 execution 仅保留非空 warnings，否则省略；blocked/failed 保留完整 execution。executor 始终含 changed_files；只读任务仅在 Git 观测到改动时列出文件。宿主不填充 recommended_next_action 占位，失败指引只在 failure.next_action。界面 details 保留完整结果（模型、thinking、用量、文件列表）。
 
@@ -129,7 +130,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 `tool_execution_end.result.details`、历史 `toolResult.details`、`worker-snapshot-v1` 条目和会话 `lookup` 仍提供原有的净化快照（含任务正文、有界活动历史及可用的结果与控制错误）。不要用实时占位符清空已有详情。
 
-按 kind=worker-ui、batchId/originToolCallId/revision 合并活动分支最新快照（worker-snapshot-v1 自定义条目的 data 同形），忽略过期 revision/废弃分支，不猜标签。任务 status 为 queued/running/completed/blocked/failed；逻辑使用稳定 phaseCode（如 waiting_slot、cleanup、cancelling、timed_out），不解析翻译文案。未知码仍可显示，未知 details 回退通用工具。时间戳为 epoch ms，历史计时冻结于 snapshotAt/finishedAt；activities/usage 是有界摘要而非全文记录。原卡片显示进度与 controlErrors，继续/取消卡片不重复显示，未知批次错误单独保留；渲染失败不能悬挂执行。
+按 kind=worker-ui、batchId/originToolCallId/revision 合并活动分支最新快照（worker-snapshot-v1 自定义条目的 data 同形），忽略过期 revision/废弃分支，不猜标签。任务 status 为 queued/running/completed/blocked/failed；逻辑使用稳定 phaseCode（如 cleanup、cancelling、timed_out），不解析翻译文案。`waiting_slot` 表示等待子进程槽，不是调度排队；`slot_acquired` 表示已获槽，不代表子进程已启动。未知码仍可显示，未知 details 回退通用工具。时间戳为 epoch ms，历史计时冻结于 snapshotAt/finishedAt；activities/usage 是有界摘要而非全文记录。原卡片显示进度与 controlErrors，继续/取消卡片不重复显示，未知批次错误单独保留；渲染失败不能悬挂执行。
 
 ### 设置事务
 
