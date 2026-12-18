@@ -8,6 +8,22 @@ function route({ model, thinkingLevel }: ExtensionContext) {
 	if (model.provider === "openai-codex" && model.api === "openai-codex-responses" && model.baseUrl === "https://chatgpt.com/backend-api") return "codex";
 }
 
+function streamOutput() {
+	// Sparse indexes must not size an array. Keep implicit appends exact even
+	// after the largest safe wire index; only sort items actually received.
+	const items = new Map<bigint, Item>();
+	let next = 0n;
+	return {
+		add(index: unknown, item: Item) {
+			if (index != null && (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0)) return;
+			const at = index == null ? next : BigInt(index);
+			items.set(at, item);
+			if (at >= next) next = at + 1n;
+		},
+		ordered: () => [...items].sort(([a], [b]) => Number(a - b)).map(([, item]) => item),
+	};
+}
+
 export default function persistentReasoning(pi: ExtensionAPI) {
 	// Read once per extension instance; /reload picks up a refreshed catalog.
 	let policy: CodexPolicy | null | undefined;
@@ -20,7 +36,14 @@ export default function persistentReasoning(pi: ExtensionAPI) {
 	// Only the foreground agent runs context_with_system. Summaries (including
 	// SoL-Pi's concurrent streamSimple calls) must never acquire a deadline.
 	let foreground = false;
-	let request: { session: string; provider: string; responseId?: string; output: Item[]; codex?: CodexMark } | undefined;
+	let request: {
+		session: string;
+		provider: string;
+		responseId?: string;
+		stream: ReturnType<typeof streamOutput>;
+		terminal?: Item[];
+		codex?: CodexMark;
+	} | undefined;
 	function reset() {
 		foreground = false;
 		request = undefined;
@@ -41,41 +64,44 @@ export default function persistentReasoning(pi: ExtensionAPI) {
 		const session = ctx.sessionManager.getSessionId();
 		const { provider } = ctx.model;
 		const branch = ctx.sessionManager.getBranch();
+		const stream = streamOutput();
 		if (provider === "openai-codex") {
 			if (!policy) return;
 			const { body, mark } = codexRequest(payload, branch, session, policy, Date.now());
-			request = { session, provider, output: [], codex: mark };
+			request = { session, provider, stream, codex: mark };
 			return body;
 		}
 		const body = persistentRequest(payload, branch, provider, session);
-		request = { session, provider, output: [] };
+		request = { session, provider, stream };
 		return body;
 	});
 	pi.on("provider_stream_event", ({ provider, model, data }) => {
 		if (!request || provider !== request.provider || model !== "gpt-6.3-astra" || !isObject(data)) return;
 		if (data.type === "response.created") {
 			// A new stream supersedes any partial output from a failed attempt.
-			request.output = [];
+			request.stream = streamOutput();
+			request.terminal = undefined;
 			request.responseId = data.response?.id;
 		} else if (data.type === "response.output_item.done" && isObject(data.item)) {
-			request.output[data.output_index ?? request.output.length] = data.item;
+			request.stream.add(data.output_index, data.item);
 		} else if (["response.completed", "response.done", "response.incomplete"].includes(data.type)) {
 			const response = data.response;
 			if (response?.id) request.responseId = response.id;
 			// The terminal event can supply encrypted_content omitted from item.done.
-			if (Array.isArray(response?.output) && response.output.length) request.output = response.output;
+			if (Array.isArray(response?.output) && response.output.length) request.terminal = response.output;
 		}
 	});
 	pi.on("message_end", ({ message }, ctx) => {
 		if (message.role !== "assistant" || !request) return;
-		const { session, provider, responseId, output, codex } = request;
+		const { session, provider, responseId, stream, terminal, codex } = request;
 		reset();
 		if (session !== ctx.sessionManager.getSessionId() || provider !== message.provider || message.model !== "gpt-6.3-astra" ||
 			(responseId && message.responseId && responseId !== message.responseId)) return;
 		// Pi persists the replacement atomically with the assistant message, even
 		// on a dropped stream. No extra leaf, synthetic user turn or visible text.
+		const output = terminal ? Object.values(terminal).filter(isObject) : stream.ordered();
 		const persistentReasoning = codex
-			? { session, codex: { ...codex, anchors: output.filter(isObject).map(key).filter(Boolean) } }
+			? { session, codex: { ...codex, anchors: output.map(key).filter(Boolean) } }
 			: { session, items: capture(output, message) };
 		return { message: { ...message, persistentReasoning } };
 	});

@@ -6,20 +6,31 @@ import { parseSettings } from "./worker/api.ts";
 import { WorkerTranscriptReader } from "./worker/transcript-reader.ts";
 import filterOutput from "./filter-output/index.ts";
 
-const guides = ["ask-question", "worker", "codex-fast", "sol-pi", "autoname", "filter-output", "pi-ui"];
-function examples(name: string, language: string): any[] {
+const copyPairs = ["ask-question", "worker", "codex-fast", "sol-pi", "autoname", "filter-output"];
+function guide(name: string, language: string) {
 	const source = readFileSync(new URL(`./${name}/README${language}.md`, import.meta.url), "utf8");
-	return [...source.matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)].map((match, index) => {
+	assert.ok(source.split("\n").slice(0, 6).join("\n").includes(language ? "](README.md)" : "](README_EN.md)"), "language link must be at the top");
+	return source;
+}
+function examples(name: string, language: string): any[] {
+	return [...guide(name, language).matchAll(/(?:~~~|```)json\s*\n([\s\S]*?)\n(?:~~~|```)/g)].map((match, index) => {
 		try { return JSON.parse(match[1]); }
 		catch (error) { throw new Error(`${name}/README${language}.md JSON example ${index + 1}: ${error}`); }
 	});
 }
 
-for (const name of guides) test(`${name}: both standalone UI guides contain valid wire examples`, () => {
+test("persistent-reasoning: both standalone guides explain native max without a separate UI", () => {
 	for (const language of ["", "_EN"]) {
-		const source = readFileSync(new URL(`./${name}/README${language}.md`, import.meta.url), "utf8");
-		assert.match(source, /Third-party UI|第三方 UI/);
-		assert.ok(source.split("\n").slice(0, 6).join("\n").includes(language ? "](README.md)" : "](README_EN.md)"), "language link must be at the top");
+		const source = guide("persistent-reasoning", language);
+		assert.match(source, language ? /no UI of its own/ : /没有自有 UI/);
+		assert.ok(source.includes(`](../README${language}.md)`));
+		assert.ok(source.includes("extensions/persistent-reasoning/index.ts --model openai/gpt-6.3-astra --thinking max"));
+	}
+});
+
+for (const name of [...copyPairs, "pi-ui"]) test(`${name}: both standalone UI guides contain valid wire examples`, () => {
+	for (const language of ["", "_EN"]) {
+		assert.match(guide(name, language), /Third-party UI|第三方 UI/);
 		const values = examples(name, language);
 		for (const value of values) {
 			if (value.type === "extension_ui_request" && value.placeholder?.startsWith("{")) JSON.parse(value.placeholder);
@@ -30,13 +41,13 @@ for (const name of guides) test(`${name}: both standalone UI guides contain vali
 });
 
 test("each copy-pair guide documents the same explicit UI registration layout", () => {
-	for (const name of guides.slice(0, 6)) {
+	for (const name of copyPairs) {
 		// One capability guide owns both entries of the portable copy pair.
 		for (const directory of [name, `pi-ui/${name}`]) {
 			assert.ok(existsSync(new URL(`./${directory}/index.ts`, import.meta.url)), `${directory} entry must exist`);
 		}
 		for (const language of ["", "_EN"]) {
-			const source = readFileSync(new URL(`./${name}/README${language}.md`, import.meta.url), "utf8");
+			const source = guide(name, language);
 			assert.ok(source.includes(`cp -R "$SRC/${name}/." "$DEST/${name}/"`));
 			assert.ok(source.includes(`cp -R "$SRC/pi-ui/${name}/." "$DEST/ui/${name}/"`));
 			assert.ok(source.includes(`import registerUI from "./ui/${name}/index.ts";`));

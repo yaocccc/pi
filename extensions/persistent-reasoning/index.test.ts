@@ -91,7 +91,8 @@ test("restart replays ordered terminal output, exact tool arguments and the curr
 	f.request([user]);
 	f.stream({ type: "response.output_item.done", output_index: 1, item: { ...reasoning, encrypted_content: undefined } });
 	const output = [deadline, reasoning, ...timing.slice(1), commentary, call];
-	f.stream({ type: "response.done", response: { id: "resp_1", output } });
+	f.stream({ type: "response.done", response: { id: "resp_1", output: Object.freeze(output) } });
+	f.stream({ type: "response.output_item.done", output_index: 1, item: commentary });
 	f.end();
 	const serialized = JSON.stringify(f.branch);
 	assert.equal(serialized.match(/opaque/g)?.length, 1);
@@ -100,6 +101,23 @@ test("restart replays ordered terminal output, exact tool arguments and the curr
 	assert.deepEqual(restored.request(native).input, [user, ...output, result]);
 	assert.deepEqual(fixture("openai", f.branch, "fork").request(native).input, native);
 	assert.equal(fixture("openai-codex", f.branch).request(native), undefined);
+});
+
+test("sparse stream indexes replay in numeric order without holes or invalid items", () => {
+	const f = fixture();
+	f.request([user]);
+	const done = (item: Item, output_index?: unknown) => f.stream({ type: "response.output_item.done", output_index, item });
+	for (const index of [-1, 1.5, "0", "length", Number.MAX_SAFE_INTEGER + 1]) done(commentary, index);
+	done(commentary, Number.MAX_SAFE_INTEGER);
+	done(timing[1], 1_000_000_000);
+	done(deadline, 2);
+	done(reasoning, Number.MAX_SAFE_INTEGER);
+	done(call);
+	f.emit("provider_stream_event", { provider: "openai-codex", model: id, data: { type: "response.output_item.done", item: commentary } });
+	f.end();
+	assert.deepEqual(f.request([user, call, result]).input, [user, deadline, timing[1], reasoning, call, result]);
+	f.stream({ type: "response.created", response: { id: "other" } });
+	assert.equal(f.end(), undefined);
 });
 
 test("rolling compaction retains the original timer and reasoning, not summarized tool traffic or a completed task", () => {

@@ -19,7 +19,7 @@ export function capture(output: Item[], message: AssistantMessage): SavedItem[] 
 	message.content.forEach((block, index) => {
 		if (block.type === "thinking" && block.thinkingSignature) signatures.set(block.thinkingSignature, index);
 	});
-	return output.filter(isObject).map(item => {
+	return output.map(item => {
 		const thinkingBlock = item.type === "reasoning" ? signatures.get(JSON.stringify(item)) : undefined;
 		return thinkingBlock === undefined ? item : { thinkingBlock, id: item.id };
 	});
