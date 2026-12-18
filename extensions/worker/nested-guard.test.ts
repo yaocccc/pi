@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
@@ -53,6 +54,55 @@ test("a nested edit/write must satisfy every ancestor relative to its own cwd", 
 		assert.match(check(file, "edit")?.reason ?? "", /forbiddenPaths/);
 	}
 	assert.match(check("other.js")?.reason ?? "", /allowedPaths/);
+});
+
+test("each call rechecks explicit alias roots and ancestor exclusions after retargeting", (t) => {
+	const { root, enter } = fixture(t);
+	const alias = path.join(root, "alias");
+	for (const dir of ["public", "private"]) fs.mkdirSync(path.join(root, dir));
+	fs.symlinkSync("public", alias, "dir");
+	enter(root, "executor", ["**"], ["private/**"]);
+	enter(root, "executor", ["alias/p?g/**/*.ts"]);
+	const check = guard();
+	assert.equal(check("alias/pkg/new.ts"), undefined);
+	assert.match(check("public/pkg/new.ts")?.reason ?? "", /allowedPaths/);
+	fs.unlinkSync(alias);
+	fs.symlinkSync("private", alias, "dir");
+	assert.match(check("alias/pkg/new.ts", "edit")?.reason ?? "", /forbiddenPaths/);
+});
+
+test("an ancestor rechecks the target if an alias changes during one edit", (t) => {
+	const { root, enter } = fixture(t);
+	const alias = path.join(fs.realpathSync(root), "alias");
+	// Existing files keep candidate lookups distinct from the explicit alias root.
+	for (const dir of ["public", "private"]) {
+		fs.mkdirSync(path.join(root, dir));
+		fs.writeFileSync(path.join(root, dir, "file.ts"), "");
+	}
+	fs.symlinkSync("public", alias, "dir");
+	enter(root, "executor", ["**"], ["private/**"]);
+	enter(root, "executor", ["alias/**"]);
+	const check = guard();
+	assert.equal(check("alias/file.ts", "edit"), undefined);
+
+	const realpath = fs.realpathSync;
+	const lookup = t.mock.method(fs, "realpathSync", (file: fs.PathLike) => {
+		const resolved = realpath(file);
+		if (file === alias) {
+			fs.unlinkSync(alias);
+			fs.symlinkSync("private", alias, "dir");
+		}
+		return resolved;
+	});
+	syncBuiltinESMExports();
+	try {
+		const result = check("alias/file.ts", "edit");
+		assert.equal(fs.readlinkSync(alias), "private");
+		assert.match(result?.reason ?? "", /forbiddenPaths/);
+	} finally {
+		lookup.mock.restore();
+		syncBuiltinESMExports();
+	}
 });
 
 test("a broader child declaration cannot expand its parent's allowedPaths", (t) => {

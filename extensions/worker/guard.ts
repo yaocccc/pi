@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { isPathInside } from "./config.ts";
 import { getCapability, registerCapability } from "./capabilities.ts";
-import { canonicalizePotentialPath, matchesAny } from "./security.ts";
+import { canonicalizePotentialPath, matchesAny, matchesWriteRange, resolveWriteRange } from "./security.ts";
 import type { WorkerMode } from "./types";
 
 export const WORKER_MODE_ENV = "PI_WORKER_MODE";
@@ -90,33 +90,33 @@ export function guardedRelativePath(baseCwd: string, requestedPath: string): str
 	return path.relative(baseCwd, candidate).replaceAll("\\", "/") || ".";
 }
 
-/** Match in the same canonical coordinates used by scheduler boundaries.
- * Explicit alias prefixes are allowed; links below a glob cannot expand its scope.
- */
-function matchesCanonicalPatterns(cwd: string, candidate: string, patterns: string[]): boolean {
-	return patterns.some((pattern) => {
-		const segments = pattern.replaceAll("\\", "/").split("/");
-		const wildcard = segments.findIndex((segment) => /[*?]/.test(segment));
-		const root = canonicalizePotentialPath(path.resolve(cwd, ...segments.slice(0, wildcard < 0 ? undefined : wildcard)));
-		if (!root) throw new Error(`无法解析写入范围: ${pattern}`);
-		if (wildcard < 0) return root === candidate;
-		if (!isPathInside(root, candidate)) return false;
-		return matchesAny(path.relative(root, candidate), [segments.slice(wildcard).join("/")]);
-	});
-}
-
-export function validateWorkerWritePath(policy: WorkerWritePolicy, requestedPath: string): string | undefined {
-	if (policy.mode !== WRITE_MODE) return `${policy.mode} 模式禁止调用 edit/write`;
+function validatePolicies(policies: WorkerWritePolicy[], requestedPath: string): string | undefined {
 	try {
-		const relativePath = guardedRelativePath(policy.cwd, requestedPath);
-		const target = canonicalizePotentialPath(path.resolve(policy.cwd, relativePath));
-		if (!target) throw new Error(`无法解析 path: ${requestedPath}`);
-		if (matchesAny(relativePath, policy.forbiddenPaths) || matchesCanonicalPatterns(policy.cwd, target, policy.forbiddenPaths)) return `edit/write path 命中 forbiddenPaths: ${relativePath}`;
-		if (!matchesAny(relativePath, policy.allowedPaths) || !matchesCanonicalPatterns(policy.cwd, target, policy.allowedPaths)) return `edit/write path 超出 allowedPaths: ${relativePath}`;
-		return undefined;
+		const readOnly = policies.find(policy => policy.mode !== WRITE_MODE);
+		if (readOnly) return `${readOnly.mode} 模式禁止调用 edit/write`;
+		// Share only the lexical path. Links can change between policy checks.
+		let candidate = requestedPath;
+		for (const { cwd, forbiddenPaths, allowedPaths } of policies) {
+			const relative = guardedRelativePath(cwd, candidate);
+			candidate = path.resolve(cwd, candidate);
+			// On POSIX a literal backslash can make the normalized spelling a different path.
+			const target = canonicalizePotentialPath(path.resolve(cwd, relative));
+			if (!target) throw new Error(`无法解析 path: ${requestedPath}`);
+			const matchesCanonical = (patterns: string[]) => patterns.some(pattern => {
+				const range = resolveWriteRange(cwd, pattern, "guard");
+				if (!range) throw new Error(`无法解析写入范围: ${pattern}`);
+				return matchesWriteRange(range, target, "guard");
+			});
+			if (matchesAny(relative, forbiddenPaths) || matchesCanonical(forbiddenPaths)) return `edit/write path 命中 forbiddenPaths: ${relative}`;
+			if (!matchesAny(relative, allowedPaths) || !matchesCanonical(allowedPaths)) return `edit/write path 超出 allowedPaths: ${relative}`;
+		}
 	} catch (error) {
 		return error instanceof Error ? error.message : String(error);
 	}
+}
+
+export function validateWorkerWritePath(policy: WorkerWritePolicy, requestedPath: string): string | undefined {
+	return validatePolicies([policy], requestedPath);
 }
 
 export function registerWorkerWriteGuard(pi: ExtensionAPI): void {
@@ -126,17 +126,8 @@ export function registerWorkerWriteGuard(pi: ExtensionAPI): void {
 	let validate: (requestedPath: string) => string | undefined;
 	try {
 		const ancestors = policyChain();
-		const policy = ancestors.pop() ?? loadWorkerWritePolicy();
-		validate = requestedPath => {
-			const reason = validateWorkerWritePath(policy, requestedPath);
-			if (reason || !ancestors.length) return reason;
-			// Resolve once against the writing Worker's cwd, not each ancestor's cwd.
-			const absolute = path.resolve(policy.cwd, requestedPath);
-			for (const ancestor of ancestors) {
-				const denied = validateWorkerWritePath(ancestor, absolute);
-				if (denied) return denied;
-			}
-		};
+		const policies = [ancestors.pop() ?? loadWorkerWritePolicy(), ...ancestors];
+		validate = requestedPath => validatePolicies(policies, requestedPath);
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);
 		validate = () => reason;

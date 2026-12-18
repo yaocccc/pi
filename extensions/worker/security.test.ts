@@ -93,6 +93,38 @@ test("failed index lookup cannot masquerade as an untracked file", async (t) => 
 	await assert.rejects(snapshotWorkspace(root, new Set(["../outside"])), /ls-files.*失败/);
 });
 
+test("unreadable dirty files fail both the initial snapshot and the final delta", {
+	skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async (t) => {
+	const root = await workspace(t);
+	execFileSync("git", ["init", "-q"], { cwd: root });
+	const file = join(root, "untracked");
+	await writeFile(file, "before");
+	const before = await snapshotWorkspace(root);
+	await chmod(file, 0);
+	await assert.rejects(snapshotWorkspace(root), { code: "EACCES" });
+	await assert.rejects(changedSince(before), { code: "EACCES" });
+});
+
+test("deleted files, replaced parents and dangling links retain distinct fingerprints", async (t) => {
+	const root = await workspace(t);
+	execFileSync("git", ["init", "-q"], { cwd: root });
+	const dir = join(root, "dir");
+	await mkdir(dir);
+	await writeFile(join(dir, "file"), "before");
+	await writeFile(join(root, "deleted"), "before");
+	const before = await snapshotWorkspace(root);
+	await unlink(join(root, "deleted"));
+	await rm(dir, { recursive: true });
+	await writeFile(dir, "after");
+	await symlink("missing", join(root, "link"));
+	const { changed, after } = await changedSince(before);
+	assert.deepEqual(changed, ["deleted", "dir", "dir/file", "link"]);
+	assert.equal(after.files.get("deleted")?.worktree, null);
+	assert.equal(after.files.get("dir/file")?.worktree, null);
+	assert.match(after.files.get("link")?.worktree ?? "", /^120000:/);
+});
+
 test("symlink fingerprints use link text even when both targets contain identical bytes", async (t) => {
 	const root = await workspace(t);
 	assert.equal((await runCommand("git", ["init", "-q"], root)).code, 0);
@@ -163,6 +195,9 @@ test("symlink aliases resolve to one write boundary", async (t) => {
 	await mkdir(join(root, "real"), { recursive: true });
 	await symlink(join(root, "real"), join(root, "alias"), "dir");
 	assert.equal(workerTasksConflict(writeTask(["alias/**"]), writeTask(["real/**"]), root), true);
+	const task = writeTask(["./alias/p?g/**/*.ts"]);
+	const files = ["real/pkg/new.ts", "real/pkg/lib/new.ts", "real/pkg/new.js", "real/other/new.ts"];
+	assert.deepEqual(filterChangedFilesToBoundary(task, root, files), ["real/pkg/new.ts", "real/pkg/lib/new.ts"]);
 });
 
 test("path boundaries preserve filename whitespace and distinguish dot names from parent traversal", async (t) => {

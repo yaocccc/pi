@@ -79,35 +79,62 @@ export function canonicalizePotentialPath(filePath: string): string | null {
 	}
 }
 
-/**
- * Convert allowedPaths to a conservative workspace-coordinate boundary.
- * A root-level or unsupported glob is deliberately unknown and conflicts with every writer.
- */
-export function declaredWriteBoundary(task: WorkerTask, baseCwd: string): WriteBoundary {
-	if (!WRITE_MODES.has(task.mode) || !task.allowedPaths?.length) return { unknown: true, ranges: [] };
-	let cwd: string;
-	try { cwd = resolveTaskCwd(baseCwd, task.cwd); }
-	catch { return { unknown: true, ranges: [] }; }
-	const ranges: WriteBoundary["ranges"] = [];
-	for (const rawPattern of task.allowedPaths) {
-		const pattern = rawPattern.replaceAll("\\", "/").replace(/^\.\/+/, "").replace(/\/+$/, "") || ".";
-		// globToRegExp only has defined semantics for * and ?. Treat other common
-		// glob syntax as unknown rather than claiming two tasks are independent.
-		if (/[\[\]{}]/.test(pattern)) return { unknown: true, ranges: [] };
-		const segments = pattern.split("/");
-		const wildcardIndex = segments.findIndex((segment) => /[*?]/.test(segment));
-		if (wildcardIndex === 0) return { unknown: true, ranges: [] };
-		const literal = wildcardIndex < 0;
-		const root = canonicalizePotentialPath(literal ? path.resolve(cwd, pattern) : path.resolve(cwd, ...segments.slice(0, wildcardIndex)));
-		if (!root) return { unknown: true, ranges: [] };
-		// This deliberately matches the write guard: a literal such as "src" only
-		// matches that exact path. Callers must declare "src/**" for its subtree.
-		ranges.push(literal ? { root, kind: "exact" } : { root, kind: "subtree", relativePattern: segments.slice(wildcardIndex).join("/") });
+type WriteRange = WriteBoundary["ranges"][number];
+
+/** Resolve only the literal prefix: an explicit alias is part of the scope,
+ * but a link below the first wildcard cannot extend it. */
+export function resolveWriteRange(
+	cwd: string,
+	rawPattern: string,
+	usage: "guard" | "boundary",
+): WriteRange | null {
+	let pattern = rawPattern.replaceAll("\\", "/");
+	if (usage === "boundary") {
+		pattern = pattern.replace(/^\.\/+/, "").replace(/\/+$/, "") || ".";
+		// Scheduling cannot prove independence for root globs or unsupported syntax.
+		if (/[\[\]{}]/.test(pattern)) return null;
 	}
-	return { unknown: false, ranges };
+	const segments = pattern.split("/");
+	const wildcard = segments.findIndex(segment => /[*?]/.test(segment));
+	if (usage === "boundary" && wildcard === 0) return null;
+	if (wildcard < 0) {
+		const root = canonicalizePotentialPath(usage === "boundary" ? path.resolve(cwd, pattern) : path.resolve(cwd, ...segments));
+		return root ? { root, kind: "exact" } : null;
+	}
+	const root = canonicalizePotentialPath(path.resolve(cwd, ...segments.slice(0, wildcard)));
+	return root ? { root, kind: "subtree", relativePattern: segments.slice(wildcard).join("/") } : null;
 }
 
-function rangesOverlap(left: WriteBoundary["ranges"][number], right: WriteBoundary["ranges"][number]): boolean {
+export function matchesWriteRange(range: WriteRange, candidate: string, usage: "guard" | "filter"): boolean {
+	if (range.kind === "exact") return range.root === candidate;
+	if (usage === "guard" && !isPathInside(range.root, candidate)) return false;
+	const relative = path.relative(range.root, candidate).replaceAll("\\", "/");
+	// Attribution excludes the subtree root, even if ** matches the empty string.
+	if (usage === "filter" && (!relative || relative.startsWith("../") || path.isAbsolute(relative))) return false;
+	return range.relativePattern !== undefined && globToRegExp(range.relativePattern).test(normalizeGlob(relative));
+}
+
+function resolvedWriteScope(task: WorkerTask, baseCwd: string) {
+	if (!WRITE_MODES.has(task.mode) || !task.allowedPaths?.length) return;
+	let cwd: string;
+	try { cwd = resolveTaskCwd(baseCwd, task.cwd); }
+	catch { return; }
+	const ranges: WriteRange[] = [];
+	for (const pattern of task.allowedPaths) {
+		const range = resolveWriteRange(cwd, pattern, "boundary");
+		if (!range) return;
+		ranges.push(range);
+	}
+	return { cwd, ranges };
+}
+
+/** An unknown boundary conflicts with every writer and cannot attribute changes. */
+export function declaredWriteBoundary(task: WorkerTask, baseCwd: string): WriteBoundary {
+	const scope = resolvedWriteScope(task, baseCwd);
+	return { unknown: !scope, ranges: scope?.ranges ?? [] };
+}
+
+function rangesOverlap(left: WriteRange, right: WriteRange): boolean {
 	// Scheduling is deliberately stricter than exact guard matching: changing an
 	// ancestor node can affect a declared descendant even when the literal path
 	// itself does not grant write access to the descendant.
@@ -129,20 +156,11 @@ export function workerTaskScopesConflict(left: WorkerTask, leftCwd: string, righ
 }
 
 export function filterChangedFilesToBoundary(task: WorkerTask, baseCwd: string, changedFiles: string[]): string[] {
-	const boundary = declaredWriteBoundary(task, baseCwd);
-	if (boundary.unknown) return [];
-	let cwd: string;
-	try { cwd = resolveTaskCwd(baseCwd, task.cwd); }
-	catch { return []; }
+	const scope = resolvedWriteScope(task, baseCwd);
+	if (!scope) return [];
 	return changedFiles.filter((file) => {
-		const candidate = canonicalizePotentialPath(path.resolve(cwd, file));
-		if (!candidate) return false;
-		return boundary.ranges.some((range) => {
-			if (range.kind === "exact") return range.root === candidate;
-			const relative = path.relative(range.root, candidate).replaceAll("\\", "/");
-			if (!relative || relative.startsWith("../") || path.isAbsolute(relative)) return false;
-			return range.relativePattern !== undefined && globToRegExp(range.relativePattern).test(normalizeGlob(relative));
-		});
+		const candidate = canonicalizePotentialPath(path.resolve(scope.cwd, file));
+		return candidate !== null && scope.ranges.some(range => matchesWriteRange(range, candidate, "filter"));
 	});
 }
 
@@ -329,15 +347,17 @@ export async function gitChangedPaths(gitRoot: string, signal?: AbortSignal): Pr
 
 export function fileHash(filePath: string): string | null {
 	try {
-		const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
-		if (!stat) return null;
+		const stat = fs.lstatSync(filePath);
 		// Git stores the link text, not its target's content, and only the owner
 		// executable bit is meaningful for regular-file modes.
 		if (stat.isSymbolicLink()) return `120000:${createHash("sha256").update(fs.readlinkSync(filePath, { encoding: "buffer" })).digest("hex")}`;
 		if (!stat.isFile()) return stat.isDirectory() ? "040000" : "special";
 		return `${stat.mode & 0o100 ? "100755" : "100644"}:${createHash("sha256").update(fs.readFileSync(filePath)).digest("hex")}`;
-	} catch {
-		return null;
+	} catch (error) {
+		// A deleted path may now have a regular file in place of a parent directory.
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT" || code === "ENOTDIR") return null;
+		throw error;
 	}
 }
 
@@ -384,10 +404,6 @@ async function readIndex(gitRoot: string, paths: string[], signal?: AbortSignal)
 		}
 	}
 	return index;
-}
-
-export async function indexHash(gitRoot: string, relativePath: string, signal?: AbortSignal): Promise<string | null> {
-	return (await readIndex(gitRoot, [relativePath], signal)).get(relativePath)!.hash || null;
 }
 
 export async function snapshotWorkspace(cwd: string, includePaths: Set<string> = new Set(), signal?: AbortSignal): Promise<WorkspaceSnapshot> {
