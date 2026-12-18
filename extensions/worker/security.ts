@@ -406,11 +406,19 @@ async function readIndex(gitRoot: string, paths: string[], signal?: AbortSignal)
 	return index;
 }
 
-export async function snapshotWorkspace(cwd: string, includePaths: Set<string> = new Set(), signal?: AbortSignal): Promise<WorkspaceSnapshot> {
+export async function snapshotWorkspace(
+	cwd: string,
+	includePaths: Set<string> = new Set(),
+	signal?: AbortSignal,
+	expectedGitRoot?: string,
+): Promise<WorkspaceSnapshot> {
 	throwIfAborted(signal, "工作区快照");
 	const rootResult = await runCommand("git", ["rev-parse", "--show-toplevel"], cwd, { maxBytes: 4096, signal });
 	if (rootResult.code !== 0) throw new Error("Worker 需要 Git 工作区以记录变更");
-	const gitRoot = fs.realpathSync(rootResult.stdout.toString("utf8").trim());
+	// On POSIX even a CR immediately before Git's final LF belongs to the path.
+	const terminator = process.platform === "win32" ? /\r?\n$/ : /\n$/;
+	const gitRoot = fs.realpathSync(rootResult.stdout.toString("utf8").replace(terminator, ""));
+	if (expectedGitRoot !== undefined && gitRoot !== expectedGitRoot) throw new Error("Git 工作区根目录已改变，无法验证变更");
 	const statusPaths = await gitChangedPaths(gitRoot, signal);
 	const paths = new Set(statusPaths);
 	for (const file of includePaths) paths.add(file);
@@ -429,7 +437,7 @@ export async function changedSince(before: WorkspaceSnapshot, signal?: AbortSign
 	throwIfAborted(signal, "工作区变更校验");
 	// Capture newly dirty paths and recheck previously dirty paths, including
 	// those now clean, against the same status enumeration.
-	const after = await snapshotWorkspace(before.cwd, before.statusPaths, signal);
+	const after = await snapshotWorkspace(before.cwd, before.statusPaths, signal, before.gitRoot);
 	const changed = new Set<string>();
 	for (const [relativePath, now] of after.files) {
 		throwIfAborted(signal, "工作区变更校验");

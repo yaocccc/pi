@@ -6,7 +6,7 @@ Capabilities own execution, authoritative validation, state, and persistence. Op
 
 ## Install the whole package
 
-Use your existing Pi installation and your own models/credentials. **Node 22.19+** is required. Complete extension regression uses repository SDK **1.5.0**; SoL-Pi also passes differential, session and strict type checks against installed global SDK **1.5.2**. Other SDK versions require revalidation.
+Use your existing Pi installation and your own models/credentials. **Node 22.19+** is required. The full extension suite and type checks passed offline with both the repository SDK **1.5.0** and an isolated copy using the installed global SDK **1.10.0**. Tests use repository dependencies by default. Revalidate other SDK versions.
 
 ```sh
 SRC=/path/to/repository/extensions

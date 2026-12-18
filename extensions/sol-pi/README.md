@@ -129,7 +129,7 @@ details 使用 nextOffset/eof；文本头为 next_offset/eof，eof=true 时停�
 
 [native-preparation.ts](extensions/online-context-compact/native-preparation.ts) 是 Pi 0.87.1 的 preparation-only 移植，已适配 1.0.2，并曾对 **1.0.4** 跑差分验证；保留 `sol-pi-occ-native-0.87.1` checkpoint 标记以恢复历史文件列表（[许可](extensions/online-context-compact/LICENSE.pi)）。使用活动分支投影，保留工具配对、split turns、旧摘要/累计文件；嵌套文件记录代表尝试，不保证写入成功。生产只用公开导入，测试可用私有比较 API；升级 SDK 须重新验证，仓库依赖的测试结果不能代替实际运行的全局 SDK 验收。
 
-默认 `npm test` 同时收集扩展 `.test.ts` 与 SoL `.test.mjs`；runner 不再以历史 1.0.4 精确版本断言阻止行为测试，原有准备算法差分与会话断言全部保留。当前完整 SoL 套件和严格类型检查已在仓库 SDK **1.5.0** 与全局 SDK **1.5.2** 上通过。排队跟进消息仅在来源可确认、内容与图片原样交付时重置已完成计划的预测；SDK 转换或省略图片时保守保留状态。测试覆盖有效 PNG 原样交付及 interactive/RPC 图片变形，未放宽来源或内容校验。这是离线 SDK 验收，不代表所有版本或真实模型验证。
+默认 `npm test` 同时收集扩展 `.test.ts` 与 SoL `.test.mjs`；runner 不再以历史 1.0.4 精确版本断言阻止行为测试，原有准备算法差分与会话断言全部保留。本次完整 SoL 套件和严格类型检查已在仓库 SDK **1.5.0** 与全局 SDK **1.10.0** 上通过。排队跟进消息仅在来源可确认、内容与图片原样交付时重置已完成计划的预测；SDK 转换或省略图片时保守保留状态。测试覆盖有效 PNG 原样交付及 interactive/RPC 图片变形，未放宽来源或内容校验。这是离线 SDK 验收，不代表所有版本或真实模型验证。
 
 ~~~sh
 # 从 agent 目录运行，使用已安装的仓库依赖

@@ -63,7 +63,7 @@ Adapters close their own surface on abort. A broken adapter cannot indefinitely 
 ## Third-party UI quick start (self-contained)
 
 ### Start and discover
-Requires Node 22.19+ and Pi 1.5.2. RPC exports structured messages by default without protocol environment variables; `pi-goui:*` is a historical protocol name and requires no specific frontend. Implement the questionnaire protocol below; standard-dialog-only clients need updating.
+The installation baseline is Node 22.19+ and Pi 1.5.2. Offline tests also passed with Pi 1.10.0. RPC exports structured messages by default without protocol environment variables; `pi-goui:*` is a historical protocol name and requires no specific frontend. Implement the questionnaire protocol below; standard-dialog-only clients need updating.
 
 This is a **tool-triggered interaction**, not an /ask_question command. You can send get_commands to discover adapter commands, but it does not list tools and must not be used to infer ask_question availability. When the tool actually runs, handle its standard extension_ui_request messages; otherwise keep the normal tool-result fallback. There is no remote ask-question.ask RPC method.
 

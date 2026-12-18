@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -86,6 +86,30 @@ test("nested snapshots compare paths entering and leaving Git status even with i
 	assert.deepEqual(after.statusPaths, new Set(["nested/two"]));
 	assert.deepEqual(changed, ["../one", "two"]);
 });
+
+test("final delta rejects a nested repository replacing the original Git root", async (t) => {
+	const root = await workspace(t);
+	const cwd = join(root, "sub");
+	await mkdir(cwd);
+	execFileSync("git", ["init", "-q"], { cwd: root });
+	const before = await snapshotWorkspace(cwd);
+	assert.equal(before.statusPaths.size, 0);
+	execFileSync("git", ["init", "-q"], { cwd });
+	await writeFile(join(cwd, "file.ts"), "changed");
+	await assert.rejects(changedSince(before), /Git 工作区根目录已改变/);
+});
+
+for (const suffix of [" ", "\t", "\n", "\r"]) {
+	test(`Git root preserves trailing ${JSON.stringify(suffix)} in snapshots and deltas`, { skip: process.platform === "win32" }, async (t) => {
+		const cwd = join(await workspace(t), `repo${suffix}`);
+		await mkdir(cwd);
+		execFileSync("git", ["init", "-q"], { cwd });
+		const before = await snapshotWorkspace(cwd);
+		assert.equal(before.gitRoot, await realpath(cwd));
+		await writeFile(join(cwd, "file.ts"), "changed");
+		assert.deepEqual((await changedSince(before)).changed, ["file.ts"]);
+	});
+}
 
 test("failed index lookup cannot masquerade as an untracked file", async (t) => {
 	const root = await workspace(t);

@@ -311,7 +311,12 @@ export async function readRecallChunk(
 
 		const available = fileStats.size - offset;
 		const buffer = Buffer.alloc(Math.min(available, limits.maxBytes + 4));
-		const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+		let filled = 0;
+		while (filled < buffer.length) {
+			const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, offset + filled);
+			if (bytesRead === 0) throw new Error("Stored observation content mismatch");
+			filled += bytesRead;
+		}
 		// Validate the actual read, including UTF-8 lookahead, before trusting
 		// any bytes for line limits, decoding or the next offset.
 		const { unit, offset: start } = seekPosition(observation, offset);
@@ -320,10 +325,10 @@ export async function readRecallChunk(
 		const skip = offset - start;
 		const encoded = Buffer.from(observation.text.slice(unit, unit + skip + buffer.length + 1));
 		const expected = encoded.subarray(skip, skip + buffer.length);
-		if (bytesRead !== buffer.length || !buffer.equals(expected)) {
+		if (!buffer.equals(expected)) {
 			throw new Error("Stored observation content mismatch");
 		}
-		let end = Math.min(bytesRead, limits.maxBytes);
+		let end = Math.min(buffer.length, limits.maxBytes);
 		let newlineCount = 0;
 
 		for (let index = 0; index < end; index += 1) {

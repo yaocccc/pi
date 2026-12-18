@@ -257,10 +257,10 @@ test("standalone pack and paged recall preserve UTF-8 data and stored message hi
   assert.equal(recalled, original);
 });
 
-async function storageFixture(t) {
+async function storageFixture(t, text = "archive\n".repeat(2048)) {
   const root = await mkdtemp(join(tmpdir(), "op-store-"));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const observation = createObservation(resultFixture("archive\n".repeat(2048)), root);
+  const observation = createObservation(resultFixture(text), root);
   const directory = dirname(observation.filePath);
   await fs.mkdir(directory, { recursive: true });
   return { observation, directory, file: observation.filePath };
@@ -498,6 +498,39 @@ test("pending calls still pack before their result is recorded; only recording a
   await assert.rejects(recall(), /Unknown observation id/);
   branch.push({ type: "message", message: pending });
   assert.equal((await recall()).details.id, observation.id);
+});
+
+test("recall fills short reads across UTF-8 pages but rejects premature EOF", async t => {
+  const text = "编🙂译ab".repeat(1024);
+  const { observation, file } = await storageFixture(t, text);
+  await ensureStored(observation);
+  const open = fs.open;
+  let stopEarly = false;
+  mockFs(t, "open", async (path, ...args) => {
+    const handle = await open(path, ...args);
+    if (path === file) {
+      const read = handle.read.bind(handle);
+      t.mock.method(handle, "read", (buffer, start, length, position) => {
+        if (stopEarly && start > 0) {
+          stopEarly = false;
+          return { bytesRead: 0, buffer };
+        }
+        return read(buffer, start, Math.min(length, 173), position);
+      });
+    }
+    return handle;
+  });
+  const pageAt = offset => readRecallChunk(observation, offset, { maxBytes: 4096, maxLines: 398 });
+  let result = "", offset = 0;
+  while (offset < observation.bytes) {
+    const page = await pageAt(offset);
+    assert.ok(page.nextOffset > offset);
+    result += page.text;
+    offset = page.nextOffset;
+  }
+  assert.equal(result, text);
+  stopEarly = true;
+  await assert.rejects(pageAt(0), /content mismatch/);
 });
 
 test("large UTF-8 seeks verify bounded windows, including lookahead, without encoding the prefix at EOF", async t => {
