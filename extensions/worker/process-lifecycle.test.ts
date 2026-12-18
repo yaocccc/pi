@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DEFAULT_OPTIONS } from "./config.ts";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { acquireSlot, beginWorkerShutdown, createWorkerOwner, executeTask, runPiWorker, type WorkerOwner } from "./process.ts";
 import { until } from "./fixtures/helpers.ts";
 import { gitChangedPaths, runCommand } from "./security.ts";
-import type { ChildProgress, Route, RoutingConfig, WorkerTask } from "./types.ts";
+import type { ChildProgress, Route, RoutingConfig, WorkerTask, WorkerUiTask } from "./types.ts";
 
 const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
@@ -54,6 +55,121 @@ test("standalone timeout and pre-spawn task timeout retain explicit sources with
 	assert.equal(early.timedOut, true); assert.equal(early.aborted, false);
 	assert.equal(early.termination?.source, "task_timeout");
 	assert.equal(owner.children.size, 0); assert.equal(owner.slots, 0);
+});
+
+function deltaFixture(t: TestContext, managedTimeout = true) {
+	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "worker-delta-"));
+	const owner = createWorkerOwner();
+	const controller = new AbortController();
+	const argv = process.argv[1];
+	t.after(() => {
+		process.argv[1] = argv;
+		beginWorkerShutdown(owner);
+		fs.rmSync(cwd, { recursive: true, force: true });
+	});
+	execFileSync("git", ["init", "--quiet", cwd]);
+	process.argv[1] = fixture;
+	const preset = { model: route.modelId, thinking: "high" as const };
+	const ctx = { cwd, modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "local", reasoning: true }] } } as any;
+	const execute = (objective: string, progress: (patch: Partial<WorkerUiTask>) => void) => executeTask(
+		{ mode: "executor", preset: "normal", sessionMode: "new", objective, allowedPaths: ["changed.txt"] },
+		{ ...DEFAULT_OPTIONS, normal: preset, deep: preset }, [], ctx, controller.signal, progress, undefined, managedTimeout, owner,
+	);
+	return { cwd, owner, controller, execute };
+}
+
+for (const source of ["batch_cancel", "task_timeout"]) {
+	test(`final Git delta retains changes after ${source} stops a running worker`, async (t) => {
+		const { cwd, controller, execute } = deltaFixture(t);
+		let ready = false;
+		const work = execute("hang", (patch) => {
+			ready ||= !!patch.activities?.some((activity) => activity.id === "tool:fixture-ready");
+		});
+		let result;
+		try {
+			await until(() => ready);
+			fs.writeFileSync(path.join(cwd, "changed.txt"), "edited before cancellation");
+		} finally {
+			controller.abort({ source });
+			result = await work;
+		}
+		assert.equal(result.status, "failed");
+		assert.equal(result.failure.category, source === "batch_cancel" ? "cancelled" : "timeout");
+		assert.equal(result.execution.cancelled, source === "batch_cancel");
+		assert.equal(result.execution.timed_out, source === "task_timeout");
+		assert.equal(result.execution.termination.source, source);
+		assert.deepEqual(result.changed_files, ["changed.txt"], JSON.stringify(result.risks));
+	});
+
+	test(`standalone ${source} during final validation fails without losing evidence`, async (t) => {
+		const { cwd, controller, execute } = deltaFixture(t, false);
+		const result = await execute("done", (patch) => {
+			if (patch.phaseCode !== "validating") return;
+			fs.writeFileSync(path.join(cwd, "changed.txt"), "edited");
+			queueMicrotask(() => controller.abort({ source }));
+		});
+		assert.equal(result.status, "failed");
+		assert.equal(result.failure.category, source === "batch_cancel" ? "cancelled" : "timeout");
+		assert.equal(result.execution.cancelled, source === "batch_cancel");
+		assert.equal(result.execution.timed_out, source === "task_timeout");
+		assert.equal(result.execution.exit_code, 0);
+		assert.equal(result.execution.termination, undefined);
+		assert.deepEqual(result.changed_files, ["changed.txt"]);
+	});
+}
+
+test("final Git delta survives cancellation during validation", async (t) => {
+	const { cwd, controller, execute } = deltaFixture(t);
+	const result = await execute("done", (patch) => {
+		if (patch.phaseCode !== "validating") return;
+		fs.writeFileSync(path.join(cwd, "changed.txt"), "edited");
+		queueMicrotask(() => controller.abort({ source: "batch_cancel" }));
+	});
+	assert.equal(controller.signal.aborted, true);
+	assert.deepEqual(result.changed_files, ["changed.txt"]);
+});
+
+test("late cancellation bounds a stalled final Git delta and awaits cleanup", { timeout: 8_000, skip: process.platform === "win32" }, async (t) => {
+	const { cwd, controller, execute } = deltaFixture(t);
+	const oldPath = process.env.PATH;
+	t.after(() => {
+		if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
+	});
+	const result = await execute("done", (patch) => {
+		if (patch.phaseCode !== "validating") return;
+		fs.writeFileSync(path.join(cwd, "git"), `#!${process.execPath}
+			require("node:fs").writeFileSync("git.pid", String(process.pid));
+			setInterval(() => {}, 1000);
+		`, { mode: 0o700 });
+		process.env.PATH = `${cwd}${path.delimiter}${oldPath ?? ""}`;
+		queueMicrotask(() => controller.abort({ source: "task_timeout" }));
+	});
+	assert.match(result.risks.join("\n"), /未能校验最终 Git delta：命令 git 已取消/);
+	const pid = Number(fs.readFileSync(path.join(cwd, "git.pid"), "utf8"));
+	assert.equal(processRunning(pid), false);
+});
+
+test("shutdown from another module instance interrupts in-flight final Git delta and reports missing evidence", async (t) => {
+	const other = await import(new URL("./process.ts?shutdown", import.meta.url).href);
+	assert.notEqual(other.beginWorkerShutdown, beginWorkerShutdown);
+	const { owner, execute } = deltaFixture(t);
+	const result = await execute("done", (patch) => {
+		// The first Git command starts synchronously before this microtask runs.
+		if (patch.phaseCode === "validating") queueMicrotask(() => other.beginWorkerShutdown(owner));
+	});
+	assert.equal(result.status, "failed");
+	assert.equal(result.failure.category, "workspace_delta");
+	assert.match(result.risks.join("\n"), /未能校验最终 Git delta：命令 git 已取消/);
+});
+
+test("final Git delta reports unavailable evidence when the workspace stops being a repository", async (t) => {
+	const { cwd, execute } = deltaFixture(t);
+	const result = await execute("done", (patch) => {
+		if (patch.phaseCode === "validating") fs.renameSync(path.join(cwd, ".git"), path.join(cwd, ".git-disabled"));
+	});
+	assert.equal(result.status, "failed");
+	assert.equal(result.failure.category, "workspace_delta");
+	assert.match(result.risks.join("\n"), /未能校验最终 Git delta：Worker 需要 Git 工作区/);
 });
 
 test("raw onProgress throws throughout cancellation cannot suppress SIGKILL escalation or settlement", { timeout: 8_000 }, async () => {

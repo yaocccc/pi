@@ -25,6 +25,7 @@ export interface WorkerOwner {
 	readonly waiters: Array<() => void>;
 	slots: number;
 	closed: boolean;
+	shutdown?: AbortController;
 }
 export function createWorkerOwner(): WorkerOwner {
 	return { id: randomUUID(), children: new Set(), stops: new Map(), waiters: [], slots: 0, closed: false };
@@ -41,6 +42,7 @@ if (!globals[exitKey]) {
 }
 const exitOwners = globals[exitKey].owners;
 const defaultOwner = createWorkerOwner();
+const CANCELLED_DELTA_GRACE_MS = 2_000;
 function forgetChild(owner: WorkerOwner, child: ChildProcess) {
 	owner.children.delete(child);
 	owner.stops.delete(child);
@@ -290,7 +292,7 @@ export async function runPiWorker(
 			};
 			const abortHandler = () => terminate("abort");
 			owner.stops.set(child, () => terminate("owner_shutdown"));
-			// Managed calls use the runtime's fixed total task deadline (including Git checks).
+			// The runtime deadline cancels managed work; final Git evidence gets a separate grace period.
 			// Standalone callers retain the independent process deadline by default.
 			if (!control?.managedTimeout) timeout = setTimeout(() => terminate("timeout"), Math.max(1, deadline - Date.now()));
 			if (signal?.aborted) abortHandler(); else signal?.addEventListener("abort", abortHandler, { once: true });
@@ -396,6 +398,24 @@ export function failureDetails(category: string, reason: string) {
 	};
 }
 
+async function finalDelta(before: WorkspaceSnapshot, owner: WorkerOwner, signal: AbortSignal | undefined, child: ChildResult) {
+	if (owner.closed) throw new Error("Worker 会话已关闭");
+	const shutdown = owner.shutdown ??= new AbortController();
+	// Normal checks retain only the per-command Git timeouts. Cancellation starts
+	// one grace period for the whole delta, but shutdown interrupts it immediately.
+	const grace = new AbortController();
+	let timer: NodeJS.Timeout | undefined;
+	const onCancel = () => { timer = setTimeout(() => grace.abort(), CANCELLED_DELTA_GRACE_MS).unref(); };
+	if (signal?.aborted || child.aborted || child.timedOut) onCancel();
+	else signal?.addEventListener("abort", onCancel, { once: true });
+	try {
+		return await changedSince(before, AbortSignal.any([shutdown.signal, grace.signal]));
+	} finally {
+		clearTimeout(timer);
+		signal?.removeEventListener("abort", onCancel);
+	}
+}
+
 export async function executeTask(task: WorkerTask, config: RoutingConfig, warnings: string[], ctx: ExtensionContext, signal: AbortSignal | undefined, onProgress?: (patch: Partial<WorkerUiTask>) => void, hadConcurrentWriter: () => boolean = () => false, managedTimeout = false, owner: WorkerOwner = defaultOwner, sessionSnapshot?: WorkerSessionSnapshot): Promise<Record<string, any>> {
 	const cwd = resolveTaskCwd(ctx.cwd, task.cwd);
 	const report = (patch: Partial<WorkerUiTask>) => present(() => onProgress?.(patch));
@@ -437,7 +457,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	const parsed = parseStructuredResult(child.assistantText);
 	let delta = { changed: [] as string[] };
 	let deltaError: string | undefined;
-	try { delta = await changedSince(before, signal); }
+	try { delta = await finalDelta(before, owner, signal, child); }
 	catch (error) { deltaError = `未能校验最终 Git delta：${error instanceof Error ? error.message : String(error)}`; }
 	// Evaluate overlap after the snapshot delta: the scheduler mutates this
 	// execution context when a sibling starts after this task.
@@ -453,13 +473,21 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	if (child.aborted || child.timedOut || child.exitCode !== 0 || child.errorMessage || !parsed || actualMismatch) status = isBlockedFailure(child) ? "blocked" : "failed";
 	if (actualMismatch) risks.push(`实际模型 ${actualModel} 与请求 ${route.modelId} 不一致`);
 	if (child.truncated) risks.push("Worker 事件输出超过上限，已截断");
-	const summary = Array.isArray(parsed?.summary) ? parsed.summary : [child.aborted ? "Worker 已取消" : child.timedOut ? "Worker 超时" : child.errorMessage || child.stderr || "Worker 未返回可解析 JSON"];
+	// Managed tasks apply late cancellation in runtime.finish. A standalone task
+	// can still be cancelled during validation without terminating its child.
+	let { aborted: cancelled, timedOut } = child;
+	if (!managedTimeout && signal?.aborted && !child.termination && child.exitCode === 0 && !child.errorMessage) {
+		status = "failed";
+		timedOut = terminationSource(signal) === "task_timeout";
+		cancelled = !timedOut;
+	}
+	const summary = Array.isArray(parsed?.summary) ? parsed.summary : [cancelled ? "Worker 已取消" : timedOut ? "Worker 超时" : child.errorMessage || child.stderr || "Worker 未返回可解析 JSON"];
 	let failure: ReturnType<typeof failureDetails> | undefined;
 	if (status !== "completed") {
 		const failed = (category: string, reason?: string) =>
 			failureDetails(category, reason ?? String(child.errorMessage ?? summary[0] ?? child.stderr ?? "Worker 执行失败"));
-		if (child.aborted) failure = failed("cancelled", child.errorMessage ?? "Worker 已取消");
-		else if (child.timedOut) failure = failed("timeout", child.errorMessage ?? "Worker 超时");
+		if (cancelled) failure = failed("cancelled", child.errorMessage ?? "Worker 已取消");
+		else if (timedOut) failure = failed("timeout", child.errorMessage ?? "Worker 超时");
 		else if (actualMismatch) failure = failed("model_mismatch", `实际模型与请求不一致: ${actualModel}`);
 		else if (status === "blocked") failure = failed("worker_blocked");
 		else if (child.truncated) failure = failed("protocol_output_limit");
@@ -472,7 +500,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	return {
 		status,
 		transcript: child.transcript,
-		execution: { ...baseExecution(task, route, 1, warnings), actual_model_id: actualModel, actual_thinking: route.thinking, usage: child.usage, exit_code: child.exitCode, timed_out: child.timedOut, cancelled: child.aborted, termination: child.termination },
+		execution: { ...baseExecution(task, route, 1, warnings), actual_model_id: actualModel, actual_thinking: route.thinking, usage: child.usage, exit_code: child.exitCode, timed_out: timedOut, cancelled, termination: child.termination },
 		failure,
 		summary,
 		changed_files: attribution.changedFiles,
@@ -488,6 +516,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 export function beginWorkerShutdown(owner: WorkerOwner = defaultOwner): void {
 	if (owner.closed) return;
 	owner.closed = true;
+	owner.shutdown?.abort();
 	for (const waiter of [...owner.waiters]) waiter();
 	for (const stop of owner.stops.values()) stop();
 }
