@@ -322,7 +322,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				execute: async (running) => {
 					const uiTask = uiDetails.tasks[running.index];
 					uiTask.startedAt = Date.now();
-					const item = await services.executeTask(running.task, loaded.config, loaded.warnings, ctx, running.controller.signal, (patch) => {
+					const run = () => services.executeTask(running.task, loaded.config, loaded.warnings, ctx, running.controller.signal, (patch) => {
 						Object.assign(uiTask, patch);
 						emitTaskUsage(uiTask);
 						owner.changed();
@@ -331,10 +331,23 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 							return onUpdate(respond(`${running.task.mode} ${details.tasks[running.index].phase}`, details));
 						});
 					}, () => running.overlappedWriter, true, invocationSession.processes, running.task.sessionMode === "fork" ? sessionSnapshot : undefined);
+					let item: Record<string, any>;
+					let threw = false;
+					try {
+						item = await run();
+					} catch (error) {
+						threw = true;
+						item = { status: "failed", summary: [error instanceof Error ? error.message : String(error)] };
+					}
 					// Preserve the host-produced locator even when no progress callback ran.
 					if (item.transcript) uiTask.transcript = { ...item.transcript };
 					const sanitized = sanitizeStructuredValue(item) as Record<string, any>;
 					const compact = compactWorkerResult(sanitized);
+					if (threw) {
+						// Keep the runtime fallback shape without undefined metadata keys.
+						const { execution, failure, ...result } = compact;
+						return result;
+					}
 					// Fill UI metadata from the unpruned execution, never from a model-facing copy.
 					const { execution } = sanitized;
 					if (execution && typeof execution === "object") {

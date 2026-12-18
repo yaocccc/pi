@@ -245,6 +245,39 @@ test("registered Worker redacts token credentials while preserving numeric count
 	} finally { await h.close(); }
 });
 
+test("thrown and rejected task errors are sanitized and compacted before batch presentation", async () => {
+	const error = new Error(`\x1b[31mfailed\x1b[0m password=测试凭据 ${"detail ".repeat(500)}`);
+	const h = harness(({ objective }) => {
+		if (objective === "throw") throw error;
+		if (objective === "reject") return Promise.reject(error);
+		return Promise.resolve(complete);
+	});
+	try {
+		const response = await h.call({ tasks: [{ ...task, objective: "throw" }, { ...task, objective: "reject" }, task] });
+		const model = payload(response);
+		assert.equal(model.status, "partial");
+		assert.deepEqual(response.details.payload, model);
+		assert.deepEqual(model.result.results[2], complete);
+		assert.deepEqual(response.details.tasks[2].result, compactWorkerResult(complete));
+		for (const index of [0, 1]) {
+			const result = model.result.results[index];
+			const ui = response.details.tasks[index];
+			assert.equal(ui.status, "failed");
+			assert.equal(result.status, "failed");
+			assert.ok(result.summary[0].startsWith("failed password=[已隐藏] detail "));
+			assert.ok(Buffer.byteLength(result.summary[0]) <= 768);
+			assert.equal(result.truncated, true);
+			assert.ok(result.omitted["summary.bytes"] > 0);
+			assert.deepEqual(Object.keys(result).sort(), ["omitted", "status", "summary", "truncated"]);
+			assert.deepEqual(ui.result, {
+				...result, changed_files: [], validation: [], acceptance: [], findings: [],
+				risks: [], out_of_scope: [], recommended_next_action: [],
+			});
+		}
+		assert.doesNotMatch(JSON.stringify(response), /测试凭据|\\u001b/);
+	} finally { await h.close(); }
+});
+
 test("title survives schema, execution and UI snapshots without replacing objective", async (t) => {
 	const titled = { ...task, title: "Inspect task cards" };
 	const h = completingHarness(t, async (received) => {
