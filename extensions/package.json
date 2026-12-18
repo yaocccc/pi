@@ -22,6 +22,7 @@
       "./autoname/index.ts",
       "./codex-fast/index.ts",
       "./filter-output/index.ts",
+      "./persistent-reasoning/index.ts",
       "./sol-pi/index.ts",
       "./worker/index.ts",
       "./pi-ui/index.ts"

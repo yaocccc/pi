@@ -52,6 +52,7 @@ Third-party frontends may omit native presentation, but the current structured R
 | ask-question | Agent tool `ask_question`; queueing, cancellation, answer validation | [Questionnaires](ask-question/README_EN.md) |
 | worker | Agent tool `worker`; UI command `/worker_settings` | [Scheduling, settings, read-only recordings](worker/README_EN.md) |
 | codex-fast | UI command `/codex-fast`; backend tier policy and persistence | [Fast / Ultrafast](codex-fast/README_EN.md) |
+| persistent-reasoning | Maps GPT-6.3 Astra `max` to 24h Persistent Reasoning; no extra UI | [Scope and restoring ordinary max](persistent-reasoning/README_EN.md) |
 | sol-pi | `obs_recall`, `update_plan`; archives and online compaction | [Configuration, protocol, compatibility](sol-pi/README_EN.md) |
 | autoname | Automatic primary-session names; may make extra model requests | [Naming policy](autoname/README_EN.md) |
 | filter-output | Heuristic sensitive-data filtering of successful tool results | [Scope and limitations](filter-output/README_EN.md) |

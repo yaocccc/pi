@@ -12,6 +12,8 @@ Personal [Pi Coding Agent](https://pi.dev) configuration and optional extensions
 
 Native Pi's `/reload` reloads extensions; when using an RPC frontend, extension changes require restarting the backend.
 
+With [persistent-reasoning](extensions/persistent-reasoning/README_EN.md) loaded, GPT-6.3 Astra `max` uses Persistent Reasoning (up to 24 hours) instead of fixed effort. Other models are unchanged.
+
 ## Documentation
 
 | Need | Guide |

@@ -12,6 +12,8 @@
 
 原生 Pi 的 `/reload` 重载扩展；通过 RPC 前端使用时，扩展变更需重启后端。
 
+加载 [persistent-reasoning](extensions/persistent-reasoning/README.md) 后，GPT-6.3 Astra 的 `max` 使用 Persistent Reasoning（最长 24 小时），不再是固定推理强度。其他模型不变。
+
 ## 文档入口
 
 | 需要 | 文档 |
