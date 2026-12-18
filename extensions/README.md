@@ -64,7 +64,7 @@ extensions/pi-ui/<模块>/   → <目标>/ui/<模块>/
 
 - 更新本地源码后重新 `npm ci --prefix "$SRC"`；原生 Pi 使用 `/reload`，RPC 前端需重启后端。
 - 整包用 `pi remove "$SRC"` 注销；显式入口/复制安装则移除对应设置与 UI 注册。配置、记录和归档不会因此自动清除，按模块说明另行处理。
-- [shared/](shared/) 和 [pi-ui/shared/](pi-ui/shared/) 只提供维护模板、类型聚合与兼容 helper，没有独立入口。修改可移植 helper 后运行 `npm --prefix extensions run sync:portable` 并核对 diff；消费者无需运行它。
+- [shared/](shared/) 和 [pi-ui/shared/](pi-ui/shared/) 只提供维护模板、类型聚合与兼容 helper，没有独立入口。各模块的 `capabilities.ts` 和 UI 的 `support.ts` 仅打包所需部分，不保证导出模板的全部接口。修改可移植 helper 后运行 `npm --prefix extensions run sync:portable` 并核对 diff；消费者无需运行它。
 - 只维护本总览、能力模块和 pi-ui 的双语 README，不再为共享目录或 UI 子目录复制说明。技能与角色提示词是运行资源，不能当重复文档删除。
 
 从仓库根验证：

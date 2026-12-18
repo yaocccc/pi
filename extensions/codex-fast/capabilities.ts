@@ -24,23 +24,10 @@ export function getCapability<T>(pi: Host, name: string): T | undefined {
 	return value;
 }
 
+// Portable: activity queries
 const ACTIVITY_CHANNEL = "pi:session:activity:v1";
 export interface SessionActivity { name: string; reason?: string }
 interface ActivityQuery { report(activity: SessionActivity): void }
-
-/** Observe detached work without cancelling it or starting a new agent turn.
- * Providers keep reporting activity through asynchronous cancellation/cleanup. */
-export function registerSessionActivity(pi: Host, name: string, reason: () => string | undefined): () => void {
-	const unavailable = "activity could not be confirmed";
-	return pi.events.on(ACTIVITY_CHANNEL, (data) => {
-		const activity: SessionActivity = { name };
-		try {
-			const value = reason();
-			if (value !== undefined) activity.reason = typeof value === "string" && value.trim() ? value.slice(0, 512) : unavailable;
-		} catch { activity.reason = unavailable; }
-		(data as ActivityQuery).report(activity);
-	});
-}
 
 export function sessionActivities(pi: Host): SessionActivity[] {
 	const activities: SessionActivity[] = [];

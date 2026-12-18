@@ -1,13 +1,17 @@
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { getCapability, registerCapability } from "../../shared/capabilities.ts";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 /** RPC uses structured UI by default; historical wire names remain compatible. */
 export const supportsStructuredUI = (ctx: ExtensionContext): boolean =>
 	ctx.mode === "rpc";
 
+// Portable: structured events
 export function emitStructuredEvent(ctx: ExtensionContext, name: string, data: Record<string, unknown>): void {
 	if (ctx.hasUI && supportsStructuredUI(ctx)) ctx.ui.notify(`pi-goui:event:v1:${JSON.stringify({ name, data })}`, "info");
 }
+
+// Portable: fact subscriptions
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { getCapability, registerCapability } from "../../shared/capabilities.ts";
 
 type Fact = { name: string; data: Record<string, unknown> };
 type Notice = { message: string; level: "info" | "warning" | "error" };

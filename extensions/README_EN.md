@@ -64,7 +64,7 @@ Each capability guide owns its usage, configuration, and wire examples; no rever
 
 - After updating local source, rerun `npm ci --prefix "$SRC"`. Use `/reload` in native Pi or restart the backend of an RPC frontend.
 - Unregister the whole package with `pi remove "$SRC"`; for explicit/copy installations, remove the relevant settings and UI registration. Configuration, recordings, and archives require separate cleanup as documented by each module.
-- [shared/](shared/) and [pi-ui/shared/](pi-ui/shared/) contain maintenance templates, type aggregation, and compatibility helpers, not standalone entries. After changing portable helpers, run `npm --prefix extensions run sync:portable` and inspect the diff; consumers do not run it.
+- [shared/](shared/) and [pi-ui/shared/](pi-ui/shared/) contain maintenance templates, type aggregation, and compatibility helpers, not standalone entries. Each module’s `capabilities.ts` and UI `support.ts` bundle only the sections it needs, not necessarily every template export. After changing portable helpers, run `npm --prefix extensions run sync:portable` and inspect the diff; consumers do not run it.
 - Maintain bilingual READMEs only for this overview, capabilities, and pi-ui—not duplicate guides in shared or UI subdirectories. Skills and role prompts are runtime resources, not disposable duplicate documentation.
 
 Verify from the repository root:

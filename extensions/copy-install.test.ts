@@ -37,7 +37,9 @@ test("runtime imports stay inside each capability/UI copy pair", () => {
 			};
 			walk(source);
 		};
-		for (const dir of allowed) visit(join(dir, "index.ts"));
+		visit(join(allowed[0], "index.ts"));
+		for (const path of seen) assert.ok(path.startsWith(allowed[0] + "/"), `${name} needs UI when copied alone: ${path}`);
+		visit(join(allowed[1], "index.ts"));
 	}
 });
 
@@ -81,7 +83,7 @@ export default function(pi) {
  }});
 }
 `);
-		const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent };
+		const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" };
 		for (const key of ["PATH", "SystemRoot", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TERM"]) if (process.env[key] !== undefined) env[key] = process.env[key];
 		const args = [cli, "--mode", "rpc", "--no-session", "--no-extensions", ...selected.flatMap(name => ["-e", join(target, name, "index.ts")]), "-e", join(target, "my-ui.ts"), "-e", join(target, "probe.ts")];
 		const child = spawn(process.execPath, args, { cwd, env, stdio: "pipe" });
@@ -119,11 +121,16 @@ export default function(pi) {
 				assert.equal(lines.filter(value => value.message?.startsWith("pi-goui:event:v1:") && JSON.parse(value.message.slice("pi-goui:event:v1:".length)).name === event).length, selected.includes(name) ? 1 : 0);
 			}
 			await wait(value => value.type === "response" && value.id === "probe");
-			for (const [name, method, params] of [["codex-fast", "codex-fast.get", {}], ["worker", "worker.transcript", {}]] as const) {
+			for (const [name, method, params] of [
+				["codex-fast", "codex-fast.get", {}],
+				["codex-fast", "session.activity", {}],
+				["worker", "worker.transcript", {}],
+			] as const) {
 				if (!selected.includes(name)) continue;
 				send({ id: method, type: "prompt", message: "/pi-ui-rpc " + JSON.stringify({ id: method, method, params }) });
 				const response = JSON.parse((await wait(value => value.message?.startsWith("pi-ui:rpc:v1:") && JSON.parse(value.message.slice("pi-ui:rpc:v1:".length)).id === method)).message.slice("pi-ui:rpc:v1:".length));
-				if (name === "codex-fast") assert.equal(response.result.level, "normal");
+				if (method === "session.activity") assert.deepEqual(response.result, { version: 1, idle: true, reasons: [] });
+				else if (name === "codex-fast") assert.equal(response.result.level, "normal");
 				else assert.equal(response.error.code, "invalid-transcript");
 				await wait(value => value.type === "response" && value.id === method);
 			}
