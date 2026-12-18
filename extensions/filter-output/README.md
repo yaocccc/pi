@@ -31,8 +31,10 @@ export default function (pi: ExtensionAPI) {
 
 ## 过滤范围与局限
 
-- read 命中 .env/.env.*、.dev.vars*、secret(s).json/yaml/yml/toml 或 credentials 前缀文件名时，整个 content 替换为安全占位文本并发布 filter.redacted 事实；不保留原行结构。读取 .env.example 不整体隐藏，但仍执行文本脱敏；并非所有 example 后缀都豁免整体隐藏。
+- read 路径支持 `/` 和 `\` 分隔符。命中 .env/.env.*、.dev.vars*、secret(s).json/yaml/yml/toml 或 credentials 前缀文件名时，整个 content 替换为安全占位文本并发布 filter.redacted 事实；不保留原行结构。读取 .env.example 不整体隐藏，但仍执行文本脱敏；并非所有 example 后缀都豁免整体隐藏。
 - 所有工具结果（包括失败结果、普通 read、bash 及其他工具）的 text block 使用启发式规则，覆盖部分密钥前缀、token/password 赋值、数据库凭据、私钥等。非 text block 原样保留；只有实际替换才返回新结果，此路径不发布专用事实。
+- 前缀规则包括 `sk-proj-`、`sk-svcacct-` 和 `github_pat_`。普通 JSON 中双引号包围的 `api_key`（含 `apiKey`、`api-key`）及 `secret`、`token`、`password`、`passwd`、`pwd` 字符串字段也会按长度过滤（API 密钥至少 20 个字符，其他至少 8 个），保留字段名、引号和分隔符。
+- MongoDB（含 +srv）、PostgreSQL、MySQL 和 Redis 连接串只在同一行的 `用户:密码@主机` 部分匹配密码，不跨越路径、查询串或片段查找 `@`。凭据中的空白和 `/`、`?`、`#`、`@` 等分隔符应使用百分号编码。
 - 工具结果中的完整 64 位十六进制值（裸值或带 0x/0X 前缀，大小写均匹配）一律替换为 [WEB3_PRIVATE_KEY_REDACTED]，不以字段名区分。由于仅凭外形无法区分私钥，本策略有意同时遮蔽交易/区块哈希、topic、bytes32、SHA-256 等公开值。仅用户发送的消息原封不动传送：扩展只注册 tool_result，不处理或改写用户消息；工具再次输出用户提供的值时，仍按工具结果脱敏。
 - 不保证覆盖未知格式、图片或非文本数据，也可能误判普通文本。原始数据可能仍在磁盘、归档或其他日志中；不能替代授权、访问控制、密钥轮换或人工审查。
 

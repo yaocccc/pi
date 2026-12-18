@@ -73,13 +73,70 @@ test('tool_result masks explicitly private hex keys, including JSON, and adjacen
 
 test('tool_result masks database passwords while retaining the URI address and separators', async () => {
     const filter = setup();
-    // MongoDB/PostgreSQL use three capture groups; MySQL/Redis use two.
-    for (const scheme of ['mysql', 'redis', 'mongodb', 'postgresql', 'postgres']) {
+    for (const scheme of ['mysql', 'redis', 'mongodb', 'MongoDB+srv', 'postgresql', 'postgres']) {
         const input = `${scheme}://user:fixture-password@localhost:6379/0?option=yes`;
         const output = await filter(input);
         assert.equal(output.text, `${scheme}://user:[REDACTED]@localhost:6379/0?option=yes`);
         assert.ok(!output.text.includes('$3'));
     }
+    const prefix = 'postgres://user%40tenant:';
+    assert.equal((await filter(`${prefix}p:a%2Fs%23s%3F!$&'()*+,;=@host`)).text, `${prefix}[REDACTED]@host`);
+});
+
+test('unauthenticated database URLs stop at the authority, not a later @', async () => {
+    const filter = setup();
+    const text = [
+        'redis://localhost:6379\r\nkeep this line: user@example.test',
+        'mysql://host postgres://host:5432 contact@example.test',
+        'mongodb://host:27017/mail@example.test',
+        'redis://host:6379?user=a@b mysql://host:123#owner@example.test',
+        '{"uri":"mysql://host:123","email":"name@example.test"}',
+    ].join('\n');
+    assert.equal((await filter(text)).result, undefined);
+    assert.equal((await filter(`${text}\nredis://user:test@host`)).text, `${text}\nredis://user:[REDACTED]@host`);
+});
+
+test('project, service-account and fine-grained tokens are masked in full', async () => {
+    const filter = setup();
+    const body = 'X'.repeat(22);
+    const tokens = [`sk-proj-${body}_A-${body}-`, `sk-svcacct-${body}-${body}_`, `github_pat_${body}_${body}`];
+    assert.equal((await filter(tokens.join(' '))).text,
+        '[OPENAI_KEY_REDACTED] [OPENAI_KEY_REDACTED] [GITHUB_TOKEN_REDACTED]');
+    for (const embedded of [hex, tokens[2]]) {
+        assert.equal((await filter(`sk-proj-head-${embedded}-suffix`)).text, '[OPENAI_KEY_REDACTED]');
+    }
+    for (const token of tokens) {
+        assert.equal((await filter(`api_key=prefix-${token}-suffix`)).text, 'api_key=[REDACTED]');
+    }
+    assert.equal((await filter(`sk-proj-short github_pat_short id_sk-proj-${body}`)).result, undefined);
+});
+
+test('JSON assignments mask complete escaped strings without consuming adjacent fields', async () => {
+    const filter = setup();
+    const data = {
+        apiKey: `sk-proj-${'z'.repeat(22)}:extra`, 'api-key': 'x'.repeat(20),
+        token: 'password=fixture-value', password: 'before "quote" \\ after',
+        secret: `0x${hex}`, pwd: 'short', count: 3,
+    };
+    const expected = {
+        apiKey: '[REDACTED]', 'api-key': '[REDACTED]', token: '[REDACTED]', password: '[REDACTED]',
+        secret: '[WEB3_PRIVATE_KEY_REDACTED]', pwd: 'short', count: 3,
+    };
+    const output = await filter(JSON.stringify(data, null, 2));
+    assert.equal(output.text, JSON.stringify(expected, null, 2));
+    assert.equal((await filter(output.text)).result, undefined);
+});
+
+test('Windows sensitive paths hide only successful reads and keep the original path', async () => {
+    const filter = setup();
+    for (const name of ['.env', '.env.local', '.dev.vars.test', 'secret.yml', 'credentials.json']) {
+        const path = `C:\\fixtures\\${name}`;
+        const read = { toolName: 'read', input: { path } };
+        assert.equal((await filter('fixture', read)).text, `[Contents of ${path} redacted for security]`);
+        assert.equal((await filter('fixture', { ...read, isError: true })).result, undefined);
+    }
+    const path = 'C:\\fixtures\\.env.example';
+    assert.equal((await filter(hex, { toolName: 'read', input: { path } })).text, '[WEB3_PRIVATE_KEY_REDACTED]');
 });
 
 test('tool_result keeps representative token, password and PEM protections, including failed results', async () => {
@@ -95,6 +152,16 @@ test('tool_result keeps representative token, password and PEM protections, incl
     }
     assert.ok(output.text.includes('[PRIVATE_KEY_REDACTED]'));
     assert.equal((await filter(text, { isError: true })).text, output.text);
+});
+
+test('unmatched PEM headers do not suppress later complete blocks of other types', async () => {
+    const filter = setup();
+    const incomplete = '-----BEGIN RSA PRIVATE KEY-----\n'.repeat(32);
+    const blocks = ['EC ', 'OPENSSH ', ''].map(type =>
+        `-----BEGIN ${type}PRIVATE KEY-----\nfixture\n-----END ${type}PRIVATE KEY-----`);
+    assert.equal((await filter(incomplete)).result, undefined);
+    assert.equal((await filter(incomplete + blocks.join(' '))).text,
+        incomplete + blocks.map(() => '[PRIVATE_KEY_REDACTED]').join(' '));
 });
 
 test('hex protection applies to failed tools and example files without hiding the entire example', async () => {
