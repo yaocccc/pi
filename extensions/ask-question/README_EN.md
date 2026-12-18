@@ -56,7 +56,7 @@ Discover `ask-question:v1` with `getCapability(pi, ASK_QUESTION_SERVICE)` from `
 - `pending()` includes active and queued requests.
 - `ask-question:pending` publishes counts, never answers; waiting does not extend task deadlines.
 - Register `ask-question.interaction:v1` with `supports(context)` and `ask(request)`; it receives a defensive copy of normalized questions and a cancellation signal.
-- Submissions must specify completion, selected answers and custom-input provenance; the capability revalidates rather than trusting the UI.
+- Submit one answer per question in order, specifying completion, selected answers and custom-input provenance. The capability checks every submission and rejects sparse arrays in `answers`, `answers[i].answers` or `answers[i].customAnswers`.
 
 Adapters close their own surface on abort. A broken adapter cannot indefinitely hold pending state or shutdown open. Drafts are not consent. Native and RPC transports live in pi-ui; retain all files in both copied directories.
 

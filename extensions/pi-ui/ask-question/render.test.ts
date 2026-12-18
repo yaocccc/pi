@@ -102,7 +102,8 @@ test('narrow panel widths stay bounded, including wide graphemes and resize', as
     const h = harness({ question: '中文👩‍💻 question', options: ['A'] });
     try {
         const view = await h.open();
-        for (const width of [0, 1, 2, 3, 4, 8, 30, 2, 30]) {
+        // 1 ↔ 3 and 2 ↔ 4 keep the inner width but change the cached heading's borders.
+        for (const width of [0, 1, 3, 1, 2, 4, 2, 3, 4, 8, 30, 2, 30]) {
             const lines = view.render(width);
             assert.ok(lines.every((line: string) => visibleWidth(line) <= width));
             if (width >= 3) assertFrame(lines, width);

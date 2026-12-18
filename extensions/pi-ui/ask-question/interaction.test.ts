@@ -60,6 +60,18 @@ function harness() {
 	return { pi, ctx, tools, components, call, event, surface, editor, input: (key: string) => focused.handleInput(key), setUiMode: (mode: typeof uiMode) => { uiMode = mode; }, opens: () => opens, closes: () => closes };
 }
 
+test("in-process UI cannot submit sparse question, selection or custom-answer arrays", async () => {
+	const h = harness();
+	for (const answers of [
+		new Array(1),
+		[{ completed: true, answers: new Array(1) }],
+		[{ completed: true, answers: ["A"], customAnswers: new Array(1) }],
+	]) {
+		h.ctx.ui.custom = async () => ({ cancelled: false, answers });
+		await assert.rejects(h.call(single), /Invalid questionnaire response/);
+	}
+});
+
 test("explicit waiting snapshots include queued questions and clear after answer/cancellation", async () => {
 	const h = harness();
 	const states: unknown[] = [];

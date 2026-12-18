@@ -56,7 +56,7 @@ Pi 1.5.2 提供 SDK、`pi-tui`、`typebox`，这两个目录运行不需要复�
 - `pending()` 统计正在处理与排队的请求。
 - `ask-question:pending` 仅发布数量，不广播答案；等待不会延长任务期限。
 - 前端注册 `ask-question.interaction:v1`，实现 `supports(context)` 与 `ask(request)`；收到规范化问题的副本和取消信号。
-- 提交答案必须声明完成状态、选项与自定义输入来源；能力层重新验证，不信任 UI。
+- 提交时须按题目顺序逐题声明完成状态、选项与自定义输入来源。能力层会重新校验，不允许 `answers`、`answers[i].answers` 或 `answers[i].customAnswers` 中有空位（稀疏数组）。
 
 适配器负责关闭自身界面。失效或不响应取消的适配器不能无限占用能力 pending 状态。用户草稿不等于授权。RPC 和原生 UI 的具体实现都在 pi-ui；保留本模块与对应 UI 两个目录内的全部文件，而不是单独复制入口文件。
 
