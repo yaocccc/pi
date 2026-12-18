@@ -7,6 +7,7 @@ import type { CommandResult, WorkerTask, WorkspaceSnapshot } from "./types.ts";
 
 export const DEFAULT_GIT_COMMAND_TIMEOUT_MS = 30_000;
 export const GIT_COMMAND_KILL_GRACE_MS = 1_000;
+const DEFAULT_MAX_COMMAND_BYTES = 4 * 1024 * 1024;
 
 // Auxiliary commands also use detached groups. Retain an exit fallback across
 // extension reloads, without tying commands from one session to another owner.
@@ -213,7 +214,7 @@ export function processGroupActive(pid: number): boolean | undefined {
 }
 
 export async function runCommand(command: string, args: string[], cwd: string, options: RunCommandOptions = {}): Promise<CommandResult> {
-	const maxBytes = Math.max(1, options.maxBytes ?? 4 * 1024 * 1024);
+	const maxBytes = Math.max(1, options.maxBytes ?? DEFAULT_MAX_COMMAND_BYTES);
 	const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_GIT_COMMAND_TIMEOUT_MS);
 	throwIfAborted(options.signal, `命令 ${command} `);
 	return await new Promise((resolve, reject) => {
@@ -304,6 +305,12 @@ export function nulPaths(buffer: Buffer): string[] {
 	return buffer.toString("utf8").split("\0").filter(Boolean);
 }
 
+function gitRecords(command: string, { code, stdout, stderr }: CommandResult): string[] {
+	if (code !== 0) throw new Error(`git ${command} 失败（${code}）：${stderr.toString("utf8").slice(-2048)}`);
+	if (stdout.length && stdout.at(-1) !== 0) throw new Error(`git ${command} 输出不完整`);
+	return nulPaths(stdout);
+}
+
 export async function gitChangedPaths(gitRoot: string, signal?: AbortSignal): Promise<Set<string>> {
 	const commands: string[][] = [
 		["diff", "--name-only", "-z"],
@@ -315,8 +322,7 @@ export async function gitChangedPaths(gitRoot: string, signal?: AbortSignal): Pr
 	const paths = new Set<string>();
 	for (const [index, result] of results.entries()) {
 		if (result.status === "rejected") throw result.reason;
-		if (result.value.code !== 0) throw new Error(`git ${commands[index].join(" ")} 失败（${result.value.code}）：${result.value.stderr.toString("utf8").slice(-2048)}`);
-		for (const file of nulPaths(result.value.stdout)) paths.add(file);
+		for (const file of gitRecords(commands[index].join(" "), result.value)) paths.add(file);
 	}
 	return paths;
 }
@@ -335,12 +341,53 @@ export function fileHash(filePath: string): string | null {
 	}
 }
 
+// ls-files has no --pathspec-from-file. Leave room for quoting and Git's
+// fixed arguments even on Windows, and never query an empty (all-index) batch.
+function* indexBatches(paths: Set<string>) {
+	const limit = 24 * 1024;
+	let batch: string[] = [];
+	let bytes = 0;
+	for (const file of paths) {
+		const size = Buffer.byteLength(file) + 3;
+		if (size > limit) throw new Error(`git ls-files 路径超出参数上限（${limit} bytes）`);
+		if (bytes + size > limit) {
+			yield batch;
+			batch = [];
+			bytes = 0;
+		}
+		batch.push(file);
+		bytes += size;
+	}
+	if (batch.length) yield batch;
+}
+
+async function readIndex(gitRoot: string, paths: string[], signal?: AbortSignal) {
+	const perPath = 16 * 1024;
+	const maxBytes = Math.min(DEFAULT_MAX_COMMAND_BYTES, paths.length * perPath);
+	const result = await runCommand("git", ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...paths], gitRoot, { maxBytes, signal });
+	const index = new Map(paths.map(file => [file, { hash: "", bytes: 0 }]));
+	for (const entry of gitRecords("ls-files --stage", result)) {
+		// Keep mode, blob and every conflict stage. Only the first tab separates
+		// metadata from the path, which can itself contain tabs or newlines.
+		const tab = entry.indexOf("\t");
+		if (tab < 1 || tab === entry.length - 1) throw new Error("git ls-files --stage 输出无效");
+		const file = entry.slice(tab + 1);
+		const stage = entry.slice(0, tab);
+		// A literal pathspec also matches descendants when a file becomes a
+		// directory. Preserve the original fingerprint and byte limit per path.
+		for (let end = file.length; end > 0; end = file.lastIndexOf("/", end - 1)) {
+			const match = index.get(file.slice(0, end));
+			if (!match) continue;
+			match.bytes += Buffer.byteLength(entry) + 1;
+			if (match.bytes > perPath) throw new Error(`git ls-files --stage 单路径输出超出上限（${perPath} bytes）`);
+			match.hash = match.hash ? `${match.hash}\0${stage}` : stage;
+		}
+	}
+	return index;
+}
+
 export async function indexHash(gitRoot: string, relativePath: string, signal?: AbortSignal): Promise<string | null> {
-	const result = await runCommand("git", ["ls-files", "--stage", "-z", "--", `:(literal)${relativePath}`], gitRoot, { maxBytes: 16 * 1024, signal });
-	// Include mode and conflict stage as well as blob identity. Strip only the
-	// pathname; tabs/newlines in Git paths must not alter the fingerprint.
-	if (result.code !== 0) return null;
-	return nulPaths(result.stdout).map(entry => entry.slice(0, entry.indexOf("\t"))).join("\0") || null;
+	return (await readIndex(gitRoot, [relativePath], signal)).get(relativePath)!.hash || null;
 }
 
 export async function snapshotWorkspace(cwd: string, includePaths: Set<string> = new Set(), signal?: AbortSignal): Promise<WorkspaceSnapshot> {
@@ -351,26 +398,27 @@ export async function snapshotWorkspace(cwd: string, includePaths: Set<string> =
 	const statusPaths = await gitChangedPaths(gitRoot, signal);
 	const paths = new Set(statusPaths);
 	for (const file of includePaths) paths.add(file);
-	const files = new Map<string, { worktree: string | null; index: string | null }>();
-	for (const relativePath of paths) {
-		throwIfAborted(signal, "工作区快照");
-		files.set(relativePath, { worktree: fileHash(path.join(gitRoot, relativePath)), index: await indexHash(gitRoot, relativePath, signal) });
+	const files: WorkspaceSnapshot["files"] = new Map();
+	for (const batch of indexBatches(paths)) {
+		const index = await readIndex(gitRoot, batch, signal);
+		for (const [file, { hash }] of index) {
+			throwIfAborted(signal, "工作区快照");
+			files.set(file, { worktree: fileHash(path.join(gitRoot, file)), index: hash || null });
+		}
 	}
 	return { gitRoot, cwd, statusPaths, files };
 }
 
 export async function changedSince(before: WorkspaceSnapshot, signal?: AbortSignal): Promise<{ changed: string[]; after: WorkspaceSnapshot }> {
 	throwIfAborted(signal, "工作区变更校验");
-	const currentPaths = await gitChangedPaths(before.gitRoot, signal);
-	const union = new Set(before.statusPaths);
-	for (const file of currentPaths) union.add(file);
-	const after = await snapshotWorkspace(before.cwd, union, signal);
+	// Capture newly dirty paths and recheck previously dirty paths, including
+	// those now clean, against the same status enumeration.
+	const after = await snapshotWorkspace(before.cwd, before.statusPaths, signal);
 	const changed = new Set<string>();
-	for (const relativePath of union) {
+	for (const [relativePath, now] of after.files) {
 		throwIfAborted(signal, "工作区变更校验");
-		const old = before.files.get(relativePath) ?? { worktree: fileHash(path.join(before.gitRoot, relativePath)), index: await indexHash(before.gitRoot, relativePath, signal) };
-		const now = after.files.get(relativePath)!;
-		if (old.worktree !== now.worktree || old.index !== now.index || before.statusPaths.has(relativePath) !== currentPaths.has(relativePath)) {
+		const old = before.files.get(relativePath);
+		if (!old || old.worktree !== now.worktree || old.index !== now.index || before.statusPaths.has(relativePath) !== after.statusPaths.has(relativePath)) {
 			changed.add(path.relative(before.cwd, path.join(before.gitRoot, relativePath)).replaceAll("\\", "/"));
 		}
 	}

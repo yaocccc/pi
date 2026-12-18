@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import test from "node:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -48,6 +49,48 @@ test("already-dirty files retain content while worktree and index executable mod
 	await git("update-index", "--chmod=+x", "file.txt");
 	assert.deepEqual((await changedSince(changed.after)).changed, ["file.txt"]);
 	assert.equal(await readFile(file, "utf8"), "user modification");
+});
+
+test("batched index fingerprints keep literal NUL-delimited paths and all conflict stages", async (t) => {
+	const root = await workspace(t);
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: root });
+	git("init", "-q");
+	const name = ":(glob)*\tline\nbreak";
+	const oid = git("hash-object", "-w", "--stdin").toString().trim();
+	const stages = [1, 2, 3].map(stage => `100644 ${oid} ${stage}`);
+	execFileSync("git", ["update-index", "-z", "--index-info"], {
+		cwd: root,
+		input: stages.map(stage => `${stage}\t${name}\0`).join("") + `100755 ${oid} 0\tdir/other\0`,
+	});
+	const before = await snapshotWorkspace(root, new Set(["dir"]));
+	assert.equal(before.files.get(name)?.index, stages.join("\0"));
+	assert.equal(before.files.get("dir/other")?.index, `100755 ${oid} 0`);
+	assert.equal(before.files.get("dir")?.index, `100755 ${oid} 0`);
+	git("update-index", "--cacheinfo", `100644,${oid},dir/other`);
+	assert.deepEqual((await changedSince(before)).changed, ["dir/other"]);
+});
+
+test("nested snapshots compare paths entering and leaving Git status even with identical hashes", async (t) => {
+	const root = await workspace(t);
+	const nested = join(root, "nested");
+	await mkdir(nested);
+	assert.equal((await runCommand("git", ["init", "-q"], root)).code, 0);
+	await writeFile(join(root, "one"), "same");
+	await writeFile(join(nested, "two"), "same");
+	const exclude = join(root, ".git", "info", "exclude");
+	await writeFile(exclude, "two\n");
+	const before = await snapshotWorkspace(nested, new Set(["nested/two"]));
+	await writeFile(exclude, "one\n");
+	const { changed, after } = await changedSince(before);
+	assert.deepEqual(after.files, before.files);
+	assert.deepEqual(after.statusPaths, new Set(["nested/two"]));
+	assert.deepEqual(changed, ["../one", "two"]);
+});
+
+test("failed index lookup cannot masquerade as an untracked file", async (t) => {
+	const root = await workspace(t);
+	assert.equal((await runCommand("git", ["init", "-q"], root)).code, 0);
+	await assert.rejects(snapshotWorkspace(root, new Set(["../outside"])), /ls-files.*失败/);
 });
 
 test("symlink fingerprints use link text even when both targets contain identical bytes", async (t) => {
