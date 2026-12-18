@@ -37,7 +37,9 @@ export default function (pi: ExtensionAPI) {
 ~~~
 
 - model="auto" 使用当前会话模型，也可指定已配置的 provider/model；未指定 provider 时尝试唯一同名模型。必须自行配置认证。
-- reasoning 可选 minimal/low/medium/high/xhigh/max；冷却从尝试开始计时，失败也消耗窗口。模型自行决定是否改名，中文标题尽量不超过 10 个字。手动名称不会被覆盖，分支或轮次变化后会丢弃过期结果。
+- reasoning 可选 minimal/low/medium/high/xhigh/max。
+- cooldownSeconds 从当前分支最近一次命名尝试开始计时，失败也计入。冷却期间不提取对话文本、不发起新请求，也不延长冷却；到期后由下一条用户消息触发。设为 0 可关闭冷却。
+- 模型自行决定是否改名，中文标题尽量不超过 10 个字。手动名称不会被覆盖，分支或轮次变化后会丢弃过期结果。
 - 命名会读取当前分支上下文、调用模型并可能额外计费。notify=false 仅关闭提示，不关闭命名；要停止请求使用 enabled=false。
 - 模型/认证不可用或命名失败不阻断普通对话。能力保存名称和尝试记录，不直接访问终端、toast 或编辑器。
 

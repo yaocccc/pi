@@ -38,7 +38,10 @@ const createHarness = (complete: (request: any, options: any) => Promise<any>) =
     const handlers = new Map<string, (...args: any[]) => void>();
     const branch: any[] = [];
     let nextId = 0;
-    const append = (entry: any) => { branch.push({ id: `e${++nextId}`, ...entry }); };
+    const append = (entry: any) => {
+        branch.push({ id: `e${++nextId}`, parentId: branch.at(-1)?.id ?? null, ...entry });
+    };
+    const calls = { getBranch: 0, getEntry: 0, complete: 0 };
     const state = { name: undefined as string | undefined, kinds: [] as string[] };
     const pi = {
         events: createEventBus(),
@@ -56,11 +59,19 @@ const createHarness = (complete: (request: any, options: any) => Promise<any>) =
         sessionManager: {
             getSessionId: () => "current",
             getLeafId: () => branch.at(-1)?.id ?? null,
-            getBranch: () => branch,
+            getEntry: (id: string) => {
+                calls.getEntry++;
+                return branch.find(entry => entry.id === id);
+            },
+            getBranch: (fromId?: string) => {
+                calls.getBranch++;
+                return fromId ? branch.slice(0, branch.findIndex(entry => entry.id === fromId) + 1) : branch.slice();
+            },
         },
         modelRegistry: {
             hasConfiguredAuth: () => true,
             complete: async (_model: any, request: any, options: any) => {
+                calls.complete++;
                 return complete(request, options);
             },
         },
@@ -72,7 +83,7 @@ const createHarness = (complete: (request: any, options: any) => Promise<any>) =
         return waitForIdle(pi);
     };
     handlers.get("session_start")!({}, ctx);
-    return { handlers, pi, ctx, branch, append, state, sendUser };
+    return { handlers, pi, ctx, branch, append, calls, state, sendUser };
 };
 
 test("autoname names on the first user message without waiting for the assistant", { timeout: 5_000 }, async (t) => {
@@ -104,6 +115,31 @@ test("autoname does not duplicate a user message already on the branch", { timeo
     assert.equal(request.messages.length, 1);
     assert.equal(h.state.name, "去重");
     h.handlers.get("session_shutdown")!({}, h.ctx);
+});
+
+test("cooldown stops at the latest attempt without reading history or delaying a new branch", async (t) => {
+    await useConfigDir(t, "autoname-cooldown-");
+    const h = createHarness(async () => ({ stopReason: "error" }));
+    let reads = 0;
+    h.append({ type: "message", message: { role: "user", get content() { reads++; return "old"; } } });
+    await h.sendUser("first");
+    assert.equal(reads, 1);
+    const attempt = h.branch.at(-1);
+    h.append({ type: "message", message: { role: "assistant", content: "answer" } });
+    const before = { ...h.calls };
+    await h.sendUser("cooling");
+    assert.equal(reads, 1);
+    assert.deepEqual(h.calls, { ...before, getEntry: before.getEntry + 2 });
+    assert.deepEqual(h.state.kinds, ["attempt"]);
+
+    attempt.data.startedAt -= 600_000;
+    await h.sendUser("retry");
+    assert.equal(h.calls.complete, 2);
+
+    h.branch.length = 0;
+    await h.sendUser("other branch");
+    assert.equal(h.calls.complete, 3);
+    assert.deepEqual(h.state.kinds, ["attempt", "attempt", "attempt"]);
 });
 
 test("autoname ignores non-user messages", { timeout: 5_000 }, async (t) => {

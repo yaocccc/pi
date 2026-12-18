@@ -1,3 +1,4 @@
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { isPrimarySession } from "./session-policy.ts";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { loadAutonameConfig } from "./config.ts";
@@ -71,6 +72,15 @@ const requestSessionName = async (
     };
 };
 
+function* ancestors(manager: ExtensionContext["sessionManager"], id: string | null) {
+    while (id) {
+        const entry = manager.getEntry(id);
+        if (!entry) return;
+        yield entry;
+        id = entry.parentId;
+    }
+}
+
 export default function autoname(pi: ExtensionAPI): void {
     // Each request owns a unique controller. Superseded calls still count until they settle.
     let running: AbortController | undefined;
@@ -82,7 +92,10 @@ export default function autoname(pi: ExtensionAPI): void {
         running = undefined;
     };
 
-    const nameCurrentSession = async (ctx: ExtensionContext, branch: readonly unknown[]): Promise<void> => {
+    const nameCurrentSession = async (ctx: ExtensionContext, message: UserMessage): Promise<void> => {
+        // Snapshot the leaf before Pi persists the user message, not the entire branch.
+        const manager = ctx.sessionManager;
+        const leafId = manager.getLeafId();
         invalidate();
         const controller = new AbortController();
         running = controller;
@@ -93,16 +106,19 @@ export default function autoname(pi: ExtensionAPI): void {
             const config = await loadAutonameConfig();
             if (!isCurrent() || !config.enabled) return;
 
+            if (isAutonameCoolingDown(ancestors(manager, leafId), config.cooldownSeconds)) return;
+
+            const branch = leafId ? manager.getBranch(leafId) : [];
             const currentName = pi.getSessionName();
             if (currentName !== undefined && !isExtensionOwnedName(currentName, branch)) return;
-            const messages = extractNamingMessages(branch);
-            if (!messages.some(message => message.role === "user") || isAutonameCoolingDown(branch, config.cooldownSeconds)) return;
+            const messages = extractNamingMessages(branch, message);
+            if (!messages.some(message => message.role === "user")) return;
 
             const model = configuredModel(ctx, config.model);
             if (!model || !ctx.modelRegistry.hasConfiguredAuth(model)) return;
 
             pi.appendEntry(AUTONAME_ENTRY_TYPE, { version: 1, kind: "attempt", startedAt: Date.now() });
-            const anchorId = ctx.sessionManager.getLeafId();
+            const anchorId = manager.getLeafId();
             const proposed = await requestSessionName(
                 ctx,
                 model,
@@ -114,7 +130,7 @@ export default function autoname(pi: ExtensionAPI): void {
             if (!isCurrent() || !proposed) return;
 
             // Assistant output may extend the branch; never write after a branch switch or user rename.
-            const onBranch = ctx.sessionManager.getBranch().some((entry) => entry.id === anchorId);
+            const onBranch = manager.getBranch().some((entry) => entry.id === anchorId);
             if (!onBranch || pi.getSessionName() !== currentName) return;
 
             pi.setSessionName(proposed.name);
@@ -134,10 +150,7 @@ export default function autoname(pi: ExtensionAPI): void {
 
     pi.on("message_end", (event, ctx) => {
         if (event.message.role !== "user" || !isPrimarySession()) return;
-        // Pi persists the user message after extension handlers return; snapshot it now.
-        const branch = ctx.sessionManager.getBranch();
-        const persisted = branch.some((entry) => entry.type === "message" && entry.message === event.message);
-        void nameCurrentSession(ctx, persisted ? branch : [...branch, { type: "message", message: event.message }]);
+        void nameCurrentSession(ctx, event.message);
     });
 
     pi.on("session_shutdown", invalidate);

@@ -44,15 +44,13 @@ function blockText(content: readonly unknown[], trim: boolean): string {
 }
 
 /** Extract only user and assistant text from active-branch session entries. */
-export function extractNamingMessages(entries: readonly unknown[]): NamingMessage[] {
+export function extractNamingMessages(entries: readonly unknown[], pending?: UserMessage): NamingMessage[] {
     const messages: NamingMessage[] = [];
-    for (const entry of entries) {
-        if (!isRecord(entry) || entry.type !== "message" || !isRecord(entry.message)) continue;
-        const message = entry.message;
-        if (message.role !== "user" && message.role !== "assistant") continue;
+    const append = (message: unknown) => {
+        if (!isRecord(message) || (message.role !== "user" && message.role !== "assistant")) return;
         const { content } = message;
         const text = typeof content === "string" ? content.trim() : Array.isArray(content) ? blockText(content, true) : "";
-        if (!text) continue;
+        if (!text) return;
         const timestamp = typeof message.timestamp === "number" ? message.timestamp : Date.now();
         if (message.role === "user") {
             messages.push({ role: "user", content: [{ type: "text", text }], timestamp });
@@ -77,7 +75,14 @@ export function extractNamingMessages(entries: readonly unknown[]): NamingMessag
                 timestamp,
             });
         }
+    };
+    for (const entry of entries) {
+        if (!isRecord(entry) || entry.type !== "message") continue;
+        const message = entry.message;
+        if (message === pending) pending = undefined;
+        append(message);
     }
+    if (pending) append(pending);
     return messages;
 }
 
@@ -116,9 +121,15 @@ export type AutonameProvenance = {
     name: string;
 };
 
-function latestAutoname<T>(entries: readonly unknown[], read: (data: UnknownRecord) => T | undefined): T | undefined {
-    for (let index = entries.length - 1; index >= 0; index--) {
-        const entry = entries[index];
+// Pi branch arrays are chronological; lazy parent walks start at the leaf.
+type Branch = readonly unknown[] | IterableIterator<unknown>;
+
+function* reverse(entries: readonly unknown[]) {
+    for (let index = entries.length - 1; index >= 0; index--) yield entries[index];
+}
+
+function latestAutoname<T>(entries: Branch, read: (data: UnknownRecord) => T | undefined): T | undefined {
+    for (const entry of "next" in entries ? entries : reverse(entries)) {
         if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== AUTONAME_ENTRY_TYPE) continue;
         if (!isRecord(entry.data) || entry.data.version !== 1) continue;
         const result = read(entry.data);
@@ -135,13 +146,13 @@ export function isExtensionOwnedName(name: string | undefined, entries: readonly
     return name !== undefined && latestAutonameProvenance(entries)?.name === name;
 }
 
-export function latestAutonameAttemptAt(entries: readonly unknown[]): number | undefined {
+export function latestAutonameAttemptAt(entries: Branch): number | undefined {
     return latestAutoname(entries, data => data.kind === "attempt" && typeof data.startedAt === "number"
         ? data.startedAt : undefined);
 }
 
 export function isAutonameCoolingDown(
-    entries: readonly unknown[],
+    entries: Branch,
     cooldownSeconds: number,
     now = Date.now(),
 ): boolean {

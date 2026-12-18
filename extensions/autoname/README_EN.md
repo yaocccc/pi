@@ -37,7 +37,9 @@ autoname.json in the current Pi agent directory accepts these fields. Missing or
 ~~~
 
 - model="auto" uses the current session model; alternatively select a configured provider/model. Without a provider, resolution tries a unique model-name match. Supply your own credentials.
-- reasoning accepts minimal/low/medium/high/xhigh/max. Cooldown starts at the attempt, including failures. The model decides whether to rename the session, aiming for a Chinese title of 10 characters or fewer. Manual names are preserved, and stale results are discarded after branch or turn changes.
+- reasoning accepts minimal/low/medium/high/xhigh/max.
+- cooldownSeconds runs from the start of the latest naming attempt on the current branch, even if it failed. Messages during cooldown skip text extraction and new requests without extending the window. The next user message after expiry can trigger another attempt. Set to 0 to disable cooldown.
+- The model decides whether to rename the session, aiming for a Chinese title of 10 characters or fewer. Manual names are preserved, and stale results are discarded after branch or turn changes.
 - Naming reads current-branch context, calls a model, and may incur extra charges. notify=false only hides notices; use enabled=false to stop naming requests.
 - Missing models/credentials or naming failures do not block normal conversation. The capability persists names and attempts without accessing terminals, toasts, or editors.
 
