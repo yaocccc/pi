@@ -1,19 +1,31 @@
 {
-    "aliases": {
-        "opus-medium": "anthropic/claude-opus-5-5:medium",
-        "sol-medium": "openai-codex/gpt-6.2-sol:medium",
-        "astra-medium": "openai-codex/gpt-6.3-astra:medium",
-        "astra-high": "openai-codex/gpt-6.3-astra:high",
-        "fable-medium": "anthropic/claude-fable-5-2:medium",
-        "fable-high": "anthropic/claude-fable-5-2:high"
+  "aliases": {
+    "opus-medium": "anthropic/claude-opus-5-5:medium",
+    "opus-high": "anthropic/claude-opus-5-5:high",
+    "sol-medium": "openai-codex/gpt-6.2-sol:medium",
+    "sol-high": "openai-codex/gpt-6.2-sol:high",
+    "astra-medium": "openai-codex/gpt-6.3-astra:medium",
+    "astra-high": "openai-codex/gpt-6.3-astra:high",
+    "fable-medium": "anthropic/claude-fable-5-2:medium",
+    "fable-high": "anthropic/claude-fable-5-2:high"
+  },
+  "preset": {
+    "normal": "astra-medium",
+    "deep": "astra-high"
+  },
+  "overrides": {
+    "review": {
+      "normal": "astra-medium",
+      "deep": "astra-high"
     },
-    "preset": { "normal": "opus-medium", "deep": "opus-high" },
-    "overrides": {
-        "review": { "normal": "astra-medium", "deep": "astra-high" },
-        "advisor": { "normal": "fable-medium", "deep": "fable-high", "enabled": true }
-    },
-    "maxConcurrentWorkers": 10,
-    "maxDepth": 1,
-    "defaultTimeoutMs": 3600000,
-    "maxOutputBytes": 131072
+    "advisor": {
+      "enabled": true,
+      "normal": "fable-medium",
+      "deep": "fable-high"
+    }
+  },
+  "maxConcurrentWorkers": 10,
+  "maxDepth": 1,
+  "defaultTimeoutMs": 3600000,
+  "maxOutputBytes": 131072
 }
