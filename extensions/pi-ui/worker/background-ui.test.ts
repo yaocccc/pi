@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { Text, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createEventBus, type Theme } from "@earendil-works/pi-coding-agent";
 import workerExtension, { batchResponse } from "../../worker/index.ts";
 import { WorkerRuntime } from "../../worker/runtime.ts";
@@ -13,9 +12,6 @@ import type { executeTask } from "../../worker/process.ts";
 import { renderWorkerDetails } from "./ui.ts";
 import { registerWorkerUI } from "./index.ts";
 import { getWorkerRenderSnapshot } from "./presentation.ts";
-// Optional legacy UI compatibility; the archived root ui/ is never loaded here.
-const legacyUiEntry = new URL("../../ui/index.ts", import.meta.url);
-
 const theme = { fg: (_: string, text: string) => text, bold: (text: string) => text } as Theme;
 const secret = (name: string) => `${name}=${name}-fixture-hidden`;
 const complete = { status: "completed", summary: ["done"] };
@@ -131,9 +127,16 @@ test("original Pi card receives progress until completion and continuations rema
 			assert.deepEqual(render({ details: result.details, get content() { throw new Error("UI must not read JSON content"); } }), normal);
 		}
 		assert.deepEqual(result.details, before, "rendering must not mutate details");
-		const continued = await tool.execute("continue", { batchId: details.batchId }, undefined, undefined, h.ctx);
-		const followup = new Component("worker", "continue", { batchId: details.batchId }, {}, tool, { requestRender() {} }, process.cwd());
+		const followup = new Component("worker", "continue", {}, {}, tool, { requestRender() {} }, process.cwd());
+		assert.deepEqual(followup.render(80), []);
+		const continuation = { batchId: details.batchId };
+		followup.updateArgs(continuation);
+		followup.markExecutionStarted();
+		assert.deepEqual(followup.render(80), []);
+		const continued = await tool.execute("continue", continuation, undefined, undefined, h.ctx);
 		followup.updateResult(continued, false);
+		assert.deepEqual(followup.render(80), []);
+		followup.setExpanded(true);
 		assert.deepEqual(followup.render(80), []);
 		assert.ok(h.branch.length > 0, "progress and completion snapshots persist");
 	} finally { release(); await h.handlers.get("session_shutdown")({}); }
@@ -182,89 +185,31 @@ test("static historical cards freeze elapsed time and rebuild with the current t
 	await runtime.dispose();
 });
 
-
-test("installed Pi and complete UI patch stack frame only visible Worker rows like ordinary tools", {
-	skip: existsSync(legacyUiEntry) ? false : "legacy UI extension is archived",
-}, async () => {
-	const { patchToolDisplay, patchFinalResponseSeparator, patchFullscreenScrollbar, patchMergeConsecutiveTools, patchUserMessageFrame } = await import(legacyUiEntry.href);
+test("native Worker rows fit narrow terminals and keep unknown batch errors visible", async () => {
 	const Component = await piToolComponent();
-	// Same installation order as extensions/ui/index.ts; no mocked render/updateDisplay.
-	patchFinalResponseSeparator();
-	patchToolDisplay(); patchMergeConsecutiveTools(); patchFullscreenScrollbar();
-	patchUserMessageFrame();
-	const root = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
-	const { initTheme, theme: liveTheme } = await import(pathToFileURL(join(root, "modes/interactive/theme/theme.js")).href);
 	const h = harness(async () => complete);
 	await h.handlers.get("session_start")({}, h.ctx);
 	try {
-		const makeRow = (name: string, id: string, args: any, definition: any) => new Component(name, id, args, {}, definition, { requestRender() {} }, process.cwd());
-		const workerTool = h.tools.get("worker");
+		const tool = h.tools.get("worker");
+		const row = (id: string, args: object) => new Component("worker", id, args, {}, tool, { requestRender() {} }, process.cwd());
 		const args = { tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective: "宽度中文ABC" }] };
-		const owner = makeRow("worker", "framed-owner", args, workerTool);
-		const ordinary = makeRow("ordinary", "normal", {}, {
-			renderCall: () => new Text(liveTheme.fg("toolTitle", liveTheme.bold("Ordinary")), 0, 0),
-			renderResult: () => new Text(liveTheme.fg("toolOutput", "宽度中文ABC"), 0, 0),
-		});
-		const edgeColor = (line: string) => line.match(/\x1b\[38;2;\d+;\d+;\d+m/)?.[0];
-		const toolFrame = (lines: string[]) => {
-			assert.doesNotMatch(lines.join("\n"), /[▄▀]|\x1b\[48;/);
-			assert.match(stripTerminalSequences(lines[0]!), /^╭─.*╮$/);
-			assert.match(stripTerminalSequences(lines.at(-1)!), /^╰─*╯$/);
-			assert.ok(edgeColor(lines[0]!));
-			assert.notEqual(edgeColor(lines[0]!), edgeColor(lines.at(-1)!));
-			assert.ok(lines.every(line => visibleWidth(line) === 40));
-		};
-		owner.markExecutionStarted(); ordinary.markExecutionStarted();
-		const pending = owner.render(40);
-		assert.equal(edgeColor(pending[1]!), edgeColor(ordinary.render(40)[1]!));
-		toolFrame(pending);
-		const initial = await workerTool.execute("framed-owner", args, undefined, (result: any) => owner.updateResult(result, true), h.ctx);
-		owner.updateResult(initial, false);
-		ordinary.updateResult({ content: [{ type: "text", text: "done" }] }, false);
-		const drawn = owner.render(40);
-		assert.match(stripTerminalSequences(drawn.join("\n")), /宽度中文ABC/);
-		assert.equal(edgeColor(drawn[1]!), edgeColor(ordinary.render(40)[1]!), "same tool border color");
-		toolFrame(drawn);
-		toolFrame(ordinary.render(40));
-		for (const width of [1, 2, 3, 8, 20, 40]) for (const expanded of [false, true]) {
+		const owner = row("owner", args);
+		owner.markExecutionStarted();
+		assert.match(stripTerminalSequences(owner.render(40).join("\n")), /Worker/);
+		owner.updateResult(await tool.execute("owner", args, undefined, undefined, h.ctx), false);
+		for (const expanded of [false, true]) {
 			owner.setExpanded(expanded);
-			assert.ok(owner.render(width).every((line: string) => visibleWidth(line) <= width), `owner width ${width}`);
+			for (const width of [1, 2, 3, 8, 20, 40]) {
+				assert.ok(owner.render(width).every((line: string) => visibleWidth(line) <= width), `owner width ${width}`);
+			}
+			assert.match(stripTerminalSequences(owner.render(40).join("\n")), /宽度中文ABC/);
 		}
-		owner.setExpanded(false);
-		const payload = JSON.parse(initial.content[0].text);
-		const hidden = makeRow("worker", "follow-up", {}, workerTool);
-		assert.deepEqual(hidden.render(40), []);
-		hidden.updateArgs({ batchId: payload.batchId }); hidden.markExecutionStarted();
-		assert.deepEqual(hidden.render(40), []);
-		const followup = await workerTool.execute("follow-up", { batchId: payload.batchId });
-		hidden.updateResult(followup, false); hidden.setExpanded(true);
-		assert.deepEqual(hidden.render(40), [], "continuation and final result never acquire a shell");
-		const CoreContainer = Object.getPrototypeOf(Component.prototype).constructor;
-		const adjacent = new CoreContainer(); adjacent.addChild(owner); adjacent.addChild(hidden); adjacent.addChild(ordinary);
-		const joined = adjacent.render(40);
-		assert.equal(joined.length, 1, "completed Worker and ordinary tools start in one folded summary");
-		assert.doesNotMatch(joined.join("\n"), /[▄▀]/, "no half-block card edges");
-		owner.setExpanded(true);
-		assert.ok(adjacent.render(40).some((line: string) => edgeColor(line) === edgeColor(drawn[1]!)), "explicit expansion restores the Worker frame");
-		assert.doesNotMatch(adjacent.render(40).join("\n"), /[▄▀]/);
-		assert.match(stripTerminalSequences(adjacent.render(40).join("\n")), /宽度中文ABC/);
-		const unknown = makeRow("worker", "unknown", { batchId: "unrecognized" }, workerTool);
+
+		const unknown = row("unknown", { batchId: "unrecognized" });
 		unknown.updateResult({ content: [{ type: "text", text: "unknown failure" }], isError: true }, false);
 		assert.match(stripTerminalSequences(unknown.render(40).join("\n")), /unknown failure/);
-		const ordinaryError = makeRow("ordinary", "err", {}, ordinary.toolDefinition);
-		ordinaryError.updateResult({ content: [{ type: "text", text: "err" }], isError: true }, false);
-		assert.equal(edgeColor(unknown.render(40)[1]!), edgeColor(ordinaryError.render(40)[1]!));
-		const otherSelf = makeRow("other-self", "other", {}, { renderShell: "self", renderCall: () => new Text("other shell", 0, 0) });
-		assert.doesNotMatch(otherSelf.render(40).join("\n"), /[▄▀]/, "unrelated custom self shells are unchanged");
-		initTheme("light", false);
-		owner.invalidate(); ordinary.invalidate();
-		assert.equal(edgeColor(owner.render(40)[1]!), edgeColor(ordinary.render(40)[1]!), "theme switching preserves the shared frame palette");
-	} finally {
-		initTheme("dark", false);
-		await h.handlers.get("session_shutdown")({});
-	}
+	} finally { await h.handlers.get("session_shutdown")({}); }
 });
-
 
 test("history reload merges only the selected branch snapshot and rejects stale live control", async () => {
 	const h = harness(async () => complete);

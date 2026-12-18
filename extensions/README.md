@@ -75,4 +75,4 @@ npm --prefix extensions run typecheck
 npm --prefix extensions test
 ```
 
-默认入口收集全部 `.test.ts` 与 `.test.mjs`，包括 SoL-Pi 历史套件，覆盖文档 JSON/真实 schema、复制布局、helper 同步、能力边界、RPC 和原生会话差分；仅归档 UI 的既有交互测试跳过。runner 使用临时 HOME/agent、过滤调用者凭据及会话环境，不调用真实模型。全局 SDK 的独立离线入口和版本边界见 [SoL-Pi 验证](sol-pi/README.md#兼容性与验证)。前端验证见 [Mogu](https://github.com/yaocccc/mogu)。这些检查不代替实体终端、其他平台或真实模型验收。
+默认入口收集全部 `.test.ts` 与 `.test.mjs`，包括 SoL-Pi 历史套件，覆盖文档 JSON/真实 schema、复制布局、helper 同步、能力边界、RPC 和原生会话差分。Worker 原生渲染测试使用已安装的 Pi 组件，检查窄屏显示、续调行隐藏和未知批次错误提示，不覆盖外部 UI 的边框配色或相邻工具折叠。runner 使用临时 HOME/agent、过滤调用者凭据及会话环境，不调用真实模型。全局 SDK 的独立离线入口和版本边界见 [SoL-Pi 验证](sol-pi/README.md#兼容性与验证)。前端验证见 [Mogu](https://github.com/yaocccc/mogu)。这些检查不代替实体终端、其他平台或真实模型验收。
