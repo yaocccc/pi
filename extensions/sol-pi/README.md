@@ -59,7 +59,7 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 - 缺省均为 auto；model/thinking 分别继承主会话当时设置。显式 model 为 `provider/model-id`（ID 可含 /）；thinking 支持 `off|minimal|low|medium|high|xhigh|max`，仍受模型支持限制。无效配置警告并跳过优化；SDK 可注入 `resolveSummarySettings`。
 - service_tier 为 `auto|priority|fast|ultrafast`；auto 不附加字段，其余原样传给后台摘要，不检查/转换 provider 支持，不影响主会话或原生 /compact。不支持时可能失败。
 - 工厂 `cacheWriteReadRatio` 默认 **12.5**，允许非负数或 null（无经济价格估计），不是上述 JSON 设置。摘要初估 3,000 tokens，之后取当前分支最近至多五次本地 OCC 摘要长度的均值。结合预计剩余请求数、可移除前缀、累计债务和冷却期决定是否压缩；窗口保护可绕过冷却，沿用有效 reserve-token 设置。详见 [economics.ts](extensions/online-context-compact/economics.ts)。
-- 缺少请求投影时不按历史全文计算收益，跳过压缩。提交前按最新投影、实际摘要与隐藏提醒长度重算债务和节省量；预计净节省 token 不为正则不提交。价格可用时将摘要费用折算为主模型缓存读取等价 token，事前按输入输出估算，提交记账优先用 usage，不假定服务等级加价。
+- 缺少请求投影时不按历史全文计算收益，跳过压缩。准备摘要和首次计价共用同一分支快照的投影与用量估算。提交前重新投影当前分支，按最新请求投影、实际摘要与隐藏提醒长度重算债务和节省量；预计净节省 token 不为正则不提交。价格可用时将摘要费用折算为主模型缓存读取等价 token，事前按输入输出估算，提交记账优先用 usage，不假定服务等级加价。
 - 每次选中边界增加 **1–2 次模型请求及配置重试**；摘要禁止缓存写入，压缩也使主提示缓存前缀失效。价格、节省和 UI token 差均为估计，不是计费、预算上限或保证。成功 checkpoint usage 不包含所有失败/取消/丢弃的收费工作。
 - requestCount/偿债按主 agent `turn_start` 计数（含继续轮次，派发前中止也可能计入），不按网络重试计数；摘要和缓存预热回放不计入。旧计数不追溯校正。同模型且唯一匹配的签名加密 reasoning 可获受 usage 限额约束的前缀信用；不按密文长度估 token，未知 usage 留作保留成本，这仍只是回放成本代理。
 
@@ -67,7 +67,7 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 
 只有**当前轮成功的 update_plan 将已登记未完成步骤变为完成，且仍有剩余工作**才可授权边界；重复/改号、全新 completed 或全计划完成均不触发，经济门控可延期。嵌套调用依据 SDK 最终 `nestedCalls` 和本轮更新 ID，外层及所有父调用必须成功；不信任输出文本/details。截断、失败、阻塞或取消不授权；父调用失败前计划可能已持久化。
 
-符合条件的 turn_end 冻结快照，后台使用 `ctx.modelRegistry.streamSimple()`、请求时认证及原生 compact 提示/重试；后续 turn_end / agent_before_settle 原子提交摘要与最新计划，保留期间追加消息。仅剩余工作时添加隐藏提醒及 continue:true，不中止主会话、不等待 ctx.compact、不用 sendMessage 重启；空闲结果只等后续边界，不自行写会话或开对话。
+符合条件的 turn_end 冻结快照。若无法序列化分支或捕获主模型标识，只跳过本次压缩，不阻塞之后的合格边界。后台使用 `ctx.modelRegistry.streamSimple()`、请求时认证及原生 compact 提示/重试；后续 turn_end / agent_before_settle 原子提交摘要与最新计划，保留期间追加消息。仅剩余工作时添加隐藏提醒及 continue:true，不中止主会话、不等待 ctx.compact、不用 sendMessage 重启；空闲结果只等后续边界，不自行写会话或开对话。
 
 - 运行中插入普通消息（`steer`）会取消待提交的压缩摘要，但保留当前计划和步骤状态；以 `CORRECTION:` 开头的消息仍会重置计划。
 - 保留计划/预测历史；完成后新外部任务可重置任务预测，但保留债务与上次压缩时间。输入匹配有界且仅本次运行；旧 SDK 无来源/输入 ID，混合、重复或变形输入保守跳过重置，绕过 input 注入的相同裸消息无法可靠区分。队列图片也必须原样交付：SDK 交付时缩放、转换或省略图片导致内容变化，会保守保留计划，而不是仅凭相同正文重置。

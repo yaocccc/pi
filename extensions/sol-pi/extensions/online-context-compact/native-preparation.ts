@@ -109,6 +109,11 @@ export function projectBranch(entries: SessionEntry[]) {
 	return buildSessionProjection(entries, undefined, byId);
 }
 
+export function projectContext(branch: SessionEntry[]) {
+	const projected = projectBranch(branch);
+	return { branch, projected, usage: estimateProjectedContextTokens(projected, branch) };
+}
+
 /** Estimate projected context without trusting usage captured before a later edit or compaction. */
 export function estimateProjectedContextTokens(
 	projection: SessionProjection,
@@ -209,16 +214,19 @@ export function prepareCompaction(
 	pathEntries: SessionEntry[],
 	settings: EffectiveCompactionSettings,
 ): CompactionPreparation | undefined {
+	return prepareWithContext(pathEntries, settings)?.preparation;
+}
+
+export function prepareWithContext(pathEntries: SessionEntry[], settings: EffectiveCompactionSettings) {
 	if (pathEntries.at(-1)?.type === "compaction") return undefined;
 
-	const projection = projectBranch(pathEntries);
-	const { entries } = projection;
+	const context = projectContext(pathEntries);
+	const { entries } = context.projected;
 	// The newest compaction is projected first. Older compaction entries can still
 	// occur in its retained raw range, but their projected contribution is empty.
 	const first = entries[0];
 	const previous = first?.sourceEntry.type === "compaction" && first.messages.length ? first.sourceEntry : undefined;
 	const start = previous ? 1 : 0;
-	const tokensBefore = estimateProjectedContextTokens(projection, pathEntries).tokens;
 	const { firstKeptEntryIndex, turnStartIndex, isSplitTurn } =
 		findProjectedCutPoint(entries, start, settings.keepRecentTokens);
 	const firstKeptEntryId = entries[firstKeptEntryIndex]?.sourceEntry.id;
@@ -242,14 +250,15 @@ export function prepareCompaction(
 	}
 	if (!messagesToSummarize.length && !turnPrefixMessages.length) return undefined;
 
-	return {
+	const preparation: CompactionPreparation = {
 		firstKeptEntryId,
 		messagesToSummarize,
 		turnPrefixMessages,
 		isSplitTurn,
-		tokensBefore,
+		tokensBefore: context.usage.tokens,
 		previousSummary: previous?.summary,
 		fileOps,
 		settings,
 	};
+	return { preparation, context };
 }

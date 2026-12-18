@@ -336,6 +336,23 @@ test("a growing summary cannot announce readiness, commit, continue or book debt
   assert.equal(restoreOnlineState(h.manager().getBranch()).cacheDebtTokens, 0);
 });
 
+test("an unserializable branch skips only this boundary and releases the job slot", async () => {
+  const h = harness();
+  const metadata = { value: 1n };
+  h.manager().appendCustomEntry("transient", metadata);
+  assert.equal(await h.boundary(), undefined);
+  assert.equal(h.requests.length, 0);
+  assert.equal(settle(h), undefined);
+  assert.deepEqual(h.notices, []);
+  assert.deepEqual(sessionActivities(h.pi), [{ name: "Online compaction" }]);
+
+  metadata.value = 1;
+  await h.boundary();
+  assert.equal(h.requests.length, 1, "no cancellation or session reset required");
+  h.finish(); await tick();
+  assert.equal(settle(h).entries[0].type, "compaction");
+});
+
 test("one running job deduplicates further boundaries; completed plan needs no continuation", async () => {
   const h = harness();
   await h.boundary(); await h.ready;

@@ -15,15 +15,16 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_COMPACTION_ECONOMICS, decideCompaction } from "./economics.ts";
 import { analyzePlanTransition, formatPlanSnapshot, parsePlanSteps, type PlanStep } from "./plan.ts";
-import { cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, summaryCostTokens, summaryInputTokens } from "./pricing.ts";
+import {
+	cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, prepareAndPriceCompaction,
+	summaryCostTokens, summaryInputTokens,
+} from "./pricing.ts";
 import {
 	ONLINE_STATE_ENTRY, appendOnlineState, recordBoundary, recordCompaction,
 	recordCompletedPlanHandoff, recordCorrection, recordProviderRequest, restoreOnlineState,
 	type ProgressSummary,
 } from "./state.ts";
-import {
-	estimateProjectedContextTokens, OCC_FILE_TRACKING, prepareCompaction, projectBranch,
-} from "./native-preparation.ts";
+import { OCC_FILE_TRACKING, projectBranch, projectContext } from "./native-preparation.ts";
 import { resolveOnlineSettings, resolveSummarySettings, type SettingsResolver } from "./settings.ts";
 import { registerOnlineTools, type PlanUpdateInput } from "./tools.ts";
 
@@ -253,8 +254,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			if (!eligible(ctx)) return;
 			const branch = ctx.sessionManager.getBranch();
 			const state = restoreOnlineState(branch);
-			const { tokens } = estimateProjectedContextTokens(projectBranch(branch), branch);
-			appendOnlineState(pi, recordProviderRequest(state, tokens));
+			appendOnlineState(pi, recordProviderRequest(state, projectContext(branch).usage.tokens));
 		});
 		pi.on("input", (event, ctx) => {
 			const correction = event.text.startsWith("CORRECTION:");
@@ -326,8 +326,16 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 			controller = local;
 			// Independent of a single agent run: a finished turn is not a cancelled job.
 			const modelKey = (current: ExtensionContext): string => JSON.stringify([current.model?.provider, current.model?.id, current.model?.api]);
-			const captured = { generation, session, prefix: JSON.stringify(branch), length: branch.length,
-				model: ctx.model, modelKey: modelKey(ctx) };
+			let captured;
+			try {
+				captured = { generation, session, prefix: JSON.stringify(branch), length: branch.length,
+					model: ctx.model, modelKey: modelKey(ctx), startedAt: performance.now() };
+			} catch {
+				// No detached job yet: release only our reservation, even on reentrant cancellation.
+				if (controller === local) controller = undefined;
+				return;
+			}
+			const { startedAt } = captured;
 			const valid = (current = ctx): boolean => {
 				// Pi can revoke ctx getters on reload/replacement. Cancellation must be
 				// checked BEFORE any captured-context access, including in error handling.
@@ -347,7 +355,6 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 					return false;
 				}
 			};
-			const startedAt = performance.now();
 			// Deliberately detached: only a later native boundary may consume its result.
 			activeJobs++;
 			void (async () => {
@@ -355,10 +362,11 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 					if (!valid()) return;
 					const settings = structuredClone(resolveSettings(ctx));
 					if (!settings.compaction.enabled) return;
-					const preparation = prepareCompaction(structuredClone(branch), settings.compaction);
-					if (!preparation) return;
-					const pricing = estimateCompactionPricing({ preparation, branch, ...observed, model: captured.model });
-					const { writeTokens, archiveTokens } = pricing;
+					const candidate = prepareAndPriceCompaction({
+						branch: structuredClone(branch), ...observed, model: captured.model,
+					}, settings.compaction);
+					if (!candidate) return;
+					const { preparation, pricing: { writeTokens, archiveTokens } } = candidate;
 					const forecast = forecastSummaryTokens(branch);
 					const memoTokens = forecast + Math.ceil(reminderFor(remaining).length / 4);
 					if (archiveTokens <= memoTokens) return;

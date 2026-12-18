@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildSessionProjection, SessionManager } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, summaryCostTokens, summaryInputTokens } from "../extensions/online-context-compact/pricing.ts";
+import {
+  cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, prepareAndPriceCompaction,
+  summaryCostTokens, summaryInputTokens,
+} from "../extensions/online-context-compact/pricing.ts";
 import { OCC_FILE_TRACKING, prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
 import { decideCompaction, DEFAULT_COMPACTION_ECONOMICS } from "../extensions/online-context-compact/economics.ts";
 
@@ -74,6 +77,27 @@ function fixture() {
     observedMessages: buildSessionProjection(branch).messages, model };
 }
 const price = input => estimateCompactionPricing(input);
+
+test("initial pricing shares preparation's projection and usage, but repricing reads the current branch", () => {
+  const { branch, observedMessages } = fixture();
+  const input = { branch, observedMessages, model };
+  // Compare to preparation alone rather than depending on SDK-specific read counts.
+  const firstId = branch[0].id, usage = branch.at(-1).message.usage;
+  let idReads = 0, usageReads = 0, total = usage.totalTokens;
+  Object.defineProperty(branch[0], "id", { get() { idReads++; return firstId; } });
+  Object.defineProperty(usage, "totalTokens", { get() { usageReads++; return total; } });
+
+  const preparation = prepareCompaction(branch, settings);
+  const preparationReads = [idReads, usageReads];
+  assert.ok(idReads > 0 && usageReads > 0);
+  idReads = usageReads = 0;
+  const candidate = prepareAndPriceCompaction(input, settings);
+  assert.deepEqual([idReads, usageReads], preparationReads, "no second projection or usage estimate");
+  assert.deepEqual(candidate, { preparation, pricing: price({ ...input, preparation }) });
+
+  total += 1000;
+  assert.equal(price({ ...input, preparation: candidate.preparation }).writeTokens, total);
+});
 
 test("usage-anchored pricing includes replayed reasoning once per assistant, not once per item", () => {
   const input = fixture();

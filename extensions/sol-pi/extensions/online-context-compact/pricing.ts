@@ -1,7 +1,9 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { calculateCost, getCurrentSystemMessage, type AnyModel, type Usage } from "@earendil-works/pi-ai";
 import { convertToLlm, estimateTokens, serializeConversation, type SessionEntry } from "@earendil-works/pi-coding-agent";
-import { estimateProjectedContextTokens, OCC_FILE_TRACKING, projectBranch, type CompactionPreparation } from "./native-preparation.ts";
+import {
+	OCC_FILE_TRACKING, prepareWithContext, projectContext, type CompactionPreparation, type EffectiveCompactionSettings,
+} from "./native-preparation.ts";
 import { measureProjection } from "./projection.ts";
 
 export const DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE = 3_000;
@@ -97,6 +99,25 @@ function reasoningExtra(message: AgentMessage): { tokens: number; ids: string[] 
 	return { tokens: Math.max(0, reasoning - Math.ceil(visibleChars / 4)), ids };
 }
 
+type PricingInput = {
+	branch: SessionEntry[];
+	observedMessages?: readonly AgentMessage[];
+	observedLeafId?: string | null;
+	model: PricingModel | undefined;
+};
+
+/** Share only the synchronous preparation snapshot, not a cache across requests or boundaries. */
+export function prepareAndPriceCompaction(input: PricingInput, settings: EffectiveCompactionSettings) {
+	const prepared = prepareWithContext(input.branch, settings);
+	if (!prepared) return;
+	const { preparation, context } = prepared;
+	return { preparation, pricing: price(input, preparation, context) };
+}
+
+export function estimateCompactionPricing(input: PricingInput & { preparation: CompactionPreparation }) {
+	return price(input, input.preparation, projectContext(input.branch));
+}
+
 /**
  * Keep native/provider usage as the context-size anchor, and credit the native
  * removable prefix for BOTH projected text and replayed opaque reasoning.
@@ -104,16 +125,9 @@ function reasoningExtra(message: AgentMessage): { tokens: number; ids: string[] 
  * Credit requires same-model, unique, unchanged source/projection matches and
  * fresh native usage. Unexplained usage stays in retained cost, never in savings.
  */
-export function estimateCompactionPricing(input: {
-	preparation: CompactionPreparation;
-	branch: SessionEntry[];
-	observedMessages?: readonly AgentMessage[];
-	observedLeafId?: string | null;
-	model: PricingModel | undefined;
-}) {
-	const { preparation, branch, observedMessages, model } = input;
-	const projected = projectBranch(branch);
-	const usage = estimateProjectedContextTokens(projected, branch);
+function price(input: PricingInput, preparation: CompactionPreparation, context: ReturnType<typeof projectContext>) {
+	const { observedMessages, observedLeafId, model } = input;
+	const { branch, projected, usage } = context;
 	const lastUsage = usage.lastUsageIndex === null ? undefined : projected.messages[usage.lastUsageIndex];
 	let reasoningStatus = "available";
 	if (!model || !RESPONSES_APIS.has(model.api)) reasoningStatus = "unsupported_model";
@@ -141,11 +155,11 @@ export function estimateCompactionPricing(input: {
 		? measureProjection(preparation, observedMessages, reasoningStatus === "available" ? track : undefined)
 		: { visibleArchiveTokens: 0, observedVisibleTokens: null, nonSystemTokens: 0 };
 	let writeTokens = usage.tokens;
-	if (usage.lastUsageIndex === null && observedMessages && input.observedLeafId) {
+	if (usage.lastUsageIndex === null && observedMessages && observedLeafId) {
 		// The request already contains everything through this leaf, including OP
 		// placeholders. Only append the assistant/tool messages produced afterwards.
 		// Find the suffix in branch order: projection moves the latest checkpoint to the front.
-		const anchor = branch.findIndex(entry => entry.id === input.observedLeafId);
+		const anchor = branch.findIndex(entry => entry.id === observedLeafId);
 		if (anchor !== -1) {
 			const tail: AgentMessage[] = [];
 			if (anchor + 1 < branch.length) {
