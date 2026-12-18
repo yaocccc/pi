@@ -24,7 +24,7 @@ export interface Batch {
 	tasks: RuntimeTask[];
 	finished: boolean;
 	cancelled: boolean;
-	execute: (task: RuntimeTask) => Promise<Record<string, any>>;
+	execute?: (task: RuntimeTask) => Promise<Record<string, any>>;
 }
 /** Session-owned queue: slots and path locks span all batches until task cleanup. */
 export class WorkerRuntime {
@@ -45,7 +45,7 @@ export class WorkerRuntime {
 		try { this.onChange(); } catch { /* UI may already be disposed */ }
 		for (const listener of [...this.listeners]) listener();
 	}
-	start(input: Omit<Batch, "id" | "tasks" | "finished" | "cancelled">, tasks: WorkerTask[], cwd: string): Batch {
+	start(input: Required<Omit<Batch, "id" | "tasks" | "finished" | "cancelled">>, tasks: WorkerTask[], cwd: string): Batch {
 		if (this.closed) throw new Error("Worker 会话已关闭");
 		if (this.batches.size >= 64) throw new Error("本会话已达 64 个 Worker 批次上限；请在新会话继续");
 		const batch: Batch = { ...input, id: randomUUID(), tasks: [], finished: false, cancelled: false };
@@ -93,7 +93,7 @@ export class WorkerRuntime {
 				const timeout = () => { task.timedOut = true; this.cancelTask(task, "Worker 任务超时", "task_timeout"); };
 				task.timer = setTimeout(timeout, task.batch.timeoutMs);
 				task.timer.unref();
-				void Promise.resolve().then(() => task.batch.execute(task)).then((result) => {
+				void Promise.resolve().then(() => task.batch.execute!(task)).then((result) => {
 					task.result = result;
 				}, (error) => {
 					task.result = this.failure(error instanceof Error ? error.message : String(error));
@@ -131,7 +131,11 @@ export class WorkerRuntime {
 		ui.phaseCode = task.result?.execution?.timed_out ? "timed_out" : task.result?.execution?.cancelled ? "cancelled" : ui.status;
 		batch.ui.completed = batch.tasks.reduce((n, item) => item.state === "finished" ? n + 1 : n, 0);
 		batch.finished = batch.ui.completed === batch.tasks.length;
-		if (batch.finished) batch.ui.finishedAt = Date.now();
+		if (batch.finished) {
+			batch.ui.finishedAt = Date.now();
+			// Keep historical results without retaining the fork snapshot and invocation context.
+			delete batch.execute;
+		}
 	}
 	private cancelTask(task: RuntimeTask, reason: string, source: string) {
 		if (task.state === "finished") return;

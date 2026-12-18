@@ -25,11 +25,15 @@ test("independent tasks bypass blocked queue entries; conflicts retain ordering 
 		await until(() => batch.tasks[2].state === "finished");
 		assert.equal(batch.tasks[1].state, "queued");
 		assert.equal(next.tasks[0].state, "queued");
+		assert.equal(typeof batch.execute, "function");
+		assert.equal(typeof next.execute, "function");
 		let returned = false;
 		const waiting = runtime.wait(batch.id).then(() => { returned = true; });
 		await delay(10); assert.equal(returned, false);
 		first.resolve(); await waiting; await runtime.wait(next.id);
 		assert.ok(batch.tasks.every((item) => item.state === "finished"));
+		assert.equal(runtime.get(batch.id).execute, undefined);
+		assert.equal(runtime.get(next.id).tasks[0].result, completed);
 		assert.ok(batch.tasks[0].overlappedWriter && batch.tasks[2].overlappedWriter);
 	} finally { first.resolve(); await runtime.dispose(); }
 });
@@ -80,6 +84,7 @@ test("blocking and failed tasks finish directly, release locks and preserve sibl
 	});
 	await runtime.wait(batch.id);
 	assert.equal(batch.finished, true);
+	assert.equal(runtime.get(batch.id).execute, undefined);
 	assert.deepEqual(batch.tasks.map((item) => item.result?.status), ["blocked", "completed", "failed"]);
 	assert.deepEqual(batch.ui.tasks.map((item) => item.status), ["blocked", "completed", "failed"]);
 	assert.equal(batch.ui.completed, 3);
@@ -110,6 +115,11 @@ test("invocation abort waits for cleanup, cancellation wins over late success, a
 	}, 1);
 	await until(() => batch.tasks[0].state === "running");
 	await delay(0);
+	const queued = start(runtime, [task("a.ts")], async () => completed);
+	assert.equal(queued.tasks[0].state, "queued");
+	runtime.cancel(queued.id);
+	assert.equal(runtime.get(queued.id).execute, undefined);
+	assert.equal(queued.tasks[0].result?.failure.category, "cancelled");
 	const controller = new AbortController();
 	let returned = false;
 	const waiting = runtime.wait(batch.id, controller.signal).then(() => { returned = true; });
@@ -119,7 +129,9 @@ test("invocation abort waits for cleanup, cancellation wins over late success, a
 	assert.equal(batch.tasks[0].state, "running");
 	assert.equal(batch.tasks[1].state, "finished");
 	assert.equal(runtime.busy, true, "abort does not release the session while cleanup still owns its paths");
+	assert.equal(typeof batch.execute, "function");
 	cleanup.resolve(); await waiting;
+	assert.equal(runtime.get(batch.id).execute, undefined);
 	assert.equal(runtime.busy, false);
 	assert.equal(batch.tasks[0].result?.failure.category, "cancelled");
 	assert.equal(batch.tasks[0].result?.execution.termination_source, "invocation_abort");
