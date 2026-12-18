@@ -11,13 +11,20 @@ function isSensitiveUiField(key: string, value: unknown): boolean {
 	return UI_SENSITIVE_KEY.test(key);
 }
 
+// A label ends at the first dash; check its keyword once, independently of the footer.
+const PEM_LABEL = String.raw`(?=[^-\r\n]*?(?:PRIVATE KEY|SECRET))[^-\r\n]*-----`;
+// Any sensitive footer closes the block. If none remains, no later header can close either.
+const PEM_BLOCK = new RegExp(String.raw`-----BEGIN ${PEM_LABEL}(?:[\s\S]*?(-----END ${PEM_LABEL})|[\s\S]*)`, "gi");
+
 export function sanitizeUiText(value: string): string {
 	const stripped = value
 		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
 		.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, " ")
-		.replace(/-----BEGIN [^-\r\n]*(?:PRIVATE KEY|SECRET)[^-\r\n]*-----[\s\S]*?-----END [^-\r\n]*(?:PRIVATE KEY|SECRET)[^-\r\n]*-----/gi, "[PEM 已隐藏]")
+		.replace(PEM_BLOCK, (block, footer) => footer ? "[PEM 已隐藏]" : block)
 		.replace(/\b((?:authorization|cookie|x-auth)\s*:\s*)[^'"\r\n]+/gi, "$1[已隐藏]")
-		.replace(/\b((?:[a-z0-9]+[_-])*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|mnemonic|credential|auth|authorization|cookie)(?:[_-][a-z0-9]+)*\s*[:=]\s*)[^\s,;&]+/gi, "$1[已隐藏]")
+		// A dash starts a new word, unlike "_". Consume the whole key chain even without a value.
+		.replace(/\b((?:[a-z0-9]+_)*(?:token|secret|password|passwd|api[-_]?key|private[-_]?key|mnemonic|credential|auth|authorization|cookie)(?![a-z0-9])(?:[_-][a-z0-9]+)*)(?:(\s*[:=]\s*)[^\s,;&]+)?/gi,
+			(match, key, separator) => separator ? `${key}${separator}[已隐藏]` : match)
 		.replace(/\b(?:[a-f0-9]{64,}|[A-Za-z0-9+/_=-]{64,})\b/g, "[高熵内容已隐藏]");
 	const words = stripped.trim().split(/\s+/, 25);
 	if ([12, 15, 18, 21, 24].includes(words.length) && words.every((word) => /^[a-z]{3,10}$/.test(word))) return "[疑似助记词已隐藏]";

@@ -9,6 +9,7 @@ import {
     extractNamingMessages,
     isAutonameCoolingDown,
     isExtensionOwnedName,
+    latestAutonameAttemptAt,
     parseNamingDecision,
     responseText,
     validateName,
@@ -72,13 +73,24 @@ const requestSessionName = async (
     };
 };
 
-function* ancestors(manager: ExtensionContext["sessionManager"], id: string | null) {
+function namingBranch(manager: ExtensionContext["sessionManager"], id: string | null, cooldownSeconds: number) {
+    const branch = [];
+    const now = Date.now();
+    let checkCooldown = cooldownSeconds > 0;
     while (id) {
         const entry = manager.getEntry(id);
-        if (!entry) return;
-        yield entry;
+        if (!entry) break;
+        if (checkCooldown && entry.type === "custom" && entry.customType === AUTONAME_ENTRY_TYPE) {
+            const startedAt = latestAutonameAttemptAt([entry]);
+            if (startedAt !== undefined) {
+                if (isAutonameCoolingDown(startedAt, cooldownSeconds, now)) return;
+                checkCooldown = false; // Only the newest valid attempt counts.
+            }
+        }
+        branch.push(entry);
         id = entry.parentId;
     }
+    return branch.reverse();
 }
 
 export default function autoname(pi: ExtensionAPI): void {
@@ -106,9 +118,8 @@ export default function autoname(pi: ExtensionAPI): void {
             const config = await loadAutonameConfig();
             if (!isCurrent() || !config.enabled) return;
 
-            if (isAutonameCoolingDown(ancestors(manager, leafId), config.cooldownSeconds)) return;
-
-            const branch = leafId ? manager.getBranch(leafId) : [];
+            const branch = namingBranch(manager, leafId, config.cooldownSeconds);
+            if (!branch) return;
             const currentName = pi.getSessionName();
             if (currentName !== undefined && !isExtensionOwnedName(currentName, branch)) return;
             const messages = extractNamingMessages(branch, message);

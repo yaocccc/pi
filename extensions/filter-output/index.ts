@@ -66,7 +66,12 @@ export default (pi: ExtensionAPI) => {
             replacement: '$1=[REDACTED]',
         },
         { pattern: /\bbearer\s+[\w.-]{20,}\b/gi, replacement: 'Bearer [REDACTED]' },
-        { pattern: /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}\b/g, replacement: '[JWT_REDACTED]' },
+        // Later eyJ starts in the same segment share its suffix. Consume the
+        // segment even on failure so neither candidate nor replace retries them.
+        {
+            pattern: /\beyJ[\w-]{10,}(?:\.[\w-]{10,}\.[\w-]{10,}\b)?/g,
+            transform: (value: string) => value.includes('.') ? '[JWT_REDACTED]' : value,
+        },
         // Stay inside one authority: in particular, a failed match cannot
         // scan through the next :// prefix looking for a distant @.
         {
@@ -111,8 +116,8 @@ export default (pi: ExtensionAPI) => {
                 if (value === web3Mask || /^(?:0x)?[a-f0-9]{64}$/i.test(value)) return field;
                 return `${prefix}[REDACTED]"`;
             });
-            for (const { pattern, replacement } of sensitivePatterns) {
-                text = text.replace(pattern, replacement);
+            for (const { pattern, replacement, transform } of sensitivePatterns) {
+                text = transform ? text.replace(pattern, transform) : text.replace(pattern, replacement);
             }
             text = text.replace(projectKey, (key, body) => body.length >= 20 ? '[OPENAI_KEY_REDACTED]' : key);
             if (text === item.text) continue;

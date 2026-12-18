@@ -96,6 +96,22 @@ test('unauthenticated database URLs stop at the authority, not a later @', async
     assert.equal((await filter(`${text}\nredis://user:test@host`)).text, `${text}\nredis://user:[REDACTED]@host`);
 });
 
+test('JWT masking preserves boundaries and skips repeated incomplete prefixes', async () => {
+    const filter = setup();
+    const part = 'abc-DEF_12';
+    const short = part.slice(1);
+    const jwt = `eyJ${part}.${part}.${part}`;
+    const repeated = 'eyJ-'.repeat(1000);
+    const unchanged = [
+        repeated, `${repeated}.${part}`, `x${jwt}`, `eyJ${short}.${part}.${part}`,
+        `eyJ${part}.${short}.${part}`, `eyJ${part}.${part}.${short}-`,
+    ].join('\n');
+    assert.equal((await filter(unchanged)).result, undefined);
+    assert.equal((await filter(`x-${jwt}-`)).text, 'x-[JWT_REDACTED]-');
+    const log = `INFO start\n${unchanged}\n${repeated}${jwt} ${jwt}\nINFO done`;
+    assert.equal((await filter(log)).text, `INFO start\n${unchanged}\n[JWT_REDACTED] [JWT_REDACTED]\nINFO done`);
+});
+
 test('project, service-account and fine-grained tokens are masked in full', async () => {
     const filter = setup();
     const body = 'X'.repeat(22);

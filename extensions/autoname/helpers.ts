@@ -86,12 +86,12 @@ export function extractNamingMessages(entries: readonly unknown[], pending?: Use
     return messages;
 }
 
-const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/i;
+const fence = /^```(?:json)?([\s\S]*)```$/i;
 
 /** Parse only the two allowed, strict JSON naming decisions. */
 export function parseNamingDecision(response: string): NamingDecision | undefined {
     const trimmed = response.trim();
-    const candidate = trimmed.match(fence)?.[1] ?? trimmed;
+    const candidate = trimmed.match(fence)?.[1].trim() ?? trimmed;
     let value: unknown;
     try {
         value = JSON.parse(candidate);
@@ -121,15 +121,9 @@ export type AutonameProvenance = {
     name: string;
 };
 
-// Pi branch arrays are chronological; lazy parent walks start at the leaf.
-type Branch = readonly unknown[] | IterableIterator<unknown>;
-
-function* reverse(entries: readonly unknown[]) {
-    for (let index = entries.length - 1; index >= 0; index--) yield entries[index];
-}
-
-function latestAutoname<T>(entries: Branch, read: (data: UnknownRecord) => T | undefined): T | undefined {
-    for (const entry of "next" in entries ? entries : reverse(entries)) {
+function latestAutoname<T>(entries: readonly unknown[], read: (data: UnknownRecord) => T | undefined): T | undefined {
+    for (let index = entries.length - 1; index >= 0; index--) {
+        const entry = entries[index];
         if (!isRecord(entry) || entry.type !== "custom" || entry.customType !== AUTONAME_ENTRY_TYPE) continue;
         if (!isRecord(entry.data) || entry.data.version !== 1) continue;
         const result = read(entry.data);
@@ -146,18 +140,18 @@ export function isExtensionOwnedName(name: string | undefined, entries: readonly
     return name !== undefined && latestAutonameProvenance(entries)?.name === name;
 }
 
-export function latestAutonameAttemptAt(entries: Branch): number | undefined {
+export function latestAutonameAttemptAt(entries: readonly unknown[]): number | undefined {
     return latestAutoname(entries, data => data.kind === "attempt" && typeof data.startedAt === "number"
         ? data.startedAt : undefined);
 }
 
 export function isAutonameCoolingDown(
-    entries: Branch,
+    source: readonly unknown[] | number,
     cooldownSeconds: number,
     now = Date.now(),
 ): boolean {
     if (cooldownSeconds <= 0) return false;
-    const startedAt = latestAutonameAttemptAt(entries);
+    const startedAt = typeof source === "number" ? source : latestAutonameAttemptAt(source);
     return startedAt !== undefined && now < startedAt + cooldownSeconds * 1_000;
 }
 

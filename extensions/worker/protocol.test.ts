@@ -3,7 +3,7 @@ import test, { type TestContext } from "node:test";
 import workerExtension, { validateWorkerInput, batchResponse, batchUiSnapshot } from "./index.ts";
 import { WorkerRuntime } from "./runtime.ts";
 import { DEFAULT_OPTIONS } from "./config.ts";
-import { compactWorkerResult, modelVisibleResult, serializePayload, sanitizeStructuredValue } from "./data.ts";
+import { compactWorkerResult, modelVisibleResult, serializePayload, sanitizeStructuredValue, sanitizeUiText } from "./data.ts";
 import type { RouteOverrides } from "./types.ts";
 import type { executeTask } from "./process.ts";
 import { isFinishedPayload, until, start, task as writeTask } from "./fixtures/helpers.ts";
@@ -198,6 +198,24 @@ test("real UI snapshots preserve numeric protocol usage and detach sanitized use
 	assert.equal(next.details.tasks[0].usage.contextTokens, 1200);
 	assert.equal(next.details.tasks[0].activities.some((item: any) => item.label === "tampered"), false);
 	assert.deepEqual(result, original);
+});
+
+test("UI text masks assigned key segments without changing word boundaries or separators", () => {
+	assert.equal(sanitizeUiText("app_ApI-Key_v2 : x; a-ToKeN-id=y"), "app_ApI-Key_v2 : [已隐藏]; a-ToKeN-id=[已隐藏]");
+	assert.equal(sanitizeUiText("_a-token=v _a_token=v"), "_a-token=[已隐藏] _a_token=v");
+	assert.equal(sanitizeUiText("authorization=x note=token=y"), "authorization=[已隐藏] note=token=[已隐藏]");
+	assert.equal(sanitizeUiText("token-token-word tokenized=x"), "token-token-word tokenized=x");
+	assert.equal(sanitizeUiText("token-".repeat(96) + "word"), "[高熵内容已隐藏]");
+});
+
+test("UI text uses the first non-overlapping sensitive PEM footer and preserves unclosed blocks", () => {
+	const header = "-----BEGIN RSA PRIVATE KEY-----";
+	const footer = "-----END SECRET-----";
+	assert.equal(sanitizeUiText(`${header}\nx\n${footer} ${footer}`), `[PEM 已隐藏] ${footer}`);
+	const shared = `${header}END SECRET-----`;
+	assert.equal(sanitizeUiText(shared), shared);
+	const open = `${header}\n`.repeat(128);
+	assert.equal(sanitizeUiText(open + "token=x"), open + "token=[已隐藏]");
 });
 
 test("registered Worker redacts token credentials while preserving numeric counters and independent snapshots", async () => {

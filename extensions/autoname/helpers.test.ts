@@ -36,6 +36,9 @@ test("parseNamingDecision accepts only strict decision objects", () => {
         name: "Autoname extension",
     });
     assert.equal(parseNamingDecision('{"action":"rename","name":"x","extra":true}'), undefined);
+    assert.deepEqual(parseNamingDecision('```JsOn\u2003{"action":"keep"}\u00a0```'), { action: "keep" });
+    assert.equal(parseNamingDecision('```json' + " ".repeat(1024) + '{"action":"keep"}``'), undefined);
+    assert.equal(parseNamingDecision('```{"action":"keep"}``` trailing'), undefined);
     assert.equal(parseNamingDecision('rename it'), undefined);
 });
 

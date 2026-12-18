@@ -123,6 +123,7 @@ test("cooldown stops at the latest attempt without reading history or delaying a
     let reads = 0;
     h.append({ type: "message", message: { role: "user", get content() { reads++; return "old"; } } });
     await h.sendUser("first");
+    assert.deepEqual(h.calls, { getEntry: 1, getBranch: 0, complete: 1 });
     assert.equal(reads, 1);
     const attempt = h.branch.at(-1);
     h.append({ type: "message", message: { role: "assistant", content: "answer" } });
@@ -140,6 +141,21 @@ test("cooldown stops at the latest attempt without reading history or delaying a
     await h.sendUser("other branch");
     assert.equal(h.calls.complete, 3);
     assert.deepEqual(h.state.kinds, ["attempt", "attempt", "attempt"]);
+});
+
+test("only the newest valid attempt controls cooldown, regardless of timestamp order", async (t) => {
+    await useConfigDir(t, "autoname-attempt-");
+    const h = createHarness(async () => renameResponse("新标题"));
+    h.pi.appendEntry("autoname", { version: 1, kind: "attempt", startedAt: Date.now() + 600_000 });
+    h.pi.appendEntry("autoname", { version: 1, kind: "attempt", startedAt: 0 });
+    await h.sendUser("retry");
+    assert.equal(h.state.name, "新标题");
+
+    // Neither the set-name entry nor a malformed attempt hides the fresh attempt.
+    h.pi.appendEntry("autoname", { version: 1, kind: "attempt", startedAt: "invalid" });
+    const before = { ...h.calls };
+    await h.sendUser("cooling");
+    assert.deepEqual(h.calls, { ...before, getEntry: before.getEntry + 3 });
 });
 
 test("autoname ignores non-user messages", { timeout: 5_000 }, async (t) => {
