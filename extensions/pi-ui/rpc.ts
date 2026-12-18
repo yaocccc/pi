@@ -67,7 +67,7 @@ export function registerExtensionRpc(pi: ExtensionAPI): void {
         handler: async (args, ctx) => {
             if (ctx.mode !== 'rpc' || !ctx.hasUI) return;
             let id = '';
-            let response: { id: string; result?: unknown; error?: { code: string; message: string } };
+            let response: string;
             try {
                 const request = JSON.parse(args);
                 if (typeof request?.id === 'string' && request.id.length <= 128) id = request.id;
@@ -77,16 +77,15 @@ export function registerExtensionRpc(pi: ExtensionAPI): void {
                 const handler = getCapability<RpcMethod>(pi, methodCapability(request.method));
                 if (!handler) throw new RpcUnavailableError(`Extension method unavailable: ${request.method}`);
                 const result = await handler(request.params, ctx);
-                response = { id, result: result ?? null };
-                // Keep validation separate: third-party methods can return custom toJSON objects.
-                JSON.stringify(response);
+                // Serialize once inside the guard: a method's toJSON may be stateful or throw.
+                response = JSON.stringify({ id, result: result ?? null });
             } catch (error) {
-                response = { id, error: {
+                response = JSON.stringify({ id, error: {
                     code: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'extension-error',
                     message: error instanceof Error ? error.message : String(error),
-                } };
+                } });
             }
-            let message = EXTENSION_RPC_PREFIX + JSON.stringify(response);
+            let message = EXTENSION_RPC_PREFIX + response;
             // At most six bytes per UTF-16 unit (\uXXXX) plus the surrounding quotes.
             if (message.length * 6 + 2 > MAX_ENCODED_MESSAGE_BYTES &&
                 Buffer.byteLength(JSON.stringify(message)) > MAX_ENCODED_MESSAGE_BYTES) {

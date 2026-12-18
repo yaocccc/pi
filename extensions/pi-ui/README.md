@@ -59,6 +59,8 @@
 {"id":"read-1","error":{"code":"unavailable","message":"Extension capability unavailable"}}
 ```
 
+桥只序列化一次方法结果，方法返回 `undefined` 时发送 `result: null`。序列化抛错时按方法异常处理，保留 `Error` 的字符串 `code`，否则使用 `extension-error`。
+
 传输错误包括 invalid-request/unavailable/extension-error/response-too-large；业务错误见能力指南。notify.message **再次 JSON 编码后的 UTF-8 大小**上限为 32 MiB，超限返回短错误，不应断开后端。未知消息、畸形载荷和未匹配 ID 不更新状态。
 
 记录只通过 worker.transcript 获取：后端验证 descriptor/路径/游标并限制读取。前端不猜路径、不制造游标、不读第三方私有文件；分页与缺失记录处理见 [Worker](../worker/README.md)。

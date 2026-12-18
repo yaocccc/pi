@@ -47,6 +47,23 @@ test('bridge validates envelopes, reports structured failures and remains bus-lo
     assert.equal(h.replies.pop().error.code, 'extension-error');
 });
 
+test('bridge serializes results once and reports serialization errors', async () => {
+    const h = harness();
+    let calls = 0;
+    registerRpcMethod(h.pi, 'example.json', () => ({ toJSON() {
+        if (++calls > 1) throw new Error('cannot serialize again');
+        return 'first';
+    } }));
+    await h.invoke({ id: 'one', method: 'example.json' });
+    assert.equal(calls, 1);
+    assert.deepEqual(h.replies.pop(), { id: 'one', result: 'first' });
+    await h.invoke({ id: 'two', method: 'example.json' });
+    assert.deepEqual(h.replies.pop(), { id: 'two', error: { code: 'extension-error', message: 'cannot serialize again' } });
+    registerRpcMethod(h.pi, 'example.void', () => undefined);
+    await h.invoke({ id: 'three', method: 'example.void' });
+    assert.deepEqual(h.replies.pop(), { id: 'three', result: null });
+});
+
 test('oversized escaped replies return bounded errors and leave the bridge usable', async () => {
     const h = harness();
     // Raw JSON fits the receiver limit, but embedding it in notify.message

@@ -59,6 +59,8 @@ Strip only the exact `pi-ui:rpc:v1:` prefix and correlate the inner read-1, not 
 {"id":"read-1","error":{"code":"unavailable","message":"Extension capability unavailable"}}
 ```
 
+The bridge serializes the method result once and sends `result: null` if the method returns `undefined`. Serialization exceptions follow the same rules as method exceptions: the bridge preserves a string `code` on an `Error` and otherwise uses `extension-error`.
+
 Transport errors include invalid-request/unavailable/extension-error/response-too-large; capability guides own business errors. The UTF-8 size of **JSON-encoded notify.message** is limited to 32 MiB. Oversized replies produce a short error, not a backend disconnect. Unknown messages, malformed payloads, and unmatched IDs must not update state.
 
 Read recordings only through worker.transcript: the backend validates descriptors/paths/cursors and bounds reads. Frontends must not guess paths, fabricate cursors, or read extension-private files. See [Worker](../worker/README_EN.md) for pagination and missing-record handling.
