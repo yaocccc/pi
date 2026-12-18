@@ -1,9 +1,16 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import persistentReasoning from "./index.ts";
 import type { Item } from "./protocol.ts";
 
+// Never read the user's Codex catalog: an empty CODEX_HOME has none.
+const home = mkdtempSync(join(tmpdir(), "persistent-reasoning-"));
+process.env.CODEX_HOME = home;
+test.after(() => rmSync(home, { recursive: true, force: true }));
 const id = "gpt-6.3-astra";
 const deadline = { type: "reasoning_deadline", id: "rd_1", deadline: "2027-01-01T00:00:00Z", reason: "activated" };
 const timing = [deadline, { type: "current_time_reminder", id: "ctr_1", current_time: "2026-12-31T00:00:00Z" },
@@ -18,7 +25,7 @@ function fixture(provider = "openai", branch: Item[] = [], session = "main") {
 	const handlers = new Map<string, (event: Item, ctx: Item) => any>();
 	persistentReasoning({ on: (name: string, fn: any) => handlers.set(name, fn) } as unknown as ExtensionAPI);
 	const ctx = {
-		model: { id, provider, api: `${provider}-responses`, reasoning: true, thinkingLevelMap: { max: "max" } },
+		model: { id, provider, api: `${provider}-responses`, baseUrl: "https://chatgpt.com/backend-api", reasoning: true, thinkingLevelMap: { max: "max" } },
 		thinkingLevel: "max", sessionManager: { getBranch: () => branch, getSessionId: () => session },
 	};
 	const emit = (name: string, event: Item = {}) => handlers.get(name)!({ type: name, ...event }, ctx);
@@ -37,8 +44,19 @@ function fixture(provider = "openai", branch: Item[] = [], session = "main") {
 	return { ctx, emit, stream, request, end, branch };
 }
 
-for (const provider of ["openai", "openai-codex"]) test(`${provider}: max rewrites effort, not other tools, settings or input`, () => {
-	const f = fixture(provider);
+test("Codex max stays native without a trusted catalog: no hosted clock, persistent settings or replay metadata", () => {
+	const f = fixture("openai-codex");
+	const body = { reasoning: { effort: "max" }, tools: [{ type: "function", name: "read" }] };
+	const original = structuredClone(body);
+	assert.equal(f.request([user], body), undefined);
+	assert.deepEqual(body, original);
+	assert.equal(f.emit("cache_warming_decision"), undefined);
+	f.stream({ type: "response.completed", response: { output: [call] } });
+	assert.equal(f.end(), undefined);
+});
+
+test("OpenAI max rewrites effort, not other tools, settings or input", () => {
+	const f = fixture();
 	const tool = { type: "function", name: "read" };
 	const body = { reasoning: { effort: "medium", summary: "auto" }, service_tier: "priority", tools: [tool, { type: "clock" }], include: ["other"] };
 	const input = [{ type: "configuration_update", reasoning: { effort: "max" } }, user];
@@ -69,7 +87,7 @@ test("non-max, other models/routes, background calls and ordinary cache warming 
 });
 
 test("restart replays ordered terminal output, exact tool arguments and the current packed result, without duplicating encrypted blocks", () => {
-	const f = fixture("openai-codex");
+	const f = fixture();
 	f.request([user]);
 	f.stream({ type: "response.output_item.done", output_index: 1, item: { ...reasoning, encrypted_content: undefined } });
 	const output = [deadline, reasoning, ...timing.slice(1), commentary, call];
@@ -77,11 +95,11 @@ test("restart replays ordered terminal output, exact tool arguments and the curr
 	f.end();
 	const serialized = JSON.stringify(f.branch);
 	assert.equal(serialized.match(/opaque/g)?.length, 1);
-	const restored = fixture("openai-codex", JSON.parse(serialized));
+	const restored = fixture("openai", JSON.parse(serialized));
 	const native = [user, reasoning, { ...commentary, phase: undefined }, { ...call, arguments: '{"path":"x"}' }, result];
 	assert.deepEqual(restored.request(native).input, [user, ...output, result]);
-	assert.deepEqual(fixture("openai-codex", f.branch, "fork").request(native).input, native);
-	assert.deepEqual(fixture("openai", f.branch).request(native).input, native);
+	assert.deepEqual(fixture("openai", f.branch, "fork").request(native).input, native);
+	assert.equal(fixture("openai-codex", f.branch).request(native), undefined);
 });
 
 test("rolling compaction retains the original timer and reasoning, not summarized tool traffic or a completed task", () => {

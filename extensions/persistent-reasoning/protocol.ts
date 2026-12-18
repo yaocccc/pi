@@ -34,7 +34,7 @@ function expand(message: AssistantMessage, item: SavedItem): Item | undefined {
 
 // A function_call_output shares the tool's call_id but is never an anchor:
 // its content must come from Pi (including SoL-Pi's packed observations).
-function key(item: Item) {
+export function key(item: Item) {
 	if (item.type === "function_call" || item.type === "custom_tool_call") return `call:${item.call_id}`;
 	return item.id;
 }

@@ -12,7 +12,7 @@ Personal [Pi Coding Agent](https://pi.dev) configuration and optional extensions
 
 Native Pi's `/reload` reloads extensions; when using an RPC frontend, extension changes require restarting the backend.
 
-With [persistent-reasoning](extensions/persistent-reasoning/README_EN.md) loaded, GPT-6.3 Astra `max` uses Persistent Reasoning (up to 24 hours) instead of fixed effort. Other models are unchanged.
+With [persistent-reasoning](extensions/persistent-reasoning/README_EN.md) loaded, `max` on GPT-6.3 Astra (`gpt-6.3-astra`) via `openai` or `openai-codex` uses Persistent Reasoning (up to 24 hours) instead of fixed effort. `openai` uses the official hosted protocol; `openai-codex` uses client-side injection and needs a valid Codex model cache, otherwise it keeps native `max`.
 
 ## Documentation
 

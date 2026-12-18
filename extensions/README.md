@@ -52,7 +52,7 @@ extensions/pi-ui/<模块>/   → <目标>/ui/<模块>/
 | ask-question | Agent 工具 `ask_question`；排队、取消与答案校验 | [问卷](ask-question/README.md) |
 | worker | Agent 工具 `worker`；UI 命令 `/worker_settings` | [调度、设置与只读记录](worker/README.md) |
 | codex-fast | UI 命令 `/codex-fast`；后端档位策略与保存 | [Fast / Ultrafast](codex-fast/README.md) |
-| persistent-reasoning | 将 GPT-6.3 Astra 的 `max` 映射为 24h Persistent Reasoning，无独立 UI | [适用范围与恢复普通 max](persistent-reasoning/README.md) |
+| persistent-reasoning | 将 GPT-6.3 Astra 的 `max` 映射为 24h Persistent Reasoning（`openai` 托管，`openai-codex` 客户端注入），无独立 UI | [适用范围与恢复普通 max](persistent-reasoning/README.md) |
 | sol-pi | `obs_recall`、`update_plan`；归档与在线压缩 | [配置、协议与兼容限制](sol-pi/README.md) |
 | autoname | 主会话自动命名；可有额外模型请求 | [命名策略](autoname/README.md) |
 | filter-output | 成功工具结果的启发式敏感信息过滤 | [过滤范围与局限](filter-output/README.md) |
