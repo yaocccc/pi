@@ -6,7 +6,16 @@ export const WORKER_CAPABILITY = "worker:v1";
 // Pure settings and wire contracts; no persistence, model registry, or UI implementation.
 export const PRESETS = ["normal", "deep"] as const;
 export const MODES = ["scout", "executor", "review", "advisor"] as const;
+export const SESSION_MODES = ["new", "fork"] as const;
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+export const SETTING_LIMITS = {
+	maxConcurrentWorkers: [1, 16],
+	/** Maximum Worker nesting depth; the main session is depth 0. */
+	maxDepth: [1, 3],
+	defaultTimeoutMs: [1_000, 3_600_000],
+	maxOutputBytes: [8_192, 1_048_576],
+} as const;
 
 export interface SettingsErrorData {
 	code: "invalid-config" | "invalid-number" | "model-unavailable" | "thinking-unsupported" | "save-failed";
@@ -147,11 +156,11 @@ export function routeEntries(config: RoutingConfig, { enabledOnly = false } = {}
 /** Unlike legacy config loading, interactive saves reject rather than clamp/coerce input. */
 export function parseSettings(input: unknown): RoutingConfig {
 	const value: Record<string, unknown> = { version: 2, ...expandSettings(input) };
-	const fields = ["version", ...PRESETS, "maxConcurrentWorkers", "maxDepth", "defaultTimeoutMs", "maxOutputBytes"];
+	const fields = ["version", ...PRESETS, ...Object.keys(SETTING_LIMITS)];
 	if (fields.some((field) => !Object.hasOwn(value, field)) || Object.keys(value).some((key) => key !== "overrides" && key !== "aliases" && !fields.includes(key)) || value.version !== 2) {
 		return fail({ code: "invalid-config" });
 	}
-	for (const [field, min, max] of [["maxConcurrentWorkers", 1, 16], ["maxDepth", 1, 3], ["defaultTimeoutMs", 1_000, 3_600_000], ["maxOutputBytes", 8_192, 1_048_576]] as const) {
+	for (const [field, [min, max]] of Object.entries(SETTING_LIMITS)) {
 		const number = value[field];
 		if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) fail({ code: "invalid-number", field });
 	}

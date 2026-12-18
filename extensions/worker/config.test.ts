@@ -89,6 +89,20 @@ test("flat defaults fill only missing options and preserve custom fields", (t) =
 	}
 });
 
+test("only legacy file options coerce, clamp or fall back; depth always rejects invalid values", () => {
+	for (const [field, value, expected] of [
+		["maxConcurrentWorkers", "2.5", 2.5],
+		["defaultTimeoutMs", Infinity, 3_600_000],
+		["maxOutputBytes", -Infinity, 8_192],
+		["maxOutputBytes", NaN, DEFAULT_OPTIONS.maxOutputBytes],
+	] as const) {
+		const raw = { ...settings(), [field]: value };
+		assert.equal(validateConfig(raw).config[field], expected);
+		assert.throws(() => parseSettings(raw), { data: { code: "invalid-number", field } });
+	}
+	assert.throws(() => validateConfig({ ...settings(), maxDepth: Infinity }), /maxDepth/);
+});
+
 test("complete options are normalized without rewriting explicit falsy values", (t) => {
 	const file = settingsFile(t);
 	const raw = { ...settings(), version: 0, maxConcurrentWorkers: 0, defaultTimeoutMs: null, maxOutputBytes: "" };

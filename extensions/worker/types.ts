@@ -1,33 +1,13 @@
+import type { AgentToolParams } from "@earendil-works/pi-agent-core";
+import type { SETTING_LIMITS, THINKING_LEVELS } from "./api.ts";
+import type { InputSchema, TaskSchema } from "./schema.ts";
 
-
-
-export type WorkerMode = "scout" | "executor" | "review" | "advisor";
-export type WorkerSessionMode = "new" | "fork";
-export type WorkerPreset = "normal" | "deep";
-export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
-
-export interface WorkerTask {
-	mode: WorkerMode;
-	title?: string;
-	objective: string;
-	preset: WorkerPreset;
-	/** Explicit fork snapshots the parent's active branch at batch admission. */
-	sessionMode: WorkerSessionMode;
-	context?: string;
-	relevantFiles?: string[];
-	allowedPaths?: string[];
-	forbiddenPaths?: string[];
-	acceptanceCriteria?: string[];
-	cwd?: string;
-	/** Give this Worker the worker tool; still bounded by maxDepth. */
-	allowDelegation?: boolean;
-}
-
-export interface WorkerToolInput {
-	tasks?: WorkerTask[];
-	batchId?: string;
-	cancel?: true;
-}
+export type WorkerTask = AgentToolParams<typeof TaskSchema>;
+export type WorkerToolInput = AgentToolParams<typeof InputSchema>;
+export type WorkerMode = WorkerTask["mode"];
+export type WorkerSessionMode = WorkerTask["sessionMode"];
+export type WorkerPreset = WorkerTask["preset"];
+export type Thinking = typeof THINKING_LEVELS[number];
 
 export interface PresetConfig {
 	/** provider/id from the pi model registry. */
@@ -43,15 +23,10 @@ export type ModelAliases = Record<string, string | Pick<PresetConfig, "model" | 
 export type ModeOverride = Partial<Record<WorkerPreset, PresetConfig>> & { enabled?: boolean };
 export type RouteOverrides = Partial<Record<WorkerMode, ModeOverride>>;
 
-export type RoutingConfig = Record<WorkerPreset, PresetConfig> & {
+export type RoutingConfig = Record<WorkerPreset, PresetConfig> & Record<keyof typeof SETTING_LIMITS, number> & {
 	/** Version of the expanded settings RPC, not the on-disk format. */
 	version: number;
 	aliases?: ModelAliases;
-	maxConcurrentWorkers: number;
-	/** Maximum Worker nesting depth; the main session is depth 0. */
-	maxDepth: number;
-	defaultTimeoutMs: number;
-	maxOutputBytes: number;
 	overrides?: RouteOverrides;
 };
 

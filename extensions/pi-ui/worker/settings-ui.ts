@@ -1,14 +1,14 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { MODES, PRESETS, modeEnabled, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
+import { MODES, PRESETS, SETTING_LIMITS, modeEnabled, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
 import type { ModelAliases, PresetConfig, WorkerMode, WorkerPreset, RoutingConfig } from "../../worker/types.ts";
 
 type GetModels = () => ReturnType<WorkerCapability["getModels"]>;
 
-const LIMITS = {
-	maxConcurrentWorkers: { title: "并发上限", min: 1, max: 16, scale: 1 },
-	maxDepth: { title: "最大派发层级", min: 1, max: 3, scale: 1 },
-	defaultTimeoutMs: { title: "默认超时（秒）", min: 1, max: 3_600, scale: 1_000 },
-	maxOutputBytes: { title: "最大输出（KiB）", min: 8, max: 1_024, scale: 1_024 },
+const INPUTS = {
+	maxConcurrentWorkers: { title: "并发上限", scale: 1 },
+	maxDepth: { title: "最大派发层级", scale: 1 },
+	defaultTimeoutMs: { title: "默认超时（秒）", scale: 1_000 },
+	maxOutputBytes: { title: "最大输出（KiB）", scale: 1_024 },
 };
 
 const PRESET_LABELS: Record<WorkerPreset, string> = {
@@ -175,7 +175,8 @@ export const configureWorkerSettings = async (
 		} else if (key === "overrides") {
 			await configureOverrides(ctx, draft, getModels);
 		} else if (key) {
-			const { title, min, max, scale } = LIMITS[key];
+			const { title, scale } = INPUTS[key];
+			const [min, max] = SETTING_LIMITS[key].map((bound) => bound / scale);
 			const current = draft[key] / scale;
 			const entered = (await ctx.ui.input(title, `${min}-${max}，当前：${current}`))?.trim();
 			const value = Number(entered);

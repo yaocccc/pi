@@ -3,12 +3,10 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
-import { MODES, PRESETS, THINKING_LEVELS, expandSettings, invalidOverride, modeEnabled, validRouteModel } from "./api.ts";
+import { MODES, PRESETS, SESSION_MODES, SETTING_LIMITS, THINKING_LEVELS, expandSettings, invalidOverride, modeEnabled, validRouteModel } from "./api.ts";
 import type { PresetConfig, Route, RoutingConfig, Thinking, WorkerMode, WorkerTask } from "./types";
 
-
-export { MODES };
-export const SESSION_MODES = ["new", "fork"] as const;
+export { MODES, SESSION_MODES };
 export const WRITE_MODES = new Set<WorkerMode>(["executor"]);
 
 export const DEFAULT_OPTIONS = {
@@ -82,10 +80,12 @@ function migrateRoutes(config: Record<string, unknown>): boolean {
 	return droppedFast || droppedBackend;
 }
 
+const optionFields = Object.keys(SETTING_LIMITS) as (keyof typeof SETTING_LIMITS)[];
+
 function normalizeConfig(raw: unknown) {
 	const expanded = expandSettings(raw);
 	// version belongs to the expanded settings contract, not the file defaults.
-	let migrate = Object.keys(DEFAULT_OPTIONS).some((key) => key !== "version" && !Object.hasOwn(expanded, key));
+	let migrate = optionFields.some((key) => !Object.hasOwn(expanded, key));
 	for (const field of ["maxAutomaticRetries", "automaticDelegationEnabled", "max"]) {
 		if (!Object.hasOwn(expanded, field)) continue;
 		delete expanded[field];
@@ -93,10 +93,15 @@ function normalizeConfig(raw: unknown) {
 	}
 	if (migrateRoutes(expanded)) migrate = true;
 	const config = { ...DEFAULT_OPTIONS, ...expanded } as RoutingConfig;
-	config.maxConcurrentWorkers = Math.max(1, Math.min(16, Number(config.maxConcurrentWorkers) || 3));
-	if (!Number.isInteger(config.maxDepth) || config.maxDepth < 1 || config.maxDepth > 3) throw new Error(`worker-settings.json 无效的 maxDepth: ${String(config.maxDepth)}（允许 1–3）`);
-	config.defaultTimeoutMs = Math.max(1_000, Math.min(3_600_000, Number(config.defaultTimeoutMs) || 900_000));
-	config.maxOutputBytes = Math.max(8_192, Math.min(1_048_576, Number(config.maxOutputBytes) || 65_536));
+	for (const field of optionFields) {
+		const [min, max] = SETTING_LIMITS[field];
+		const value = config[field];
+		if (field === "maxDepth") {
+			if (!Number.isInteger(value) || value < min || value > max) throw new Error(`worker-settings.json 无效的 maxDepth: ${String(value)}（允许 ${min}–${max}）`);
+		} else {
+			config[field] = Math.max(min, Math.min(max, Number(value) || DEFAULT_OPTIONS[field]));
+		}
+	}
 	for (const preset of PRESETS) {
 		const item = config[preset];
 		if (!item || !validRouteModel(item)) throw new Error(`worker-settings.json 缺少有效的 ${preset}.model`);
