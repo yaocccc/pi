@@ -9,7 +9,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/provid
 import { createOnlineContextCompactExtension, ONLINE_METRICS_ENTRY } from "../extensions/online-context-compact/extension.ts";
 import { resolveOnlineSettings, resolveSummarySettings } from "../extensions/online-context-compact/settings.ts";
 import { initialOnlineState, recordProviderRequest, recordBoundary, recordCompaction, recordCompletedPlanHandoff, recordCorrection, restoreOnlineState, ONLINE_STATE_ENTRY } from "../extensions/online-context-compact/state.ts";
-import { prepareCompaction, OCC_FILE_TRACKING } from "../extensions/online-context-compact/native-preparation.ts";
+import { prepareWithContext, OCC_FILE_TRACKING } from "../extensions/online-context-compact/native-preparation.ts";
 import { analyzePlanTransition, parsePlanSteps } from "../extensions/online-context-compact/plan.ts";
 import { decideCompaction, DEFAULT_COMPACTION_ECONOMICS } from "../extensions/online-context-compact/economics.ts";
 
@@ -695,7 +695,7 @@ test("native preparation preserves tool pairs and cumulative OCC-marked file tra
   sm.appendMessage({ role: "toolResult", toolCallId: "read", toolName: "read", content: [{ type: "text", text: "read" }], isError: false, timestamp: 3 });
   const tool = sm.appendMessage(fauxAssistantMessage(fauxToolCall("write", { path: "last.ts", content: "done" }, { id: "write" }), { stopReason: "toolUse" }));
   sm.appendMessage({ role: "toolResult", toolCallId: "write", toolName: "write", content: [{ type: "text", text: "written".repeat(1000) }], isError: false, timestamp: 4 });
-  const prep = prepareCompaction(sm.getBranch(), settings.compaction);
+  const prep = prepareWithContext(sm.getBranch(), settings.compaction)?.preparation;
   assert.equal(prep.firstKeptEntryId, tool, "large final result keeps its assistant tool call");
   assert.equal(prep.previousSummary, "prior checkpoint");
   assert.ok(prep.fileOps.read.has("old-read.ts"));

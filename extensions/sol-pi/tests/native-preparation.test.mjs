@@ -16,7 +16,7 @@ function compare(manager) {
   const entries = manager.getBranch(), original = structuredClone(entries);
   for (const keepRecentTokens of [0, 1, 150, 2000, 20000]) {
     const effective = { ...settings, keepRecentTokens };
-    assert.deepEqual(port.prepareCompaction(entries, effective), native.prepareCompaction(entries, effective));
+    assert.deepEqual(port.prepareWithContext(entries, effective)?.preparation, native.prepareCompaction(entries, effective));
   }
   const projection = buildSessionProjection(entries);
   assert.deepEqual(port.estimateContextTokens(projection.messages), native.estimateContextTokens(projection.messages));
@@ -71,7 +71,7 @@ for (const variant of ["omitted-attempt", "metadata-only", "visible-custom", "in
     if (variant === "visible-custom") sm.appendCustomMessageEntry("new-input", "do not discard", false);
     if (variant === "input-replaced") sm.appendContextEdit(input, { content: "new input " + "z".repeat(16000) });
     compare(sm);
-    const prep = port.prepareCompaction(sm.getBranch(), settings);
+    const prep = port.prepareWithContext(sm.getBranch(), settings)?.preparation;
     assert.ok(prep);
     if (["omitted-attempt", "omitted-replaced"].includes(variant)) assert.notEqual(prep.firstKeptEntryId, input);
     else assert.equal(prep.firstKeptEntryId, input, "metadata and changed input cannot authorize suffix advancement");
@@ -115,7 +115,7 @@ test("legacy OCC file marker remains readable; only marked hooks extend native b
   sm.appendCompaction("legacy OCC", kept, 9000, { preparation: port.OCC_FILE_TRACKING,
     readFiles: ["legacy.ts"], modifiedFiles: ["legacy-edit.ts"] }, true);
   sm.appendMessage(user("tail " + "y".repeat(4000)));
-  const actual = port.prepareCompaction(sm.getBranch(), settings);
+  const actual = port.prepareWithContext(sm.getBranch(), settings)?.preparation;
   const expected = native.prepareCompaction(sm.getBranch(), settings);
   expected.fileOps.read.add("legacy.ts"); expected.fileOps.edited.add("legacy-edit.ts");
   assert.deepEqual(actual, expected);

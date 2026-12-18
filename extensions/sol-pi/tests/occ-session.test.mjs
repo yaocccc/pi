@@ -8,10 +8,10 @@ import { Type } from "typebox";
 import { createProvider, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { createFauxCore, fauxAssistantMessage, fauxToolCall, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { createOnlineContextCompactExtension, POST_COMPACTION_PLAN_REMINDER, DEFAULT_NATIVE_SUMMARY_TOKEN_ESTIMATE } from "../extensions/online-context-compact/extension.ts";
-import { estimateNativeCompactionTokens } from "../extensions/online-context-compact/projection.ts";
+import { measureProjection } from "../extensions/online-context-compact/projection.ts";
 import { createObservationPackExtension } from "../extensions/observation-pack/index.ts";
 import { initialOnlineState, ONLINE_STATE_ENTRY, restoreOnlineState } from "../extensions/online-context-compact/state.ts";
-import { estimateProjectedContextTokens, prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
+import { estimateProjectedContextTokens, prepareWithContext } from "../extensions/online-context-compact/native-preparation.ts";
 
 const plan = (done = false, final = false) => [
   { id: "build", goal: "build it", status: done ? "completed" : "in_progress" },
@@ -709,7 +709,7 @@ for (const variant of ["split", "replacement", "omission", "previous", "retain-n
   let observed = 0;
   const { session } = await setup(t, { manager, before: pi => pi.on("session_before_compact", event => {
     observed++;
-    const port = prepareCompaction(event.branchEntries, event.preparation.settings);
+    const port = prepareWithContext(event.branchEntries, event.preparation.settings)?.preparation;
     assert.deepEqual(port, event.preparation);
     if (variant === "replacement") { assert.ok(port.fileOps.read.has("edited.ts")); assert.ok(!port.fileOps.read.has("original.ts")); }
     if (variant === "previous") { assert.ok(port.fileOps.read.has("older.ts")); assert.equal(port.previousSummary, "Previous checkpoint"); }
@@ -1099,8 +1099,8 @@ test("real commits reprice debt and repayment with actual summaries, reminders a
       pi.on("context_with_system", event => { observed = structuredClone(event.messages); });
       pi.on("turn_end", (event, ctx) => {
         if (event.toolResults.some(r => r.toolCallId.startsWith("done-"))) {
-          const prep = prepareCompaction(ctx.sessionManager.getBranch(), { enabled: true, reserveTokens: 1024, keepRecentTokens: 150 });
-          preparations.push({ prep, archive: estimateNativeCompactionTokens(prep, observed) });
+          const prep = prepareWithContext(ctx.sessionManager.getBranch(), { enabled: true, reserveTokens: 1024, keepRecentTokens: 150 })?.preparation;
+          preparations.push({ prep, archive: measureProjection(prep, observed).visibleArchiveTokens });
         }
         if (!event.entries.some(e => e.type === "compaction")) return;
         const before = restoreOnlineState(ctx.sessionManager.getBranch());
@@ -1110,7 +1110,7 @@ test("real commits reprice debt and repayment with actual summaries, reminders a
         const writeTokens = estimateProjectedContextTokens(buildSessionProjection(branch), branch).tokens;
         const summary = event.entries.find(e => e.type === "compaction").summary;
         const reminder = event.entries.find(e => e.type === "custom_message").content;
-        const saving = Math.min(archive, estimateNativeCompactionTokens(prep, observed))
+        const saving = Math.min(archive, measureProjection(prep, observed).visibleArchiveTokens)
           - Math.ceil(summary.length / 4) - Math.ceil(reminder.length / 4);
         assert.ok(saving > 0);
         assert.equal(next.cacheDebtTokens, before.cacheDebtTokens + Math.max(0, writeTokens - saving) * 11.5);
@@ -1198,9 +1198,9 @@ test("real OP projection removes the apparent OCC saving without rewriting nativ
       pi.on("context_with_system", event => { observed = structuredClone(event.messages); });
       pi.on("turn_end", (event, ctx) => {
         if (!event.toolResults.some(r => r.toolCallId === "boundary")) return;
-        const prep = prepareCompaction(ctx.sessionManager.getBranch(), { enabled: true, reserveTokens: 1024, keepRecentTokens: 150 });
-        rawSaving = estimateNativeCompactionTokens(prep);
-        visibleSaving = estimateNativeCompactionTokens(prep, observed);
+        const prep = prepareWithContext(ctx.sessionManager.getBranch(), { enabled: true, reserveTokens: 1024, keepRecentTokens: 150 })?.preparation;
+        rawSaving = measureProjection(prep).visibleArchiveTokens;
+        visibleSaving = measureProjection(prep, observed).visibleArchiveTokens;
         assert.ok(JSON.stringify(prep).includes(original.slice(0, 100).replaceAll("\n", "\\n")), "native summary still receives raw history");
       });
     },

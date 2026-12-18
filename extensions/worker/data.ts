@@ -348,12 +348,3 @@ export function estimateMessageTokens(message: any): number {
 	}
 	return Math.ceil(chars / 4);
 }
-
-export function cloneUiDetails(details: WorkerUiDetails): WorkerUiDetails {
-	return {
-		...details,
-		controlErrors: details.controlErrors?.map((error) => ({ ...error })),
-		tasks: details.tasks.map((task) => ({ ...task, activities: task.activities.map((activity) => ({ ...activity })), usage: { ...task.usage } })),
-	};
-}
-

@@ -4,8 +4,8 @@ import { buildSessionProjection, estimateTokens, SessionManager } from "@earendi
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { decideCompaction, DEFAULT_COMPACTION_ECONOMICS } from "../extensions/online-context-compact/economics.ts";
 import { initialOnlineState, recordCompaction, recordProviderRequest, restoreOnlineState, ONLINE_STATE_ENTRY } from "../extensions/online-context-compact/state.ts";
-import { prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
-import { estimateNativeCompactionTokens } from "../extensions/online-context-compact/projection.ts";
+import { prepareWithContext } from "../extensions/online-context-compact/native-preparation.ts";
+import { measureProjection } from "../extensions/online-context-compact/projection.ts";
 
 const input = { writeTokens: 10000, archiveTokens: 9000, memoTokens: 1000, contextTokens: 10000,
   completedBoundaryRequestCounts: [2], remainingBoundaries: 20, averageContextTokenIncrement: null,
@@ -74,12 +74,12 @@ test("actual prefix excludes a huge retained tool pair even when keepRecentToken
   manager.appendMessage(old);
   const kept = manager.appendMessage(fauxAssistantMessage(fauxToolCall("read", { path: "large.txt" }, { id: "tool" }), { stopReason: "toolUse" }));
   manager.appendMessage(toolResult("x".repeat(60000)));
-  const prep = prepareCompaction(manager.getBranch(), settings);
+  const prep = prepareWithContext(manager.getBranch(), settings)?.preparation;
   assert.equal(prep.firstKeptEntryId, kept);
   assert.equal(prep.isSplitTurn, true);
-  assert.equal(estimateNativeCompactionTokens(prep), estimateTokens(old));
+  assert.equal(measureProjection(prep).visibleArchiveTokens, estimateTokens(old));
   assert.ok(prep.tokensBefore - settings.keepRecentTokens > 10000, "old subtraction would claim false savings");
-  assert.equal(decideCompaction({ ...input, archiveTokens: estimateNativeCompactionTokens(prep) }).reason, "non_positive_saving");
+  assert.equal(decideCompaction({ ...input, archiveTokens: measureProjection(prep).visibleArchiveTokens }).reason, "non_positive_saving");
 });
 
 test("native prefix includes split-turn messages and one previous summary, never system replay or kept tail", () => {
@@ -89,11 +89,11 @@ test("native prefix includes split-turn messages and one previous summary, never
   manager.appendMessage({ role: "system", content: "fixed ".repeat(1000), timestamp: 2 });
   manager.appendMessage(fauxAssistantMessage(fauxToolCall("read", { path: "large.txt" }, { id: "tool" }), { stopReason: "toolUse" }));
   manager.appendMessage(toolResult("y".repeat(16000)));
-  const prep = prepareCompaction(manager.getBranch(), settings);
+  const prep = prepareWithContext(manager.getBranch(), settings)?.preparation;
   const expected = [...prep.messagesToSummarize, ...prep.turnPrefixMessages].reduce((sum, m) => sum + estimateTokens(m), Math.ceil("previous checkpoint".length / 4));
   assert.ok(prep.isSplitTurn);
-  assert.equal(estimateNativeCompactionTokens(prep), expected);
-  assert.equal(estimateNativeCompactionTokens(prep, buildSessionProjection(manager.getBranch()).messages), expected);
+  assert.equal(measureProjection(prep).visibleArchiveTokens, expected);
+  assert.equal(measureProjection(prep, buildSessionProjection(manager.getBranch()).messages).visibleArchiveTokens, expected);
   assert.ok(expected < 3000);
 });
 
@@ -104,8 +104,8 @@ test("persisted edits and omissions affect native removable messages before pric
   manager.appendMessage(user("tail".repeat(1000)));
   manager.appendContextEdit(first, { content: "replacement" });
   manager.appendContextEdit(second, null);
-  const prep = prepareCompaction(manager.getBranch(), settings);
-  assert.equal(estimateNativeCompactionTokens(prep), estimateTokens(user("replacement")));
+  const prep = prepareWithContext(manager.getBranch(), settings)?.preparation;
+  assert.equal(measureProjection(prep).visibleArchiveTokens, estimateTokens(user("replacement")));
 });
 
 test("OP projection earns only placeholder savings without changing native summary inputs", () => {
@@ -114,14 +114,14 @@ test("OP projection earns only placeholder savings without changing native summa
   manager.appendMessage(user("old"));
   manager.appendMessage(original);
   manager.appendMessage(user("tail ".repeat(1000)));
-  const prep = prepareCompaction(manager.getBranch(), settings);
+  const prep = prepareWithContext(manager.getBranch(), settings)?.preparation;
   const before = structuredClone(prep);
   const observed = buildSessionProjection(manager.getBranch()).messages.map(m => m.role === "toolResult" ? { ...m, content: [{ type: "text", text: "[obs placeholder]" }] } : m);
-  assert.equal(estimateNativeCompactionTokens(prep, observed), estimateTokens(user("old")) + estimateTokens(observed[1]));
-  assert.ok(estimateNativeCompactionTokens(prep) > 15000);
+  assert.equal(measureProjection(prep, observed).visibleArchiveTokens, estimateTokens(user("old")) + estimateTokens(observed[1]));
+  assert.ok(measureProjection(prep).visibleArchiveTokens > 15000);
   assert.deepEqual(prep, before, "pricing never replaces native summarization source data");
-  assert.equal(estimateNativeCompactionTokens(prep, []), 0, "unproven/omitted savings are zero");
-  assert.equal(estimateNativeCompactionTokens(prep, [...observed, observed[1]]), estimateTokens(user("old")), "ambiguous duplicate tool identity earns no savings");
+  assert.equal(measureProjection(prep, []).visibleArchiveTokens, 0, "unproven/omitted savings are zero");
+  assert.equal(measureProjection(prep, [...observed, observed[1]]).visibleArchiveTokens, estimateTokens(user("old")), "ambiguous duplicate tool identity earns no savings");
 });
 
 test("an edit after the observed request cannot earn stale large tool-result savings", () => {
@@ -131,7 +131,7 @@ test("an edit after the observed request cannot earn stale large tool-result sav
   manager.appendMessage(user("tail ".repeat(1000)));
   const observed = buildSessionProjection(manager.getBranch()).messages;
   manager.appendContextEdit(id, { content: "shortened again" });
-  const prep = prepareCompaction(manager.getBranch(), settings);
-  assert.equal(estimateNativeCompactionTokens(prep, observed), estimateNativeCompactionTokens(prep));
-  assert.ok(estimateNativeCompactionTokens(prep, observed) < 10);
+  const prep = prepareWithContext(manager.getBranch(), settings)?.preparation;
+  assert.equal(measureProjection(prep, observed).visibleArchiveTokens, measureProjection(prep).visibleArchiveTokens);
+  assert.ok(measureProjection(prep, observed).visibleArchiveTokens < 10);
 });

@@ -24,15 +24,8 @@ function messageKey(message: AgentMessage): string {
  * Never infer it by subtracting keepRecentTokens: the native cut preserves tool pairs.
  * When a request projection is available, count only proven visible savings. This
  * observes OP without rerunning its stateful hooks or changing summary source data.
+ * Share the content keys and token estimates with reasoning and rewrite pricing.
  */
-export function estimateNativeCompactionTokens(
-	preparation: CompactionPreparation,
-	observedMessages?: readonly AgentMessage[],
-): number {
-	return measureProjection(preparation, observedMessages).visibleArchiveTokens;
-}
-
-/** Share the content keys and token estimates with reasoning and rewrite pricing. */
 export function measureProjection(
 	preparation: CompactionPreparation,
 	observedMessages?: readonly AgentMessage[],

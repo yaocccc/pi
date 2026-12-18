@@ -210,13 +210,6 @@ function findProjectedCutPoint(
 	return { firstKeptEntryIndex: cutIndex, turnStartIndex, isSplitTurn: turnStartIndex !== -1 };
 }
 
-export function prepareCompaction(
-	pathEntries: SessionEntry[],
-	settings: EffectiveCompactionSettings,
-): CompactionPreparation | undefined {
-	return prepareWithContext(pathEntries, settings)?.preparation;
-}
-
 export function prepareWithContext(pathEntries: SessionEntry[], settings: EffectiveCompactionSettings) {
 	if (pathEntries.at(-1)?.type === "compaction") return undefined;
 

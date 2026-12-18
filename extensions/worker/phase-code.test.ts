@@ -4,14 +4,14 @@ import { fileURLToPath } from "node:url";
 import { acquireSlot, beginWorkerShutdown, createWorkerOwner, runPiWorker } from "./process.ts";
 import { WorkerRuntime } from "./runtime.ts";
 import { start, task, until } from "./fixtures/helpers.ts";
-import { cloneUiDetails } from "./data.ts";
+import { batchUiSnapshot } from "./index.ts";
 import { WORKER_SNAPSHOT_ENTRY, workerBranchSnapshots } from "./history.ts";
 import type { ChildProgress, Route } from "./types.ts";
 
 const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 
-test("slot phase codes survive progress, runtime details, cloning and restored history", async () => {
+test("slot phase codes survive progress, runtime details, batch UI snapshots and restored history", async () => {
 	const owner = createWorkerOwner();
 	const release = await acquireSlot(1, undefined, 5000, owner);
 	const runtime = new WorkerRuntime(() => false);
@@ -32,7 +32,7 @@ test("slot phase codes survive progress, runtime details, cloning and restored h
 		assert.ok(snapshots.some(p => p.phaseCode === "slot_acquired"));
 		assert.equal(snapshots.at(-1)!.phaseCode, "completed");
 		assert.equal(batch.ui.tasks[0].phaseCode, "completed");
-		const details = cloneUiDetails(batch.ui);
+		const details = batchUiSnapshot(batch);
 		const restored = workerBranchSnapshots([
 			{ type: "message", message: { role: "assistant", content: [{ type: "toolCall", name: "worker", id: "call", arguments: { tasks: [] } }] } },
 			{ type: "custom", customType: WORKER_SNAPSHOT_ENTRY, data: JSON.parse(JSON.stringify({ ...details, originToolCallId: "call" })) },

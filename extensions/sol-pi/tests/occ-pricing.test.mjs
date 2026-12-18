@@ -6,7 +6,7 @@ import {
   cacheReadRate, estimateCompactionPricing, forecastSummaryTokens, prepareAndPriceCompaction,
   summaryCostTokens, summaryInputTokens,
 } from "../extensions/online-context-compact/pricing.ts";
-import { OCC_FILE_TRACKING, prepareCompaction } from "../extensions/online-context-compact/native-preparation.ts";
+import { OCC_FILE_TRACKING, prepareWithContext } from "../extensions/online-context-compact/native-preparation.ts";
 import { decideCompaction, DEFAULT_COMPACTION_ECONOMICS } from "../extensions/online-context-compact/economics.ts";
 
 const model = { provider: "openai-codex", id: "same-model", api: "openai-codex-responses" };
@@ -73,7 +73,7 @@ function fixture() {
   sm.appendMessage(assistant("kept", 50000));
   sm.appendMessage(assistant("latest", 0));
   const branch = sm.getBranch();
-  return { sm, branch, preparation: prepareCompaction(branch, settings),
+  return { sm, branch, preparation: prepareWithContext(branch, settings)?.preparation,
     observedMessages: buildSessionProjection(branch).messages, model };
 }
 const price = input => estimateCompactionPricing(input);
@@ -87,7 +87,7 @@ test("initial pricing shares preparation's projection and usage, but repricing r
   Object.defineProperty(branch[0], "id", { get() { idReads++; return firstId; } });
   Object.defineProperty(usage, "totalTokens", { get() { usageReads++; return total; } });
 
-  const preparation = prepareCompaction(branch, settings);
+  const preparation = prepareWithContext(branch, settings)?.preparation;
   const preparationReads = [idReads, usageReads];
   assert.ok(idReads > 0 && usageReads > 0);
   idReads = usageReads = 0;
@@ -168,7 +168,7 @@ test("current usage budgets hidden costs across removed AND retained reasoning",
   const total = initial.observedVisibleTokens + 100;
   const latest = input.branch.findLast(e => e.type === "message" && e.message.role === "assistant");
   latest.message.usage.totalTokens = total;
-  input.preparation = prepareCompaction(input.branch, settings);
+  input.preparation = prepareWithContext(input.branch, settings)?.preparation;
   const p = price(input);
   assert.equal(p.reasoningBudgetTokens, 100);
   assert.ok(p.reasoningCreditScale > 0 && p.reasoningCreditScale < 1);
@@ -182,7 +182,7 @@ test("usage invalidated by a context edit cannot finance opaque-reasoning saving
   const latest = input.branch.findLast(e => e.type === "message" && e.message.role === "assistant");
   input.sm.appendContextEdit(latest.id, { content: "changed" });
   input.branch = input.sm.getBranch();
-  input.preparation = prepareCompaction(input.branch, settings);
+  input.preparation = prepareWithContext(input.branch, settings)?.preparation;
   const p = price(input);
   assert.equal(p.reasoningStatus, "no_current_usage");
   assert.equal(p.reasoningArchiveTokens, 0);
