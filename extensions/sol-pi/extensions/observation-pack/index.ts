@@ -19,8 +19,9 @@
  */
 
 import { join } from "node:path";
-import type { ToolResultMessage } from "@earendil-works/pi-ai";
-import type { ContextEditEntry, ExtensionAPI, ExtensionContext, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import type { TextContent, ToolResultMessage } from "@earendil-works/pi-ai";
+import type { ContextEditEntry, ExtensionAPI, ExtensionContext, ExtensionFactory, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { runtimeRoot } from "../../runtime-paths.ts";
 import { createLedger, type Ledger } from "./ledger.ts";
@@ -32,7 +33,8 @@ import {
 	fullSendsFor,
 	isObservationId,
 	isPureTextResult,
-	observationPath,
+	type Observation,
+	observationText,
 	placeholderFor,
 	type RecallChunk,
 	readRecallChunk,
@@ -56,12 +58,58 @@ function editedResult(message: ToolResultMessage, edit: ContextEditEntry): ToolR
 	return { ...message, content };
 }
 
+type BranchResult = { message: ToolResultMessage; edit?: ContextEditEntry };
+
+// Compaction hides results from the projection but not from recall. Resolve
+// explicit edits on the active branch, including those before compaction.
+function* branchResults(branch: readonly SessionEntry[]) {
+	const edits = new Map<string, ContextEditEntry>();
+	for (const entry of branch) {
+		if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+	}
+	for (const entry of branch) {
+		if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
+		const { message } = entry;
+		// Don't materialize text for unrelated (often compacted) results.
+		yield { message, edit: edits.get(entry.id) };
+	}
+}
+
+function indexResults(branch: readonly SessionEntry[]) {
+	const sources = new Map<string, BranchResult[]>();
+	for (const source of branchResults(branch)) {
+		const id = source.message.toolCallId;
+		const versions = sources.get(id);
+		if (versions) versions.push(source);
+		else sources.set(id, [source]);
+	}
+	return sources;
+}
+
 export function createObservationPackExtension(): ExtensionFactory {
 	return (pi: ExtensionAPI) => {
 		const sentCounts = new Map<string, number>();
-		// Each immutable edit is a new identity. Paging need not hash every
-		// result again, but a prior version's ID must never authorize its replacement.
-		const observationIds = new WeakMap<ToolResultMessage | ContextEditEntry, string | undefined>();
+		// Only reuse metadata, never branch membership. Check all ID inputs
+		// and the archive root even if a host reuses a mutable message object.
+		const metadata = new WeakMap<ToolResultMessage, {
+			root: string; call: string; name: string; blocks: string[]; observation?: Observation;
+		}>();
+		function observationFor({ message, edit }: BranchResult, root: string) {
+			const result = edit ? editedResult(message, edit) : message;
+			if (!result || !isPureTextResult(result)) return undefined;
+			const blocks = result.content as TextContent[];
+			const cached = metadata.get(message);
+			// Snapshot strings, not mutable block references. Compare before joining,
+			// including when the effective content comes from a context edit.
+			if (cached?.root === root && cached.call === message.toolCallId && cached.name === message.toolName &&
+				cached.blocks.length === blocks.length && blocks.every((block, i) => block.text === cached.blocks[i])) {
+				return cached.observation;
+			}
+			const observation = createObservation(result, root);
+			metadata.set(message, { root, call: message.toolCallId, name: message.toolName,
+				blocks: blocks.map(block => block.text), observation });
+			return observation;
+		}
 		const ledgers = new Map<string, Ledger>();
 		const ledgerFor = (ctx: ExtensionContext): Ledger => {
 			const root = runtimeRoot(ctx);
@@ -86,42 +134,23 @@ export function createObservationPackExtension(): ExtensionFactory {
 				if (!isObservationId(params.id)) throw new Error(`Unknown observation id: ${params.id}`);
 				const offset = params.offset ?? 0;
 				const root = runtimeRoot(ctx);
-				const path = observationPath(root, params.id);
-				// Compaction hides older messages from the SDK projection, not from
-				// recall. Explicit edits still apply, even before the last compaction.
-				const branch = ctx.sessionManager.getBranch();
-				const edits = new Map<string, ContextEditEntry>();
-				for (const entry of branch) {
-					if (entry.type === "context_edit") edits.set(entry.targetId, entry);
-				}
-				let source: ToolResultMessage | undefined;
-				for (const entry of branch) {
-					if (entry.type !== "message" || entry.message.role !== "toolResult") continue;
-					const edit = edits.get(entry.id);
-					const message = edit ? editedResult(entry.message, edit) : entry.message;
-					if (!message || !isPureTextResult(message)) continue;
-					const key = edit ?? entry.message;
-					if (!observationIds.has(key)) {
-						observationIds.set(key, createObservation(message, root)?.id);
-					}
-					if (observationIds.get(key) === params.id) {
-						source = message;
+				let observation: Observation | undefined;
+				for (const source of branchResults(ctx.sessionManager.getBranch())) {
+					const candidate = observationFor(source, root);
+					if (candidate?.id === params.id) {
+						observation = candidate;
 						break;
 					}
 				}
-				if (!source) throw new Error(`Unknown observation id: ${params.id}`);
+				if (!observation) throw new Error(`Unknown observation id: ${params.id}`);
 				let chunk: RecallChunk;
 				try {
-					chunk = await readRecallChunk(path, offset, RECALL_LIMITS);
+					chunk = await readRecallChunk(observation, offset, RECALL_LIMITS);
 				} catch (error) {
 					if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOENT") throw error;
-					// A fork gets a new archive root, but compaction may already have
-					// removed the inherited result from the context projection. Rebuild
-					// only from the active raw branch, never other sessions/directories.
-					const observation = createObservation(source, root);
-					if (!observation) throw new Error(`Unknown observation id: ${params.id}`);
+					// A fork gets a new archive root. Rebuild only from the active branch.
 					await ensureStored(observation);
-					chunk = await readRecallChunk(path, offset, RECALL_LIMITS);
+					chunk = await readRecallChunk(observation, offset, RECALL_LIMITS);
 				}
 				const header = [
 					`[obs_recall id=${params.id} offset=${offset} next_offset=${chunk.nextOffset} eof=${chunk.eof}]`,
@@ -143,6 +172,8 @@ export function createObservationPackExtension(): ExtensionFactory {
 			// deltas aren't folded into the cached prefix.
 			const projected = event.messages;
 			let historyResults: Set<ToolResultMessage> | undefined;
+			let branch: SessionEntry[] | undefined;
+			let sources: ReturnType<typeof indexResults> | undefined;
 			let root: string;
 			try {
 				root = runtimeRoot(ctx);
@@ -160,7 +191,35 @@ export function createObservationPackExtension(): ExtensionFactory {
 				if (!message || !isPureTextResult(message)) continue;
 
 				try {
-					const observation = createObservation(message, root);
+					const text = observationText(message);
+					if (!text) continue;
+					// Index once per request. Earlier context handlers may redact a
+					// result; never substitute history or pack an unrecallable version.
+					if (!sources) {
+						branch = ctx.sessionManager.getBranch?.();
+						sources = indexResults(branch ?? []);
+					}
+					const versions = sources.get(message.toolCallId);
+					let observation: Observation | undefined;
+					if (versions) {
+						for (const source of versions) {
+							if (source.message.toolName !== message.toolName) continue;
+							const candidate = observationFor(source, root);
+							if (candidate?.text === text) {
+								observation = candidate;
+								break;
+							}
+						}
+					} else {
+						// A pending result may arrive before persistence. With recorded
+						// history, require its call, not just an unfamiliar result ID.
+						const matches = (m: AgentMessage) => m.role === "assistant" && m.content.some(
+							block => block.type === "toolCall" && block.id === message.toolCallId && block.name === message.toolName,
+						);
+						if (sources.size && !projected.some(matches) &&
+							!branch?.some(entry => entry.type === "message" && matches(entry.message))) continue;
+						observation = createObservation(message, root, text);
+					}
 					if (!observation) continue;
 					// Only observations need a request number. On resume, the assistants
 					// following this result count as its prior sends.
@@ -195,7 +254,7 @@ export function createObservationPackExtension(): ExtensionFactory {
 					// Pi clones once per handler chain. An earlier extension may have
 					// returned session-owned objects. Index them only on the first pack.
 					if (!historyResults) {
-						const entries = ctx.sessionManager.getEntries?.() ?? ctx.sessionManager.getBranch?.() ?? [];
+						const entries = ctx.sessionManager.getEntries?.() ?? branch ?? [];
 						historyResults = new Set();
 						for (const entry of entries) {
 							if (entry.type === "message" && entry.message.role === "toolResult") historyResults.add(entry.message);

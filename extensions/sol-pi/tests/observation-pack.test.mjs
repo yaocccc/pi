@@ -12,7 +12,7 @@ import { createObservationPackExtension } from "../extensions/observation-pack/i
 import { registerOnlineTools } from "../extensions/online-context-compact/tools.ts";
 import { runtimeRoot } from "../runtime-paths.ts";
 import {
-  countLines, createObservation, FULL_SENDS, hash, PLACEHOLDER_EXCERPT_BYTES, placeholderFor,
+  countLines, createObservation, ensureStored, FULL_SENDS, hash, PLACEHOLDER_EXCERPT_BYTES, placeholderFor, readRecallChunk,
 } from "../extensions/observation-pack/observation.ts";
 
 function setup() {
@@ -280,6 +280,141 @@ test("packed observations still validate archive bytes and recreate missing obje
   assert.equal(await project(), packed, "a missing object is recreated before reusing its stable placeholder");
   assert.deepEqual(await readFile(observation.filePath), bytes);
   assert.equal(message.content[0].text, text, "native history is never rewritten");
+});
+
+test("recall checks later pages and archive length against the current branch, even after a good read", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "op-recall-integrity-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const message = resultFixture("编译🙂 observation\n".repeat(2000));
+  const ctx = { sessionManager: { getSessionDir: () => directory, getSessionId: () => "recall-integrity",
+    getBranch: () => [{ type: "message", message }] } };
+  const { tool } = setup();
+  const { id, filePath } = createObservation(message, runtimeRoot(ctx));
+  const recall = offset => tool.execute("recall", { id, offset }, undefined, undefined, ctx);
+  const { nextOffset } = (await recall(0)).details;
+  const bytes = await readFile(filePath);
+  const corrupted = Buffer.from(bytes);
+  corrupted[nextOffset + 10] ^= 1;
+  await writeFile(filePath, corrupted);
+  await assert.rejects(recall(nextOffset), /mismatch/);
+  await writeFile(filePath, bytes.subarray(0, -1));
+  await assert.rejects(recall(0), /size mismatch/);
+  await writeFile(filePath, bytes);
+  assert.equal((await recall(nextOffset)).details.offset, nextOffset);
+  const seek = await recall(Buffer.byteLength("编译"));
+  assert.ok(seek.content[0].text.split("\n")[2].startsWith("🙂 observation"));
+  assert.equal((await recall(seek.details.nextOffset)).details.offset, seek.details.nextOffset);
+  await assert.rejects(recall(bytes.length + 1), /exceeds observation size/);
+  message.content[0].text = "changed in place".repeat(2000);
+  await assert.rejects(recall(0), /Unknown observation id/);
+});
+
+test("projection skips compacted blocks and recall reuses only unchanged effective block strings", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "op-blocks-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { tool, contextHandler } = setup();
+  const block = "historical block ".repeat(2048);
+  const history = Array.from({ length: 12 }, (_, i) => ({
+    type: "message", id: String(i), message: { ...resultFixture(block + i), toolCallId: "old-" + i },
+  }));
+  for (const { message } of history) message.content.push({ type: "text", text: block });
+  const target = history.at(-1);
+  const edit = { type: "context_edit", targetId: target.id, replacement: { content: structuredClone(target.message.content) } };
+  const active = resultFixture("visible ".repeat(2048));
+  const branch = [...history, edit, { type: "compaction" }, { type: "message", message: active }];
+  const ctx = { sessionManager: { getSessionDir: () => directory, getSessionId: () => "blocks", getBranch: () => branch } };
+  const { id } = createObservation(target.message, runtimeRoot(ctx));
+  const recall = offset => tool.execute("recall", { id, offset }, undefined, undefined, ctx);
+  let joins = 0;
+  class Blocks extends Array {
+    join(separator) { joins++; return super.join(separator); }
+  }
+  for (const { message } of history) message.content = Blocks.from(message.content);
+  edit.replacement.content = Blocks.from(edit.replacement.content);
+  await contextHandler({ messages: [active] }, ctx);
+  assert.equal(joins, 0, "projection must not join unrelated historical text");
+  const first = await recall(0);
+  assert.ok(joins <= history.length);
+  joins = 0;
+  await recall(first.details.nextOffset);
+  await recall(0);
+  assert.equal(joins, 0, "unchanged multi-block results need no new joins on subsequent pages");
+  edit.replacement.content[0].text += "!";
+  await assert.rejects(recall(0), /Unknown observation id/);
+  assert.ok(joins <= 1);
+  branch.splice(history.length, 1);
+  assert.equal((await recall(0)).details.id, id);
+  delete target.message.content[1];
+  await assert.rejects(recall(0), /Unknown observation id/);
+  target.message.content[1] = { type: "text", text: block + "!" };
+  await assert.rejects(recall(0), /Unknown observation id/);
+});
+
+test("pending calls still pack before their result is recorded; only recording authorizes recall", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "op-pending-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const { tool, contextHandler } = setup();
+  const pending = { ...resultFixture("pending output ".repeat(1500)), toolCallId: "new" };
+  const call = fauxAssistantMessage(fauxToolCall("bash", {}, { id: pending.toolCallId }), { stopReason: "toolUse" });
+  const branch = [{ type: "message", message: resultFixture("older") }, { type: "message", message: call }];
+  const ctx = { sessionManager: { getSessionDir: () => directory, getSessionId: () => "pending", getBranch: () => branch } };
+  const project = async () => (await contextHandler({ messages: [call, pending] }, ctx)).messages[1];
+  assert.deepEqual(await project(), pending);
+  const observation = createObservation(pending, runtimeRoot(ctx));
+  assert.equal((await project()).content[0].text, placeholderFor(observation));
+  const recall = () => tool.execute("recall", { id: observation.id }, undefined, undefined, ctx);
+  await assert.rejects(recall(), /Unknown observation id/);
+  branch.push({ type: "message", message: pending });
+  assert.equal((await recall()).details.id, observation.id);
+});
+
+test("large UTF-8 seeks verify bounded windows, including lookahead, without encoding the prefix at EOF", async t => {
+  const directory = await mkdtemp(join(tmpdir(), "op-seek-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  // The first 8192-unit window would cut the emoji's surrogate pair.
+  const text = "编🙂译ab".repeat(1024 * 1024) + "\ud800end";
+  const observation = createObservation(resultFixture(text), directory);
+  const bytes = Buffer.from(text);
+  await ensureStored(observation);
+  const limits = { maxBytes: 4096, maxLines: 398 };
+  const read = offset => readRecallChunk(observation, offset, limits);
+  const from = Buffer.from, byteLength = Buffer.byteLength;
+  let encoded = 0, measured = 0;
+  t.mock.method(Buffer, "byteLength", (value, encoding) => {
+    if (typeof value === "string") measured += value.length;
+    return byteLength(value, encoding);
+  });
+  t.mock.method(Buffer, "from", function (value, ...args) {
+    if (typeof value === "string") encoded += value.length;
+    return from(value, ...args);
+  });
+  const eof = await read(bytes.length);
+  assert.deepEqual(eof, { text: "", bytes: 0, lines: 0, nextOffset: bytes.length, eof: true });
+  assert.ok(encoded + measured < 1024);
+  const check = async offset => {
+    encoded = 0;
+    const page = await read(offset);
+    let end = Math.min(bytes.length, offset + limits.maxBytes);
+    while (end < bytes.length && (bytes[end] & 0xc0) === 0x80) end--;
+    assert.equal(page.text, bytes.toString("utf8", offset, end));
+    assert.equal(page.nextOffset, end);
+    assert.equal(page.eof, end === bytes.length);
+    assert.ok(encoded < 64 * 1024, `encoded ${encoded} units at offset ${offset}`);
+    return end;
+  };
+  const tail = bytes.length - 9606;
+  const next = await check(tail);
+  measured = 0;
+  await check(next);
+  await check(await check(123457)); // starts inside a code point
+  await check(bytes.length - 1206);
+  await check(tail);
+  assert.ok(measured < 64 * 1024, "later seeks must not measure the prefix again");
+  bytes[tail + limits.maxBytes + 3] ^= 1;
+  await writeFile(observation.filePath, bytes);
+  await assert.rejects(read(tail), /content mismatch/);
+  await writeFile(observation.filePath, bytes.subarray(0, -1));
+  await assert.rejects(read(bytes.length), /size mismatch/);
 });
 
 test("large hidden toolResult details are never serialized or counted as visible observations", async t => {

@@ -67,12 +67,10 @@ export function countLines(text: string): number {
 }
 
 export function isPureTextResult(message: AgentMessage): message is ToolResultMessage {
-	return (
-		message.role === "toolResult" &&
-		!message.isError &&
-		message.content.length > 0 &&
-		message.content.every((block) => block.type === "text")
-	);
+	if (message.role !== "toolResult" || message.isError || !message.content.length) return false;
+	// Array.every skips holes left by an in-place deletion, hiding a changed block.
+	for (const block of message.content) if (block?.type !== "text") return false;
+	return true;
 }
 
 /**
@@ -89,14 +87,22 @@ export function isObservationId(id: string): boolean {
 	return OBSERVATION_ID_PATTERN.test(id);
 }
 
-export function createObservation(message: ToolResultMessage, runtimeRoot: string): Observation | undefined {
+export function observationText(message: ToolResultMessage): string | undefined {
 	// Recall pages are already bounded; never recursively archive obs_recall itself.
 	if (message.toolName === "obs_recall") return undefined;
 	const blocks = message.content as TextContent[];
 	const text = blocks.length === 1 && typeof blocks[0]?.text === "string"
 		? blocks[0].text : blocks.map(block => block.text).join("\n");
 	// UTF-8 uses at most three bytes per UTF-16 unit. Skip encoding short results.
-	if (text.length * 3 <= THRESHOLD_BYTES) return undefined;
+	return text.length * 3 <= THRESHOLD_BYTES ? undefined : text;
+}
+
+export function createObservation(
+	message: ToolResultMessage,
+	runtimeRoot: string,
+	text = observationText(message),
+): Observation | undefined {
+	if (!text) return undefined;
 	// Only a complete LF-delimited receipt line excludes an otherwise large result.
 	if (RECEIPT_LINE.test(text)) return undefined;
 	const bytes = Buffer.byteLength(text, "utf8");
@@ -208,20 +214,67 @@ function trimUtf8End(buffer: Buffer, limit: number): number {
 	return end;
 }
 
+type Position = { offset: number; unit: number };
+const nextPositions = new WeakMap<Observation, Position>();
+const checkpoints = new WeakMap<Observation, Position[]>();
+const SEEK_UNITS = 8192;
+
+// Sequential pages need no index. For random seeks, measure each intervening
+// window once, never splitting a surrogate pair or retaining encoded bytes.
+function seekPosition(observation: Observation, offset: number): Position {
+	const { text } = observation;
+	if (observation.bytes === text.length) return { offset, unit: offset };
+	const next = nextPositions.get(observation);
+	if (next?.offset === offset) return next;
+	let points = checkpoints.get(observation);
+	if (!points) {
+		points = [{ offset: 0, unit: 0 }];
+		checkpoints.set(observation, points);
+	}
+	let last = points[points.length - 1];
+	while (last.offset + SEEK_UNITS <= offset && last.unit + SEEK_UNITS < text.length) {
+		let unit = last.unit + SEEK_UNITS;
+		if (text.codePointAt(unit - 1)! > 0xffff) unit++;
+		last = { offset: last.offset + Buffer.byteLength(text.slice(last.unit, unit)), unit };
+		points.push(last);
+	}
+	let low = 0, high = points.length;
+	while (low + 1 < high) {
+		const mid = (low + high) >>> 1;
+		if (points[mid].offset <= offset) low = mid;
+		else high = mid;
+	}
+	return points[low];
+}
+
 export async function readRecallChunk(
-	path: string,
+	observation: Observation,
 	offset: number,
 	limits: { readonly maxBytes: number; readonly maxLines: number },
 ): Promise<RecallChunk> {
-	const handle = await open(path, READ_OBJECT_FLAGS);
+	const handle = await open(observation.filePath, READ_OBJECT_FLAGS);
 	try {
 		const fileStats = await handle.stat();
 		if (!fileStats.isFile()) throw new Error("Stored observation is not a regular file");
+		if (fileStats.size !== observation.bytes) throw new Error("Stored observation size mismatch");
 		if (offset > fileStats.size) throw new Error(`Offset ${offset} exceeds observation size ${fileStats.size}`);
 
-		const available = Math.max(0, fileStats.size - offset);
+		if (offset === fileStats.size) return { text: "", bytes: 0, lines: 0, nextOffset: offset, eof: true };
+
+		const available = fileStats.size - offset;
 		const buffer = Buffer.alloc(Math.min(available, limits.maxBytes + 4));
 		const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+		// Validate the actual read, including UTF-8 lookahead, before trusting
+		// any bytes for line limits, decoding or the next offset.
+		const { unit, offset: start } = seekPosition(observation, offset);
+		// A random offset may fall inside a code point. Encode from the preceding
+		// boundary, including one extra unit for a possible trailing surrogate pair.
+		const skip = offset - start;
+		const encoded = Buffer.from(observation.text.slice(unit, unit + skip + buffer.length + 1));
+		const expected = encoded.subarray(skip, skip + buffer.length);
+		if (bytesRead !== buffer.length || !buffer.equals(expected)) {
+			throw new Error("Stored observation content mismatch");
+		}
 		let end = Math.min(bytesRead, limits.maxBytes);
 		let newlineCount = 0;
 
@@ -236,6 +289,10 @@ export async function readRecallChunk(
 		const chunk = buffer.subarray(0, end);
 		const nextOffset = offset + chunk.length;
 		const text = chunk.toString("utf8");
+		if (end > 0 && nextOffset < fileStats.size) {
+			const nextUnit = unit + (skip ? encoded.toString("utf8", 0, skip + end).length : text.length);
+			nextPositions.set(observation, { offset: nextOffset, unit: nextUnit });
+		}
 		return {
 			text,
 			bytes: chunk.length,

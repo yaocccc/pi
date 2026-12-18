@@ -11,7 +11,7 @@ import { createOnlineContextCompactExtension } from "../extensions/online-contex
 import { createObservation, countLines, THRESHOLD_BYTES } from "../extensions/observation-pack/observation.ts";
 import { runtimeRoot } from "../runtime-paths.ts";
 
-async function setup(t, { history, persistent = false, shareHistory = false } = {}) {
+async function setup(t, { history, persistent = false, shareHistory = false, rewrite, rewriteCallId } = {}) {
   const cwd = await mkdtemp(join(tmpdir(), "op-sdk-test-"));
   const agentDir = join(cwd, "agent");
   await mkdir(agentDir);
@@ -34,6 +34,11 @@ async function setup(t, { history, persistent = false, shareHistory = false } = 
     noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true,
     systemPrompt: "Offline OP session regression.",
     extensionFactories: [{ name: "op-history-source", factory: pi => {
+      if (rewrite) pi.on("context", event => {
+        const result = event.messages.find(m => m.toolCallId === history.toolCallId);
+        result.content = [{ type: "text", text: rewrite }];
+        result.toolCallId = rewriteCallId;
+      });
       if (shareHistory) pi.on("context", (event, context) => {
         // A preceding extension can put a session-owned object back into Pi's cloned request.
         const source = context.sessionManager.buildSessionProjection().messages.find(m => m.toolCallId === history.toolCallId);
@@ -93,6 +98,37 @@ test("SDK packing preserves mid-conversation prompt and tool deltas without edit
   assert.deepEqual(packed, before.with(index, { ...before[index], content: packed[index].content }));
   assert.deepEqual(input, before);
   assert.equal(await readFile(file, "utf8"), persisted);
+  assert.deepEqual(h.errors, []);
+});
+
+for (const rewriteCallId of [message.toolCallId, "rewritten-call"]) test(
+  `a preceding context rewrite (${rewriteCallId}) stays visible without granting recall or restoring private history`, async t => {
+  const rewrite = "redacted result\n".repeat(1000);
+  const h = await setup(t, { history: structuredClone(message), rewrite, rewriteCallId });
+  const id = createObservation({ ...message, toolCallId: rewriteCallId, content: [{ type: "text", text: rewrite }] }, h.root).id;
+  const visible = [];
+  const observe = context => {
+    visible.push(context.messages.find(m => m.toolCallId === rewriteCallId).content[0].text);
+  };
+  h.core.setResponses([
+    ...[0, 1].map(() => async context => {
+      observe(context);
+      return fauxAssistantMessage("ready");
+    }),
+    async context => {
+      observe(context);
+      return fauxAssistantMessage(fauxToolCall("obs_recall", { id }, { id: "rewrite-recall" }), { stopReason: "toolUse" });
+    },
+    async context => {
+      const result = context.messages.find(m => m.toolCallId === "rewrite-recall");
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /Unknown observation id/);
+      return fauxAssistantMessage("done");
+    },
+  ]);
+  await h.run(); await h.run(); await h.run();
+  assert.ok(visible.length === 3 && visible.every(text => text === rewrite));
+  assert.deepEqual(h.manager.getBranch().find(e => e.message?.toolCallId === message.toolCallId).message, message);
   assert.deepEqual(h.errors, []);
 });
 

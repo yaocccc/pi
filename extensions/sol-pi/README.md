@@ -32,8 +32,9 @@ RPC 在上述命令添加 `--mode rpc`，默认使用结构化 UI，无需协议
 ## 工具与数据
 
 - `update_plan` 每次提交完整 `steps`，保留稳定 ID 和顺序；状态为 `pending|in_progress|completed`，最多一个 in_progress。可选 `progress` 含 `files_changed/verification/decisions` 三个字符串数组。先登记未完成步骤，再报告完成；全新 completed 步骤只作历史。完整 schema 见 [tools.ts](extensions/online-context-compact/tools.ts)。
-- ObservationPack 只打包 **超过 10 KiB、纯文本、非错误**工具结果；`codemode` 和 `bash` 结果只在首次 provider 请求中保留全文，其他工具保留两次。之后替换为稳定 ID、首尾和召回引用。只改 Pi 上下文副本中的消息内容，保留中途 system 增量的位置，避免不必要的缓存前缀变动。短结果、错误、混合媒体、`obs_recall` 结果不打包。存储失败 fail-open，保留原结果。
-- `obs_recall` 按 **UTF-8 字节偏移**分页返回原文；从 offset=0 开始，严格跟随 next_offset，不能假设每页固定 4096 字节。只允许召回当前分支按最新 `context_edit` 仍有效的结果。普通压缩不撤销召回权限；显式删除或更换内容后旧 ID 失效。归档对象缺失时可从分支重建，删除文件不等于清除历史。
+- ObservationPack 只打包 **超过 10 KiB、纯文本、非错误**工具结果；`codemode` 和 `bash` 结果只在首次 provider 请求中保留全文，其他工具保留两次。之后替换为稳定 ID、首尾和召回引用。只改 Pi 上下文副本中的消息内容，保留中途 system 增量的位置，避免不必要的缓存前缀变动。短结果、错误、混合媒体、`obs_recall` 结果不打包。存储失败时保留当前上下文中的结果。
+- 分支已有该调用 ID 时，只有工具名和当前有效正文都匹配才折叠；前置扩展的其他改写保留原样。分支已有工具结果但找不到该 ID 时，须在分支或当前上下文中找到 ID 和工具名匹配的助手调用，才按尚未记录的新结果处理。没有分支结果可比对时仍按原策略折叠。若扩展也改写了调用或缺少历史，无法可靠区分改写与新结果；未记录结果的占位符只有在相同结果写入当前分支后才能召回。
+- `obs_recall` 按 **UTF-8 字节偏移**分页返回原文；从 offset=0 开始，严格跟随 next_offset，不能假设每页固定 4096 字节。只允许召回当前分支按最新 `context_edit` 仍有效的结果。普通压缩不撤销召回权限；显式删除或更换内容后旧 ID 失效。每次召回都会对照分支有效原文核验归档大小和本次读取的字节，不一致时拒绝返回。归档对象缺失时可从分支重建，删除文件不等于清除历史。
 - 归档原文和追加式 ledger 位于会话目录的 `sol-pi/<session-id>/observation-pack/{objects,ledger.jsonl}`；不改写历史。Pi 1.10.0 恢复自定义目录时须使用 `SessionManager.open(path, sessionDir)`；省略第二个参数会使用默认目录。无会话/内存会话使用私有随机临时根，同进程会话共享；退出不自动删除，重启不恢复临时根映射。归档可能包含敏感工具输出，应按会话数据保护并自行清理。
 - 内置适配器隐藏这两个工具的调用/结果（含进度和错误）及计划提醒，不改变模型可见结果；原生 edit/write 展示不变。第三方 UI 可以按普通工具显示。
 
