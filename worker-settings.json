@@ -9,20 +9,10 @@
     "fable-medium": "anthropic/claude-fable-5-2:medium",
     "fable-high": "anthropic/claude-fable-5-2:high"
   },
-  "preset": {
-    "normal": "astra-medium",
-    "deep": "astra-high"
-  },
+  "preset": { "normal": "astra-medium", "deep": "astra-high" },
   "overrides": {
-    "review": {
-      "normal": "astra-medium",
-      "deep": "astra-high"
-    },
-    "advisor": {
-      "enabled": true,
-      "normal": "fable-medium",
-      "deep": "fable-high"
-    }
+    "review": { "normal": "astra-medium", "deep": "astra-high" },
+    "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
   },
   "maxConcurrentWorkers": 10,
   "maxDepth": 1,
