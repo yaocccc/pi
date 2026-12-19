@@ -46,7 +46,8 @@ const askQuestion = (pi: ExtensionAPI) => {
         description: '向用户提问，支持单选、多选及自动追加的自定义输入。并发调用依次展示；排队和等待不延长 Worker 任务或问题超时。',
         promptSnippet: '向用户提问',
         promptGuidelines: [
-            '需用户决策、确认或补充信息时必须用 ask_question，不用普通文本反问；能继续则不问。',
+            '主会话需用户决策、确认或补充信息时必须用 ask_question，不用普通文本反问；能继续则不问。',
+            '取消、无有效答复或工具不可用均不视为同意，不重复追问。Worker 不询问，缺必要条件报 blocked。',
             '提供 2-6 个清晰选项；偏好不明可加“由 pi 自行判断”。允许多选须设 multiSelect: true；相关问题合并到 questions。',
         ],
         parameters: AskQuestionParams,

@@ -37,5 +37,5 @@ export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | nu
 		if (task[key]?.length) contract[key] = task[key];
 	}
 	if (existing.length) contract.preExistingUserChanges = existing;
-	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终仅返回下列 JSON，空数组可省略，changed_files 由宿主计算；不输出隐藏思考或完整日志：\n${RESULT_FORMAT}`;
+	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终只返回 JSON：status 和非空 summary 必填，枚举值只选一个，空数组可省；不输出隐藏思考或完整日志：\n${RESULT_FORMAT}`;
 }

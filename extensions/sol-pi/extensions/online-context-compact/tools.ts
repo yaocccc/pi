@@ -53,7 +53,8 @@ export function registerOnlineTools(pi: ExtensionAPI, handlers: OnlineToolHandle
 		promptSnippet: "Keep the working plan current",
 		promptGuidelines: [
 			"Send the complete plan on every update_plan call.",
-			"Preserve step IDs and register unfinished steps before reporting their completion.",
+			"Keep step IDs for unchanged goals; use new IDs for materially different goals.",
+			"Register unfinished steps before reporting their completion.",
 			"Keep at most one step in_progress and mark finished steps completed.",
 			"When completing a step, include concise progress evidence when available.",
 		],

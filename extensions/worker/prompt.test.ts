@@ -115,7 +115,8 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.match(skill, /`executor`：.*须有非空 `allowedPaths`，只跑测试时也是/);
 	assert.match(skill, /`planner`：.*可只返回调研结果/);
 	assert.match(skill, /`reviewer`：独立审查、复现、验证并给建议/);
-	assert.match(skill, /多步骤、跨模块或有取舍的任务先出方案，根因不明或修复未果时让它分析/);
+	assert.match(skill, /`planner`：存在实质不确定性、重要取舍、根因不明或修复失败时咨询/);
+	assert.match(skill, /`planner`：.*方案清楚不重复规划/);
 	// The planner prompt states the host limits its plan must fit; keep the two in step.
 	const planner = fs.readFileSync(new URL("./agents/planner.md", import.meta.url), "utf8");
 	assert.match(planner, /可只返回调研结果/);
