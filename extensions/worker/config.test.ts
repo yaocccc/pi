@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { DEFAULT_OPTIONS, loadRoutingConfig, resolveRoute, serializeSettings, validateConfig, validateTask } from "./config.ts";
+import { DEFAULT_OPTIONS, loadRoutingConfig, normalizeConfig, resolveRoute, serializeSettings, validateTask } from "./config.ts";
 import { PRESETS, THINKING_LEVELS, parseSettings } from "./api.ts";
 import type { RoutingConfig, WorkerTask } from "./types.ts";
 import { context, settings, settingsFile } from "./test-helpers.ts";
@@ -13,10 +13,9 @@ const { version: _version, ...OPTIONS } = DEFAULT_OPTIONS;
 test("two-tier config requires no max preset and drops legacy max without mutating input", () => {
 	assert.deepEqual(PRESETS, ["normal", "deep"]);
 	const original = { ...settings(), max: { model: "fixture/old", thinking: "max" } };
-	const validated = validateConfig(original).config;
-	assert.equal("max" in validated, false);
+	assert.deepEqual(normalizeConfig(original), { config: settings(), migrate: true });
 	assert.equal("max" in original, true);
-	assert.deepEqual(validateConfig(settings()).config, settings());
+	assert.deepEqual(normalizeConfig(settings()), { config: settings(), migrate: false });
 });
 
 test("loadRoutingConfig persists removal of only the legacy top-level max preset", (t) => {
@@ -41,7 +40,7 @@ test("thinking is preserved exactly during validation, loading, migration and ro
 		const loaded = loadRoutingConfig();
 		assert.deepEqual(loaded.config, original);
 		assert.deepEqual(loaded.warnings, []);
-		assert.deepEqual(validateConfig(raw), { config: original, warnings: [] });
+		assert.deepEqual(normalizeConfig(raw), { config: original, migrate: false });
 		assert.deepEqual(raw, original);
 		assert.equal(fs.readFileSync(file, "utf8"), text, "valid settings must not be rewritten");
 		for (const preset of PRESETS) {
@@ -79,11 +78,12 @@ test("missing, malformed and unsupported thinking is rejected without conversion
 
 test("flat defaults fill only missing options and preserve custom fields", (t) => {
 	const file = settingsFile(t);
+	const expected = { ...settings(), custom: { enabled: true } };
 	for (const key of Object.keys(OPTIONS)) {
-		const raw: Record<string, unknown> = { ...settings(), custom: { enabled: true } };
+		const raw: Record<string, unknown> = { ...expected };
 		delete raw[key];
 		fs.writeFileSync(file, JSON.stringify(raw));
-		const expected = validateConfig({ ...DEFAULT_OPTIONS, ...raw } as RoutingConfig).config;
+		assert.deepEqual(normalizeConfig(raw), { config: expected, migrate: true }, key);
 		assert.deepEqual(loadRoutingConfig().config, expected, key);
 		assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), serializeSettings(expected), key);
 	}
@@ -97,7 +97,7 @@ test("only legacy file options coerce, clamp or fall back", () => {
 		["maxOutputBytes", NaN, DEFAULT_OPTIONS.maxOutputBytes],
 	] as const) {
 		const raw = { ...settings(), [field]: value };
-		assert.equal(validateConfig(raw).config[field], expected);
+		assert.equal(normalizeConfig(raw).config[field], expected);
 		assert.throws(() => parseSettings(raw), { data: { code: "invalid-number", field } });
 	}
 });
@@ -121,7 +121,7 @@ test("obsolete delegation switch is removed without changing other settings", (t
 		const expected = { ...settings("minimal"), custom: { enabled: false } };
 		const raw = { ...expected, automaticDelegationEnabled };
 		const before = structuredClone(raw);
-		assert.deepEqual(validateConfig(raw).config, expected);
+		assert.deepEqual(normalizeConfig(raw), { config: expected, migrate: true });
 		assert.deepEqual(raw, before, "validation must not mutate input");
 		fs.writeFileSync(file, JSON.stringify(raw));
 		assert.deepEqual(loadRoutingConfig().config, expected);
@@ -329,7 +329,7 @@ test("legacy modes fill missing fields independently, regardless of key order, a
 		const loaded = loadRoutingConfig().config;
 		assert.deepEqual(loaded, parseSettings(expected));
 		assert.deepEqual(parseSettings(raw), loaded);
-		assert.deepEqual(validateConfig(raw).config, loaded);
+		assert.deepEqual(normalizeConfig(raw), { config: loaded, migrate: true });
 		assert.equal(JSON.stringify(raw), text);
 		const migrated = fs.readFileSync(file, "utf8");
 		assert.deepEqual(JSON.parse(migrated), expected);
@@ -404,8 +404,7 @@ test("preset is required and explicit routes never infer a tier", (t) => {
 			const task = { ...base, preset, objective, relevantFiles: Array(8).fill("fixture.ts") };
 			assert.deepEqual(validateTask(task, root), []);
 			const route = resolveRoute(task, config, context());
-			assert.equal(route.requestedPreset, preset);
-			assert.equal(route.resolvedPreset, preset);
+			assert.equal(route.preset, preset);
 			assert.equal(route.modelId, config[preset].model);
 			assert.deepEqual(route.routeReason, [`任务显式指定 ${preset}`]);
 		}
@@ -435,7 +434,7 @@ test("mode overrides replace only the matching mode/preset route and fall back t
 	const overridden = resolveRoute(task("reviewer", "deep"), config, context());
 	assert.equal(overridden.modelId, "fixture/fast");
 	assert.equal(overridden.thinking, "low");
-	assert.equal(overridden.resolvedPreset, "deep");
+	assert.equal(overridden.preset, "deep");
 	assert.deepEqual(overridden.routeReason, ["任务显式指定 deep", "reviewer 模式覆盖 deep 路由"]);
 	for (const [mode, preset] of [["reviewer", "normal"], ["planner", "deep"]] as const) {
 		const route = resolveRoute(task(mode, preset), config, context());
@@ -455,7 +454,7 @@ test("mode overrides replace only the matching mode/preset route and fall back t
 		[[], "overrides"], [{ audit: {} }, "overrides.audit"], [{ fix: {} }, "overrides.fix"], [{ test: {} }, "overrides.test"], [{ implement: {} }, "overrides.implement"], [{ reviewer: { max: { model: "fixture/fast", thinking: "low" } } }, "overrides.reviewer.max"],
 		[{ reviewer: { deep: { model: "fixture/fast" } } }, "overrides.reviewer.deep"], [{ reviewer: { deep: { model: "nomodel", thinking: "low" } } }, "overrides.reviewer.deep"],
 	] as const) {
-		assert.throws(() => validateConfig({ ...settings(), overrides } as any), new RegExp(`无效的 ${field.replaceAll(".", "\\.")}$`));
+		assert.throws(() => normalizeConfig({ ...settings(), overrides }), new RegExp(`无效的 ${field.replaceAll(".", "\\.")}$`));
 		assert.throws(() => parseSettings({ ...settings(), overrides }), (error: any) => error.data.code === "invalid-config" && error.data.field === field);
 	}
 	assert.deepEqual(parseSettings(config), config);

@@ -174,6 +174,15 @@ export function routeEntries(config: RoutingConfig, { enabledOnly = false } = {}
 
 /** Unlike legacy config loading, interactive saves reject rather than clamp/coerce input. */
 export function parseSettings(input: unknown): RoutingConfig {
+	return parseSettingsValue(input, true) as RoutingConfig;
+}
+
+/** Expand a retry draft without discarding invalid numeric edits. Not for saving. */
+export function parseSettingsDraft(input: unknown): Record<string, unknown> {
+	return parseSettingsValue(input, false);
+}
+
+function parseSettingsValue(input: unknown, validateNumbers: boolean): Record<string, unknown> {
 	const value: Record<string, unknown> = { version: 2, ...expandSettings(input) };
 	const override = invalidOverride(value.overrides);
 	if (override) fail({ code: "invalid-config", field: override });
@@ -182,14 +191,16 @@ export function parseSettings(input: unknown): RoutingConfig {
 	if (fields.some((field) => !Object.hasOwn(value, field)) || Object.keys(value).some((key) => key !== "overrides" && key !== "aliases" && !fields.includes(key)) || value.version !== 2) {
 		return fail({ code: "invalid-config" });
 	}
-	for (const [field, [min, max]] of Object.entries(SETTING_LIMITS)) {
-		const number = value[field];
-		if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) fail({ code: "invalid-number", field });
+	if (validateNumbers) {
+		for (const [field, [min, max]] of Object.entries(SETTING_LIMITS)) {
+			const number = value[field];
+			if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) fail({ code: "invalid-number", field });
+		}
 	}
 	for (const preset of PRESETS) {
 		if (!validRoute(value[preset])) fail({ code: "invalid-config", field: preset });
 	}
-	return value as RoutingConfig;
+	return value;
 }
 
 export interface TranscriptReadRequest {

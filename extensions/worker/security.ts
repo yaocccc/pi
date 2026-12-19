@@ -175,9 +175,10 @@ export function attributeChangedFiles(
 	observedChangedFiles: string[],
 	mayHaveConcurrentWriter: boolean,
 ): ChangedFilesAttribution {
-	const observed = [...observedChangedFiles];
-	const changedFiles = mayHaveConcurrentWriter ? filterChangedFilesToBoundary(task, baseCwd, observed) : observed;
-	return { changedFiles, attributedToDeclaredPaths: mayHaveConcurrentWriter, filteredOutCount: observed.length - changedFiles.length };
+	const changedFiles = mayHaveConcurrentWriter
+		? filterChangedFilesToBoundary(task, baseCwd, observedChangedFiles)
+		: [...observedChangedFiles];
+	return { changedFiles, attributedToDeclaredPaths: mayHaveConcurrentWriter, filteredOutCount: observedChangedFiles.length - changedFiles.length };
 }
 
 /** One-sentence risk for possible concurrent writes; mentions dropped paths only when any were filtered. */

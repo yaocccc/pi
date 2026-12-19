@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import test, { type TestContext } from "node:test";
+import { getCapability } from "./capabilities.ts";
+import { WORKER_CAPABILITY, type WorkerCapability, type WorkerStateChange } from "./api.ts";
+import { WORKER_SNAPSHOT_ENTRY } from "./history.ts";
 import workerExtension, { validateWorkerInput, batchResponse, batchUiSnapshot } from "./index.ts";
 import { WorkerRuntime } from "./runtime.ts";
 import { DEFAULT_OPTIONS } from "./config.ts";
 import { compactWorkerResult, modelVisibleResult, serializePayload, sanitizeStructuredValue, sanitizeUiText } from "./data.ts";
-import type { RouteOverrides } from "./types.ts";
+import type { RouteOverrides, WorkerUiDetails } from "./types.ts";
 import type { executeTask } from "./process.ts";
 import { isFinishedPayload, until, start, task as writeTask } from "./fixtures/helpers.ts";
 
@@ -22,6 +26,15 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 	const oldMode = process.env.PI_WORKER_MODE;
 	delete process.env.PI_WORKER_MODE;
 	const messages: any[] = [];
+	const snapshots: WorkerUiDetails[] = [];
+	const bus = new EventEmitter();
+	const events = {
+		emit: (name: string, value: unknown) => bus.emit(name, value),
+		on(name: string, listener: (value: unknown) => void) {
+			bus.on(name, listener);
+			return () => { bus.off(name, listener); };
+		},
+	};
 	const agent = { idle: false, pending: false };
 	const ctx = {
 		cwd: process.cwd(), hasUI: false, sessionManager: { getBranch: () => [] },
@@ -33,7 +46,9 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 		workerExtension({
 			on: (event: string, fn: any) => handlers.set(event, fn),
 			registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {},
-			events: { emit() {}, on() { return () => {}; } }, sendMessage(message: unknown, options: unknown) { messages.push({ message, options }); },
+			events,
+			appendEntry(type: string, data: WorkerUiDetails) { if (type === WORKER_SNAPSHOT_ENTRY) snapshots.push(data); },
+			sendMessage(message: unknown, options: unknown) { messages.push({ message, options }); },
 		} as any, {
 			executeTask: execute,
 			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, normal: preset, deep: preset, overrides }, warnings: [], path: "fixture" }; },
@@ -43,7 +58,8 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 	}
 	const tool = tools.get("worker");
 	return {
-		tools, agent, messages, loads: () => loads,
+		tools, agent, messages, snapshots, loads: () => loads,
+		session: getCapability<WorkerCapability>({ events }, WORKER_CAPABILITY)!.getSession(),
 		emit: (name: string, event = {}) => handlers.get(name)(event, ctx),
 		beforeTurn: () => handlers.get("before_agent_start")({ systemPrompt: "original" }),
 		call: (input: any, signal?: AbortSignal, onUpdate?: (update: any) => void) => tool.execute("fixture-call", input, signal, onUpdate, ctx),
@@ -394,6 +410,48 @@ test("continuations preserve completed results and do not reload settings or adm
 	await assert.rejects(h.call({ batchId: "foreign" }), /未知/);
 });
 
+test("progress, snapshots and control errors only affect the changed batch", async () => {
+	const finish = deferred();
+	let progress!: NonNullable<Parameters<typeof executeTask>[5]>;
+	const h = harness(async (input, _config, _warnings, _ctx, _signal, update) => {
+		if (input.objective === "live") {
+			progress = update!;
+			await finish.promise;
+		}
+		return complete;
+	});
+	try {
+		const first = await h.call({ tasks: [task] });
+		const old = first.details.batchId;
+		assert.deepEqual(h.snapshots.map(s => s.tasks[0].status), ["queued", "running", "completed"]);
+		const changes: WorkerStateChange[] = [];
+		h.session.subscribe(change => changes.push(change));
+		const { batchId } = payload(await h.call({ tasks: [{ ...task, objective: "live" }], background: true }));
+		const revision = h.session.lookup(batchId)!.revision!;
+		progress({ phase: "working" });
+		progress({ phase: "checking" });
+		assert.equal(h.session.lookup(old)!.revision, first.details.revision);
+		assert.equal(h.session.lookup(batchId)!.revision, revision + 2);
+		assert.deepEqual(changes, Array(4).fill({ type: "batch", batchId }));
+		assert.deepEqual(h.snapshots.slice(3).map(s => [s.batchId, s.tasks[0].status]), [[batchId, "queued"], [batchId, "running"]]);
+
+		await assert.rejects(h.call({ batchId: old, cancel: false }), /参数错误/);
+		assert.deepEqual(changes.slice(4), [{ type: "batch", batchId: old }]);
+		assert.equal(h.session.lookup(batchId)!.revision, revision + 2);
+		assert.equal(h.snapshots.length, 6);
+		const error = h.snapshots.at(-1)!;
+		assert.equal(error.batchId, old);
+		assert.equal(error.revision, first.details.revision + 1);
+		assert.equal(error.controlErrors!.length, 1);
+		finish.resolve();
+		const done = await h.call({ batchId });
+		assert.equal(h.snapshots.length, 7);
+		assert.equal(h.snapshots.at(-1)!.revision, done.details.revision);
+		assert.equal(h.snapshots.at(-1)!.tasks[0].status, "completed");
+		assert.equal(h.session.lookup(old)!.revision, error.revision);
+	} finally { finish.resolve(); await h.close(); }
+});
+
 test("blocked worker results return immediately without a waiting state or legacy response fields", async (t) => {
 	const h = completingHarness(t, async () => ({ status: "blocked", summary: ["Need a decision"], recommended_next_action: ["Provide context in a new contract"] }));
 	const result = payload(await h.call({ tasks: [task] }));
@@ -525,6 +583,9 @@ for (const cancel of [true, false]) {
 			assert.equal(payload(await h.call({ tasks: [task] })).activeBatchId, batchId);
 			cleanup.resolve();
 			assert.ok(payload(await wait).result.results.every((r: any) => r.execution.cancelled));
+			assert.deepEqual(h.snapshots.map(s => s.tasks.map(task => task.phaseCode)), [
+				["queued", "queued"], ["running", "queued"], ["running", "cancelled"], ["cancelled", "cancelled"],
+			]);
 			h.agent.idle = true;
 			h.emit("agent_settled");
 			assert.equal(starts, 1);
@@ -546,7 +607,9 @@ test("session replacement discards pending completions and closes detached tasks
 	await new Promise<void>(resolve => setImmediate(resolve));
 	await h.call({ tasks: [{ ...task, objective: "wait" }], background: true });
 	h.agent.idle = true;
+	const saved = h.snapshots.length;
 	await h.emit("session_tree");
+	assert.equal(h.snapshots.length, saved, "old cleanup must not append to the new branch");
 	h.emit("agent_settled");
 	assert.ok(aborted);
 	assert.equal(h.messages.length, 0);
@@ -632,6 +695,46 @@ test("one invalid directory scope rejects the entire batch before routing or sub
 	assert.equal(starts, 1);
 });
 
+
+test("reentrant cancellation on enqueue saves queued and cancelled snapshots once each", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	let cancellation: Promise<any> | undefined;
+	const unsubscribe = h.session.subscribe(change => {
+		if (change.type !== "batch") return;
+		unsubscribe();
+		cancellation = h.call({ batchId: change.batchId, cancel: true });
+	});
+	await h.call({ tasks: [task] });
+	assert.equal(payload(await cancellation).status, "partial");
+	assert.deepEqual(h.snapshots.map(s => s.tasks[0].phaseCode), ["queued", "cancelled"]);
+});
+
+test("a reentrant start during fork capture cannot admit two batches", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	let nested!: Promise<any>;
+	const ctx = { cwd: process.cwd(), sessionManager: { getBranch() {
+		nested = h.call({ tasks: [task], background: true });
+		return [];
+	} } };
+	const outer = await h.tools.get("worker").execute("outer", { tasks: [task] }, undefined, undefined, ctx);
+	const { batchId } = payload(await nested);
+	assert.equal(payload(outer).activeBatchId, batchId);
+	assert.equal(payload(await h.call({ batchId })).status, "completed");
+	assert.ok(h.snapshots.every(s => s.batchId === batchId));
+});
+
+test("background abort during admission and a concurrent takeover share one result", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	const controller = new AbortController();
+	let wait!: Promise<any>;
+	const start = h.call({ tasks: [task], background: true }, controller.signal, ({ details }) => {
+		wait = h.call({ batchId: details.batchId });
+		controller.abort();
+	});
+	const results = (await Promise.all([start, wait])).map(payload);
+	assert.deepEqual(results.map(r => r.status).sort(), ["already_collected", "partial"]);
+	assert.equal(results.find(r => r.result).result.results[0].execution.termination_source, "invocation_abort");
+});
 
 test("a second start is rejected while the first still waits before completion", async () => {
 	const finish = deferred();
@@ -795,21 +898,21 @@ test("model-facing results drop completed execution and empty lists", () => {
 	assert.deepEqual(base.execution, execution, "input is not mutated");
 });
 
-test("finished replies drop the running envelope; unfinished replies keep it", async (t) => {
-	const runtime = new WorkerRuntime(() => false);
-	t.after(() => runtime.dispose());
+test("background dispatch returns only a running receipt, then the final report", async () => {
 	const gate = deferred();
-	const batch = start(runtime, [writeTask("envelope.ts")], async () => { await gate.promise; return { status: "completed", summary: ["done"], changed_files: [] }; });
-	const running = payload(batchResponse(batch));
-	assert.deepEqual(Object.keys(running), ["batchId", "status", "finished", "tasks", "result", "next_action"]);
-	assert.equal(running.finished, false);
-	assert.equal(running.status, "running");
-	assert.deepEqual(running.tasks, [{ taskId: batch.tasks[0].id, status: "running" }]);
-	assert.equal(running.next_action, "Call worker({batchId}) to await completion, or worker({batchId, cancel:true}) to cancel and clean up. Active tasks retain path locks.");
-	gate.resolve();
-	await runtime.wait(batch.id);
-	const done = payload(batchResponse(batch));
-	assert.deepEqual(done, { batchId: batch.id, status: "completed", result: { status: "completed", results: [{ status: "completed", summary: ["done"], changed_files: [] }] } });
+	const h = harness(async () => { await gate.promise; return complete; });
+	try {
+		const receipt = await h.call({ tasks: [writeTask("envelope.ts")], background: true });
+		const { batchId } = receipt.details;
+		assert.deepEqual(payload(receipt), { batchId, status: "running" });
+		assert.deepEqual(receipt.details.payload, payload(receipt));
+		assert.equal(receipt.details.tasks[0].status, "running");
+		gate.resolve();
+		const done = await h.call({ batchId });
+		assert.deepEqual(payload(done), { batchId, status: "completed", result: { status: "completed", results: [{ ...complete, changed_files: [] }] } });
+		assert.deepEqual(done.details.payload, payload(done));
+		assert.equal(receipt.details.tasks[0].status, "running", "the receipt is detached");
+	} finally { gate.resolve(); await h.close(); }
 });
 
 test("UI tasks keep model, thinking, preset, attempt and usage when the model copy drops execution", async (t) => {

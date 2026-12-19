@@ -17,7 +17,7 @@ import type { Route, WorkerTask } from "./types.ts";
 import { compactWorkerResult } from "./data.ts";
 
 const task: WorkerTask = { mode: "planner", preset: "normal", sessionMode: "fork", objective: "fixture" };
-const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { preset: "normal", modelId: "fixture/local", thinking: "high", routeReason: [] };
 const message = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
 const probe = fileURLToPath(new URL("./fixtures/session-probe.mjs", import.meta.url));
 const parentState = (manager: SessionManager) => JSON.stringify({ header: manager.getHeader(), entries: manager.getEntries(), leaf: manager.getLeafId(), file: manager.getSessionFile() });

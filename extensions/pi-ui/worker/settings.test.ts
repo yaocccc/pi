@@ -98,6 +98,48 @@ test("mode overrides survive a frontend that returns only the flat fields and ar
 	assert.throws(() => save({ ...flat, overrides: { planner: { normal: { model: "test/model", thinking: "high" } } } }), (error: any) => error.data.code === "thinking-unsupported" && error.data.field === "overrides.planner.normal");
 });
 
+test("RPC retains invalid numbers and other edits across retries until cancellation", async (t) => {
+	const fixture = setup(t);
+	const current = settings();
+	const draft = { ...current, maxConcurrentWorkers: 17, maxOutputBytes: 131072 };
+	const malformed = ["{broken", "[]", "null", "42", '"text"', "false"];
+	let requests = 0;
+	const ctx = { mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
+		input: async (_: string, payload: string) => {
+			if (++requests === 1) return JSON.stringify(draft);
+			const request = JSON.parse(payload);
+			assert.deepEqual(request.config, draft);
+			assert.deepEqual(request.original, settings());
+			assert.deepEqual(request.error, requests === 2
+				? { code: "invalid-number", field: "maxConcurrentWorkers" }
+				: { code: "invalid-config" });
+			return malformed.shift();
+		},
+	} };
+	assert.equal(await configureWorkerSettings(ctx as any, current, fixture.path), undefined);
+	assert.equal(requests, 8);
+	assert.deepEqual(current, settings());
+	assert.equal(existsSync(fixture.path), false);
+});
+
+test("RPC reopens compact legacy settings expanded after model validation fails", async (t) => {
+	const fixture = setup(t);
+	const draft = { ...DEFAULT_OPTIONS, preset: { normal: "missing/model:off", deep: "test/model:off" }, overrides: { review: { enabled: false } } };
+	let requests = 0;
+	const ctx = { mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
+		input: async (_: string, payload: string) => {
+			if (++requests === 1) return JSON.stringify(draft);
+			const request = JSON.parse(payload);
+			assert.deepEqual(request.config, parseSettings(draft));
+			assert.equal(request.error.code, "model-unavailable");
+			return undefined;
+		},
+	} };
+	assert.equal(await configureWorkerSettings(ctx as any, settings(), fixture.path), undefined);
+	assert.equal(requests, 2);
+	assert.equal(existsSync(fixture.path), false);
+});
+
 test("Go retries unsupported model/thinking with draft and original intact", async (t) => {
 	const fixture = setup(t);
 	const current = settings();

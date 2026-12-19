@@ -120,13 +120,17 @@ export async function runPiWorker(
 	let transcript: WorkerTranscriptWriter | undefined;
 	let phase = "等待执行槽位";
 	let phaseCode: WorkerPhaseCode = "waiting_slot";
-	const snapshot = () => ({ activities: activities.map(item => ({ ...item })), ...eventProgress.snapshot() });
+	const snapshot = () => ({
+		activities: activities.map(item => ({ ...item })),
+		...eventProgress.snapshot(),
+		transcript: transcript ? { ...transcript.descriptor } : undefined,
+	});
 	let lastEmitAt = 0;
 	const emit = (force = false) => {
 		const now = Date.now();
 		if (!force && now - lastEmitAt < 150) return;
 		lastEmitAt = now;
-		present(() => onProgress?.({ phase, phaseCode, ...snapshot(), actualModel: undefined, transcript: transcript ? { ...transcript.descriptor } : undefined }));
+		present(() => onProgress?.({ phase, phaseCode, ...snapshot() }));
 	};
 	const setPhase = (code: WorkerPhaseCode, value: string, status: WorkerUiActivityStatus = "running") => {
 		phase = value;
@@ -182,7 +186,6 @@ export async function runPiWorker(
 			let assistantText = "";
 			let actualProvider: string | undefined;
 			let actualModel: string | undefined;
-			let stopReason: string | undefined;
 			let attemptError: string | undefined;
 			let errorMessage: string | undefined; // Terminal process/protocol errors survive later model attempts.
 			let truncated = false;
@@ -232,7 +235,7 @@ export async function runPiWorker(
 				}
 				appendUiActivity(activities, { id: "phase:finished", type: "phase", phaseCode, status: outcome === "completed" ? "completed" : "failed", label: phase, detail: errorMessage, at: Date.now() });
 				emit(true);
-				resolve({ transcript: transcript ? { ...transcript.descriptor } : undefined, exitCode, stderr: stderr.slice(-16_384), assistantText, actualProvider, actualModel, stopReason, errorMessage, termination: diagnostic, aborted, timedOut, truncated, ...snapshot() });
+				resolve({ exitCode, stderr: stderr.slice(-16_384), assistantText, actualProvider, actualModel, errorMessage, termination: diagnostic, aborted, timedOut, truncated, ...snapshot() });
 			};
 			// Windows retains the existing direct-child-only termination limitation.
 			const groupMayBeActive = () => process.platform !== "win32" && child.pid && processGroupActive(child.pid) !== false;
@@ -293,7 +296,7 @@ export async function runPiWorker(
 						assistantText = extractText(message);
 						actualProvider = message.provider || actualProvider;
 						actualModel = message.model || actualModel;
-						stopReason = message.stopReason;
+						const { stopReason } = message;
 						attemptError = message.errorMessage || (stopReason === "error" || stopReason === "aborted" ? `Assistant ${stopReason}` : undefined);
 					}
 					eventProgress.record(event);
@@ -370,7 +373,7 @@ export function baseExecution(task: WorkerTask, route: Route | null, attempt: nu
 	return {
 		session_mode: task.sessionMode,
 		requested_preset: task.preset,
-		resolved_preset: route?.resolvedPreset ?? null,
+		resolved_preset: route?.preset ?? null,
 		resolved_model_id: route?.modelId ?? null,
 		resolved_thinking: route?.thinking ?? null,
 		attempt,
@@ -420,7 +423,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 			stage = "session_snapshot";
 			sessionSnapshot = captureWorkerSession(ctx.sessionManager);
 		}
-		report({ resolvedPreset: route.resolvedPreset, modelId: route.modelId, thinking: route.thinking, phase: "记录 Git 状态", phaseCode: "snapshot_workspace" });
+		report({ resolvedPreset: route.preset, modelId: route.modelId, thinking: route.thinking, phase: "记录 Git 状态", phaseCode: "snapshot_workspace" });
 		stage = "workspace_snapshot";
 		before = await snapshotWorkspace(cwd, new Set(), signal);
 		report({ phase: "Git 状态记录完成", phaseCode: "workspace_snapshotted" });
@@ -430,7 +433,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 		return { status: "blocked", execution: baseExecution(task, route, 0, warnings), failure, summary: [reason], changed_files: [], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [] };
 	}
 	const systemPrompt = workerPromptBody(task.mode);
-	report({ status: "running", resolvedPreset: route.resolvedPreset, modelId: route.modelId, thinking: route.thinking, attempt: 1, phase: "启动 Worker", phaseCode: "starting" });
+	report({ status: "running", resolvedPreset: route.preset, modelId: route.modelId, thinking: route.thinking, attempt: 1, phase: "启动 Worker", phaseCode: "starting" });
 	const child = await runPiWorker(
 		task,
 		route,
@@ -440,7 +443,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 		signal,
 		config.defaultTimeoutMs,
 		config.maxConcurrentWorkers,
-		(progress) => report({ phase: progress.phase, phaseCode: progress.phaseCode, activities: progress.activities, toolCalls: progress.toolCalls, usage: progress.usage, transcript: progress.transcript }),
+		onProgress,
 		{ managedTimeout, owner, sessionSnapshot },
 	);
 	report({ phase: "校验结果与修改范围", phaseCode: "validating", activities: child.activities, toolCalls: child.toolCalls, usage: child.usage, transcript: child.transcript });
@@ -460,24 +463,25 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	if (deltaError) { risks.push(deltaError); status = "failed"; }
 	const overlapRisk = concurrentAttributionRisk(attribution);
 	if (overlapRisk) risks.unshift(overlapRisk);
-	if (child.aborted || child.timedOut || child.exitCode !== 0 || child.errorMessage || !parsed || actualMismatch) status = isBlockedFailure(child) ? "blocked" : "failed";
+	const processFailed = child.exitCode !== 0 || !!child.errorMessage;
+	if (child.aborted || child.timedOut || processFailed || !parsed || actualMismatch) status = isBlockedFailure(child) ? "blocked" : "failed";
 	if (actualMismatch) risks.push(`实际模型 ${actualModel} 与请求 ${route.modelId} 不一致`);
 	if (child.truncated) risks.push("Worker 事件输出超过上限，已截断");
 	// Managed tasks apply late cancellation in runtime.finish. A standalone task
 	// can still be cancelled during validation without terminating its child.
 	let { aborted: cancelled, timedOut } = child;
-	if (!managedTimeout && signal?.aborted && !child.termination && child.exitCode === 0 && !child.errorMessage) {
+	if (!managedTimeout && signal?.aborted && !child.termination && !processFailed) {
 		status = "failed";
 		timedOut = terminationSource(signal) === "task_timeout";
 		cancelled = !timedOut;
 	}
-	const summary = Array.isArray(parsed?.summary) ? parsed.summary : [cancelled ? "Worker 已取消" : timedOut ? "Worker 超时" : child.errorMessage || child.stderr || "Worker 未返回可解析 JSON"];
+	const stopMessage = cancelled ? "Worker 已取消" : timedOut ? "Worker 超时" : undefined;
+	const summary = Array.isArray(parsed?.summary) ? parsed.summary : [stopMessage || child.errorMessage || child.stderr || "Worker 未返回可解析 JSON"];
 	let failure: ReturnType<typeof failureDetails> | undefined;
 	if (status !== "completed") {
 		const failed = (category: string, reason?: string) =>
 			failureDetails(category, reason ?? String(child.errorMessage ?? summary[0] ?? child.stderr ?? "Worker 执行失败"));
-		if (cancelled) failure = failed("cancelled", child.errorMessage ?? "Worker 已取消");
-		else if (timedOut) failure = failed("timeout", child.errorMessage ?? "Worker 超时");
+		if (stopMessage) failure = failed(cancelled ? "cancelled" : "timeout", child.errorMessage ?? stopMessage);
 		else if (actualMismatch) failure = failed("model_mismatch", `实际模型与请求不一致: ${actualModel}`);
 		else if (status === "blocked") failure = failed("worker_blocked");
 		else if (child.truncated) failure = failed("protocol_output_limit");

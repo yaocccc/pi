@@ -31,10 +31,8 @@ export type RoutingConfig = Record<WorkerPreset, PresetConfig> & Record<keyof ty
 };
 
 export interface Route {
-	requestedPreset: WorkerPreset;
-	resolvedPreset: WorkerPreset;
+	preset: WorkerPreset;
 	modelId: string;
-	provider: string;
 	thinking: Thinking;
 	routeReason: string[];
 }
@@ -100,16 +98,12 @@ interface WorkerMetrics {
 	usage: WorkerUsage;
 }
 
-interface WorkerProgress extends WorkerMetrics {
+export interface ChildProgress extends WorkerMetrics {
 	phase: string;
 	phaseCode?: WorkerPhaseCode;
 }
 
-export interface ChildProgress extends WorkerProgress {
-	actualModel?: string;
-}
-
-export interface WorkerUiTask extends WorkerProgress, Pick<WorkerTask, "mode" | "title" | "objective"> {
+export interface WorkerUiTask extends ChildProgress, Pick<WorkerTask, "mode" | "title" | "objective"> {
 	index: number;
 	status: WorkerUiStatus;
 	requestedPreset: WorkerPreset;
@@ -149,7 +143,6 @@ export interface ChildResult extends WorkerMetrics {
 	assistantText: string;
 	actualProvider?: string;
 	actualModel?: string;
-	stopReason?: string;
 	errorMessage?: string;
 	termination?: { stage: "process" | "spawn" | "slot"; code: string; source: string; parentPid: number; workerPid?: number; ownerId: string };
 	aborted: boolean;

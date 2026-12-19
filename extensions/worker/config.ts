@@ -81,7 +81,7 @@ function migrateRoutes(config: Record<string, unknown>): boolean {
 
 const optionFields = Object.keys(SETTING_LIMITS) as (keyof typeof SETTING_LIMITS)[];
 
-function normalizeConfig(raw: unknown) {
+export function normalizeConfig(raw: unknown) {
 	const expanded = expandSettings(raw);
 	// version belongs to the expanded settings contract, not the file defaults.
 	let migrate = optionFields.some((key) => !Object.hasOwn(expanded, key));
@@ -110,16 +110,6 @@ function normalizeConfig(raw: unknown) {
 		}
 	}
 	return { config, migrate };
-}
-
-export function validateConfig(raw: unknown): { config: RoutingConfig; warnings: string[] } {
-	return { config: normalizeConfig(raw).config, warnings: [] };
-}
-
-export function splitModelId(full: string): { provider: string; id: string } | null {
-	const slash = full.indexOf("/");
-	if (slash <= 0 || slash === full.length - 1) return null;
-	return { provider: full.slice(0, slash), id: full.slice(slash + 1) };
 }
 
 export function supportedThinking(model: Model<any>): Thinking[] {
@@ -201,10 +191,9 @@ export function validateTask(task: WorkerTask, baseCwd: string): string[] {
 	return errors;
 }
 
-export function findConfiguredModel(ctx: ExtensionContext, modelId: string): Model<any> | undefined {
-	const parsed = splitModelId(modelId);
-	if (!parsed) return undefined;
-	return ctx.modelRegistry.getAvailable().find((model) => model.provider === parsed.provider && model.id === parsed.id);
+export function configuredThinking(available: readonly Model<any>[], modelId: string): Thinking[] | undefined {
+	const model = available.find((model) => `${model.provider}/${model.id}` === modelId);
+	return model && supportedThinking(model);
 }
 
 export function resolveRoute(task: WorkerTask, config: RoutingConfig, ctx: ExtensionContext): Route {
@@ -212,20 +201,11 @@ export function resolveRoute(task: WorkerTask, config: RoutingConfig, ctx: Exten
 	if (!PRESETS.includes(preset)) throw new Error(`无效 preset: ${String(preset)}`);
 	if (!modeEnabled(config, task.mode)) throw new Error(`Worker 模式 ${task.mode} 已停用`);
 	const override = config.overrides?.[task.mode]?.[preset];
-	const setting = override ?? config[preset];
+	const { model: modelId, thinking } = override ?? config[preset];
 	const field = override ? `overrides.${task.mode}.${preset}` : preset;
-	const thinking = setting.thinking;
+	const levels = configuredThinking(ctx.modelRegistry.getAvailable(), modelId);
+	if (!levels) throw new Error(`${field}.model 配置的模型不可用：${modelId}`);
+	if (!levels.includes(thinking)) throw new Error(`${modelId} 不支持 thinking ${thinking}；当前最高为 ${levels.at(-1)}`);
 	const routeReason = [`任务显式指定 ${preset}`, ...(override ? [`${task.mode} 模式覆盖 ${preset} 路由`] : [])];
-	const model = findConfiguredModel(ctx, setting.model);
-	if (!model) throw new Error(`${field}.model 配置的模型不可用：${setting.model}`);
-	const levels = supportedThinking(model);
-	if (!levels.includes(thinking)) throw new Error(`${setting.model} 不支持 thinking ${thinking}；当前最高为 ${levels.at(-1)}`);
-	return {
-		requestedPreset: preset,
-		resolvedPreset: preset,
-		modelId: setting.model,
-		provider: model.provider,
-		thinking,
-		routeReason,
-	};
+	return { preset, modelId, thinking, routeReason };
 }

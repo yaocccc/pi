@@ -213,14 +213,10 @@ export function serializePayload(payload: Record<string, any>, maxBytes: number,
 		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, unknown>, index: number) => ({ index, status: item.status, truncated: true, omitted: "detail fields (see Worker transcript)" })) }
 		: { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限，详细字段已省略"] });
 	if (statusOnly) return statusOnly;
-	let bounded: Record<string, unknown> = { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限；请查看 Worker transcript"] };
-	let text = JSON.stringify(bounded);
-	if (Buffer.byteLength(text, "utf8") > maxBytes) {
-		bounded = { truncated: true };
-		text = JSON.stringify(bounded);
-		if (Buffer.byteLength(text, "utf8") > maxBytes) throw new RangeError("Worker output budget cannot fit a truncation marker");
-	}
-	return { payload: bounded, text };
+	const bounded = encode({ status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限；请查看 Worker transcript"] })
+		?? encode({ truncated: true });
+	if (!bounded) throw new RangeError("Worker output budget cannot fit a truncation marker");
+	return bounded;
 }
 
 export function truncateUtf8Text(value: string, maxBytes: number): string {

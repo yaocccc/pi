@@ -74,33 +74,19 @@ function liveBatchUiSnapshot({ id, ui }: Batch): WorkerUiDetails {
 
 /** Full sanitized, detached view for lookup, persistence and serialized tool results. */
 export function batchUiSnapshot(batch: Batch): WorkerUiDetails {
-	const details = sanitizeUiDetails(batch.ui);
-	details.batchId = batch.id;
-	// sanitizeUiDetails already detaches transcripts and preserves opaque Pi routing IDs.
-	details.originToolCallId = batch.ui.originToolCallId;
-	details.controlErrors = details.controlErrors?.map(({ toolCallId, message }) => ({ toolCallId, message }));
-	details.snapshotAt = Date.now();
-	return details;
+	return { ...sanitizeUiDetails(batch.ui), batchId: batch.id, snapshotAt: Date.now() };
 }
 
 /** Keep IDs/control state outside result compression so truncation cannot strand a batch. */
 export function batchResponse(batch: Batch) {
 	// The serialized payload is also exposed in UI details: never share runtime results.
-	const results = batch.tasks.map(({ result, state }) => result == null ? { status: state } : structuredClone(result));
-	const resultPayload = { status: results.every((item) => item.status === "completed") ? "completed" : "partial", results };
-	// A finished batch is completed/partial, never running/cancelling: status alone marks it done.
-	const envelope = batch.finished ? { batchId: batch.id, status: resultPayload.status, result: null } : {
-		batchId: batch.id,
-		status: batch.cancelled ? "cancelling" : "running",
-		finished: false,
-		tasks: batch.tasks.map((task) => ({ taskId: task.id, status: task.state === "finished" ? task.result?.status : task.state })),
-		result: null,
-		next_action: "Call worker({batchId}) to await completion, or worker({batchId, cancel:true}) to cancel and clean up. Active tasks retain path locks.",
-	};
+	const results = batch.tasks.map(({ result }) => structuredClone(result!));
+	const status = results.every((item) => item.status === "completed") ? "completed" : "partial";
+	const envelope = { batchId: batch.id, status, result: null };
 	// Control metadata must survive, but still counts toward the tool text budget.
 	const overhead = Buffer.byteLength(JSON.stringify(envelope), "utf8") - 4;
 	// UI details keep each task's full result; only the model-facing copy is pruned.
-	const compressed = serializePayload(resultPayload, batch.maxOutputBytes - overhead, (result, index) => modelVisibleResult(result, batch.tasks[index]?.task.mode));
+	const compressed = serializePayload({ status, results }, batch.maxOutputBytes - overhead, (result, index) => modelVisibleResult(result, batch.tasks[index]?.task.mode));
 	const payload = { ...envelope, result: compressed.payload };
 	const details = batchUiSnapshot(batch);
 	details.payload = payload;
@@ -127,7 +113,6 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	let stopped = false;
 	const createSession = (branch?: readonly unknown[]) => {
 		let history = branch && workerBranchSnapshots(branch);
-		const persisted = new Map<Batch, { fingerprint: string; finished: boolean; errors: WorkerUiDetails["controlErrors"] }>();
 		const listeners = new Set<(change: WorkerStateChange) => void>();
 		let closed = false;
 		const publish = (change: WorkerStateChange) => {
@@ -135,22 +120,12 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			const snapshot = Object.freeze({ ...change });
 			for (const listener of listeners) present(() => listener(snapshot));
 		};
-		const runtime = new WorkerRuntime((left, right) => workerTaskScopesConflict(left.task, left.cwd, right.task, right.cwd), () => {
-			publish({ type: "changed" });
-			if (stopped) return; // Never append old-session cleanup into a newly selected branch.
-			for (const batch of runtime.batches.values()) {
-				const previous = persisted.get(batch);
-				const errors = batch.ui.controlErrors;
-				// Finished tasks are immutable; only a control error can replace their snapshot.
-				if (previous?.finished && previous.errors === errors) continue;
-				const fingerprint = JSON.stringify([batch.tasks.map((t) => [t.state, t.result?.status]), errors]);
-				if (previous?.fingerprint === fingerprint) {
-					previous.errors = errors;
-					continue;
-				}
-				persisted.set(batch, { fingerprint, finished: batch.finished, errors });
-				pi.appendEntry?.(WORKER_SNAPSHOT_ENTRY, batchUiSnapshot(batch));
-			}
+		const runtime = new WorkerRuntime((left, right) => workerTaskScopesConflict(left.task, left.cwd, right.task, right.cwd), (batch, change) => {
+			if (closed) return;
+			// Save before a subscriber can reenter and cancel. Never persist retiring-session cleanup.
+			try {
+				if (!stopped && change === "snapshot") pi.appendEntry?.(WORKER_SNAPSHOT_ENTRY, batchUiSnapshot(batch));
+			} finally { publish({ type: "batch", batchId: batch.id }); }
 		});
 		const view: WorkerSessionView = {
 			get awaitingHistory() { return !history; },
@@ -161,25 +136,24 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		};
 		// Until delivery, leave completions in this session, not Pi's input queue.
 		// A direct wait/cancel can then take ownership even after the batch finished.
-		const delivery = new Map<Batch, "waiting" | "notified" | "collected">();
+		const ready = new Set<string>();
 		const notify = (ctx: ExtensionContext) => present(() => {
-			if (closed || stopped) return;
-			const ready = [...runtime.batches.values()].filter(batch => batch.ui.background && batch.finished && !delivery.has(batch));
-			if (!ready.length || !ctx.isIdle() || ctx.hasPendingMessages()) return;
-			for (const batch of ready) delivery.set(batch, "notified");
+			if (closed || stopped || !ready.size || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+			const ids = [...ready].join(", ");
+			ready.clear();
 			pi.sendMessage({
 				customType: "worker-completed", display: false,
-				content: `Background Worker finished: ${ready.map(batch => batch.id).join(", ")}. Collect each result once with worker({batchId}).`,
+				content: `Background Worker finished: ${ids}. Collect each result once with worker({batchId}).`,
 			}, { triggerTurn: true, deliverAs: "followUp" });
 		});
-		return { runtime, view, publish, delivery, notify, processes: createWorkerOwner(),
+		return { runtime, view, ready, notify, processes: createWorkerOwner(),
 			bindHistory(entries: readonly unknown[]) { history = workerBranchSnapshots(entries); publish({ type: "history" }); },
 			close() { closed = true; publish({ type: "closed" }); listeners.clear(); },
 		};
 	};
 	const transcripts = new WorkerTranscriptReader(agentDir);
 	let session = createSession();
-	registerSessionActivity(pi, "Worker", () => session.runtime.busy ? "tasks are running, queued, or cleaning up" : undefined);
+	registerSessionActivity(pi, "Worker", () => session.runtime.activeBatch ? "tasks are running, queued, or cleaning up" : undefined);
 	registerCapability<WorkerCapability>(pi, WORKER_CAPABILITY, {
 		readTranscript: (request) => transcripts.read(request),
 		getSession: () => session.view,
@@ -247,43 +221,41 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		async execute(toolCallId, input: WorkerToolInput, signal, onUpdate, ctx) {
 			const invocationSession = session;
 			const owner = invocationSession.runtime; // Session replacement must not redirect old callbacks.
+			const collect = async (batch: Batch) => {
+				if (batch.ui.background) {
+					batch.delivery ??= "claimed";
+					invocationSession.ready.delete(batch.id);
+				}
+				// wait handles invocation aborts, including pre-aborted continuations.
+				if (input.cancel && !signal?.aborted) owner.cancel(batch.id);
+				await owner.wait(batch.id, signal);
+				// Concurrent callers all await cleanup, but only one gets a background report.
+				if (batch.delivery === "collected") {
+					const receipt = { batchId: batch.id, status: "already_collected" };
+					return respond(JSON.stringify(receipt), receipt);
+				}
+				const response = batchResponse(batch);
+				if (batch.ui.background) {
+					if (input.batchId) response.details.continuation = true;
+					batch.delivery = "collected";
+				}
+				return response;
+			};
 			try {
 				validateWorkerInput(input);
 				if (stopped) throw new Error("Worker 会话已关闭");
-				if (input.batchId !== undefined) {
-					const batch = owner.get(input.batchId);
-					const { delivery } = invocationSession;
-					if (batch.ui.background && !delivery.has(batch)) delivery.set(batch, "waiting");
-					// A pre-aborted continuation must not leave orphan work.
-					if (signal?.aborted) owner.cancel(batch.id, "Worker 调用已取消", "invocation_abort");
-					else if (input.cancel) owner.cancel(batch.id);
-					await owner.wait(batch.id, signal);
-					// Concurrent waits (including cancel) all await cleanup, but only one
-					// receives the report. Synchronous batches remain freely replayable.
-					if (delivery.get(batch) === "collected") {
-						const receipt = { batchId: batch.id, status: "already_collected" };
-						return respond(JSON.stringify(receipt), receipt);
-					}
-					const response = batchResponse(batch);
-					if (batch.ui.background) {
-						response.details.continuation = true;
-						delivery.set(batch, "collected");
-					}
-					return response;
-				}
+				if (input.batchId !== undefined) return await collect(owner.get(input.batchId));
 			} catch (error) {
 				const batch = input?.batchId && owner.batches.get(input.batchId);
 				if (batch && invocationSession === session && batch.ui.originToolCallId) {
 					batch.ui.controlErrors = [...(batch.ui.controlErrors ?? []), { toolCallId, message: error instanceof Error ? error.message : String(error) }].slice(-32);
-					owner.changed();
-					invocationSession.publish({ type: "batch", batchId: batch.id });
+					owner.changed(batch, "snapshot");
 				}
 				throw error; // Still a genuine model-facing tool error, never a successful result.
 			}
 			const activeStartError = () => {
-				if (!owner.busy) return;
-				const active = [...owner.batches.values()].find((batch) => !batch.finished);
-				if (!active) return undefined;
+				const active = owner.activeBatch;
+				if (!active) return;
 				const error = {
 					status: "blocked", error: "active_batch", activeBatchId: active.id,
 					summary: ["本会话已有未完成的 Worker 批次；不能启动第二批次。并行任务须放在同一次 tasks 数组中。"],
@@ -319,26 +291,24 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				const snapshot: WorkerUsageSnapshot = { taskId: `${toolCallId}:${task.index}`, input: task.usage.input, output: task.usage.output };
 				present(() => pi.events.emit(WORKER_USAGE_EVENT, Object.freeze(snapshot)));
 			};
-			// Admission and start are synchronous: no second invocation can slip between this
-			// check and start, including reentrant calls from configuration/UI callbacks.
-			const blockedAtAdmission = activeStartError();
-			if (blockedAtAdmission) return blockedAtAdmission;
 			let sessionSnapshot: WorkerSessionSnapshot | undefined;
 			try {
 				if (tasks.some((task) => task.sessionMode === "fork")) sessionSnapshot = captureWorkerSession(ctx.sessionManager, forkCache(ctx));
 			} catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [`Worker 会话快照失败：${error instanceof Error ? error.message : String(error)}`] }), { status: "blocked" });
 			}
+			// Configuration and fork snapshot callbacks can reenter the tool.
+			const blockedAtAdmission = activeStartError();
+			if (blockedAtAdmission) return blockedAtAdmission;
 			const batch = owner.start({
-				limit: loaded.config.maxConcurrentWorkers, timeoutMs: loaded.config.defaultTimeoutMs,
+				timeoutMs: loaded.config.defaultTimeoutMs,
 				maxOutputBytes: loaded.config.maxOutputBytes, ui: uiDetails,
 				execute: async (running) => {
 					const uiTask = uiDetails.tasks[running.index];
-					uiTask.startedAt = Date.now();
 					const run = () => services.executeTask(running.task, loaded.config, loaded.warnings, ctx, running.controller.signal, (patch) => {
 						Object.assign(uiTask, patch);
 						emitTaskUsage(uiTask);
-						owner.changed();
+						owner.changed(running.batch, "progress");
 						if (toolActive && onUpdate) present(() => {
 							const details = liveBatchUiSnapshot(running.batch);
 							return onUpdate(respond(`${running.task.mode} ${details.tasks[running.index].phase}`, details));
@@ -380,15 +350,16 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				present(() => onUpdate?.(respond(`准备执行 ${tasks.length} 个 Worker 任务`, liveBatchUiSnapshot(batch))));
 				if (input.background && !signal?.aborted) {
 					// Detached work belongs to the session, not this invocation's signal.
-					void owner.wait(batch.id).then(() => setImmediate(invocationSession.notify, ctx));
+					void owner.wait(batch.id).then(() => {
+						if (batch.delivery) return;
+						invocationSession.ready.add(batch.id);
+						setImmediate(invocationSession.notify, ctx);
+					});
 					const payload = { batchId: batch.id, status: "running" };
 					return respond(JSON.stringify(payload), { ...batchUiSnapshot(batch), payload });
 				}
 				// If aborted during admission, cancel and return only after cleanup.
-				if (input.background) invocationSession.delivery.set(batch, "waiting");
-				await owner.wait(batch.id, signal);
-				if (input.background) invocationSession.delivery.set(batch, "collected");
-				return batchResponse(batch);
+				return await collect(batch);
 			} finally {
 				// Runtime detaches the invocation's signal on return; the session owns background work.
 				toolActive = false;

@@ -7,6 +7,9 @@ import test from "node:test";
 import { createBashTool, createReadTool, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createWorkerOwner, runPiWorker } from "./process.ts";
 import { captureWorkerSession } from "./session.ts";
+import type { Route } from "./types.ts";
+
+const route: Route = { preset: "normal", modelId: "fixture/probe", thinking: "off", routeReason: [] };
 
 // The local probe reports argv/env without loading Pi or making a model call.
 test("child invocation explicitly loads the module-local guard independently of user discovery", async (t) => {
@@ -16,7 +19,7 @@ test("child invocation explicitly loads the module-local guard independently of 
 	t.after(() => { process.argv[1] = originalArgv; fs.rmSync(root, { recursive: true, force: true }); });
 	const child = await runPiWorker(
 		{ mode: "executor", preset: "normal", sessionMode: "new", objective: "probe", allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"] },
-		{ requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] }, root, "system", "prompt", undefined, 5000, 1, undefined,
+		route, root, "system", "prompt", undefined, 5000, 1, undefined,
 		{ owner: createWorkerOwner(), transcriptRoot: path.join(root, "recordings") },
 	);
 	assert.equal(child.exitCode, 0, child.stderr);
@@ -44,8 +47,7 @@ for (const [mode, sessionMode] of [["planner", "new"], ["planner", "fork"], ["ex
 		manager.appendMessage({ role: "system", content: "restricted loadout", timestamp: Date.now(), toolsAdded: [createReadTool(root), createBashTool(root)] });
 		const child = await runPiWorker(
 			{ mode, preset: "normal", sessionMode, objective: "probe", allowedPaths: mode === "executor" ? ["sub/**"] : undefined },
-			{ requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] },
-			root, "system", "prompt", undefined, 15_000, 1, undefined,
+			route, root, "system", "prompt", undefined, 15_000, 1, undefined,
 			{ owner: createWorkerOwner(), transcriptRoot: path.join(root, "recordings"), sessionSnapshot: captureWorkerSession(manager) },
 		);
 		assert.equal(child.exitCode, 0, child.stderr);

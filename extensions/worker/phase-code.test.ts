@@ -8,7 +8,7 @@ import { batchUiSnapshot } from "./index.ts";
 import { WORKER_SNAPSHOT_ENTRY, workerBranchSnapshots } from "./history.ts";
 import type { ChildProgress, Route } from "./types.ts";
 
-const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
+const route: Route = { preset: "normal", modelId: "fixture/local", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 
 test("slot phase codes survive progress, runtime details, batch UI snapshots and restored history", async () => {
@@ -20,7 +20,7 @@ test("slot phase codes survive progress, runtime details, batch UI snapshots and
 		await runPiWorker({ ...item.task, mode: "planner", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", undefined, 5000, 1, progress => {
 			snapshots.push(progress);
 			Object.assign(item.batch.ui.tasks[item.index], progress);
-			runtime.changed();
+			runtime.changed(item.batch, "progress");
 		}, { owner, invocation: { command: process.execPath, args: [fixture, "tool-tokens"] } });
 		return { status: "completed" };
 	}, 1, 10000);

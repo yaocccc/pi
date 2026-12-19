@@ -98,6 +98,7 @@ export class WorkerRenderRefresh {
 	refreshBatch(id: string) {
 		const row = this.knownRows.get(id);
 		if (this.closed || !row) return;
+		if (this.rows.has(row)) return this.changed();
 		const latest = this.lookup(id);
 		if (!latest) return;
 		row.snapshot = latest;

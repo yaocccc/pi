@@ -1,15 +1,12 @@
 /** Native Pi adapter. RPC clients render worker-ui data independently. */
 import type { ToolRenderers } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
+import type { WorkerSessionView } from "../../worker/api.ts";
 import type { WorkerUiDetails } from "../../worker/types.ts";
 import { emptyWorkerComponent, type WorkerRenderRefresh } from "./presentation.ts";
 import { renderWorkerDetails } from "./ui.ts";
 
-interface NativeWorkerSession {
-	lookup(batchId: string): WorkerUiDetails | undefined;
-	history(batchId: string): WorkerUiDetails | undefined;
-	refresh: WorkerRenderRefresh;
-}
+type NativeWorkerSession = Pick<WorkerSessionView, "lookup" | "history"> & { refresh: WorkerRenderRefresh };
 
 type NativeRenderInput = { tasks?: unknown[]; batchId?: string; cancel?: true };
 export function nativeWorkerRenderers(getSession: () => NativeWorkerSession): ToolRenderers {

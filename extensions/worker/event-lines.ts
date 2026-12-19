@@ -11,7 +11,7 @@ export class WorkerEventLines {
 
 	write(chunk: Buffer, onLine: (line: string) => void): boolean {
 		const text = this.decoder.write(chunk);
-		const last = text.includes("\n") ? text.lastIndexOf("\n") : -1;
+		const last = text.lastIndexOf("\n");
 		const suffix = text.slice(last + 1);
 		const previous = this.tail;
 		// Check the unfinished suffix before delivering any line from this chunk.

@@ -89,7 +89,7 @@ test("size cap and unsafe/unwritable storage explicitly mark incomplete without 
 });
 
 const task: WorkerTask = { mode: "planner", objective: "inspect", preset: "normal", sessionMode: "new" };
-const route = { requestedPreset: "normal" as const, resolvedPreset: "normal" as const, routeReason: ["fixture"], provider: "fixture", modelId: "fixture/model", thinking: "low" as const };
+const route = { preset: "normal" as const, routeReason: ["fixture"], modelId: "fixture/model", thinking: "low" as const };
 const fixture = fileURLToPath(new URL("./fixtures/transcript-child.mjs", import.meta.url));
 
 test("real process pipeline publishes live descriptor and preserves UTF-8 chunks/new/fork/end states", { timeout: 15000 }, async (t) => {
