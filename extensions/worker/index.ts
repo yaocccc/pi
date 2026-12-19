@@ -226,9 +226,25 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 					batch.delivery ??= "claimed";
 					invocationSession.ready.delete(batch.id);
 				}
-				// wait handles invocation aborts, including pre-aborted continuations.
-				if (input.cancel && !signal?.aborted) owner.cancel(batch.id);
-				await owner.wait(batch.id, signal);
+				let unsubscribe: (() => void) | undefined;
+				try {
+					if (input.batchId && onUpdate && batch.delivery !== "collected") {
+						const update = () => present(() => {
+							const details = liveBatchUiSnapshot(batch);
+							details.continuation = true;
+							return onUpdate(respond(`Worker 任务已完成 ${details.completed}/${details.total}`, details));
+						});
+						unsubscribe = invocationSession.view.subscribe((change) => {
+							if (change.type === "batch" && change.batchId === batch.id) update();
+						});
+						update();
+					}
+					// wait handles invocation aborts, including pre-aborted continuations.
+					if (input.cancel && !signal?.aborted) owner.cancel(batch.id);
+					await owner.wait(batch.id, signal);
+				} finally {
+					unsubscribe?.();
+				}
 				// Concurrent callers all await cleanup, but only one gets a background report.
 				if (batch.delivery === "collected") {
 					const receipt = { batchId: batch.id, status: "already_collected" };
