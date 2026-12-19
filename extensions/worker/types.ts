@@ -125,6 +125,9 @@ export interface WorkerUiTask extends WorkerProgress, Pick<WorkerTask, "mode" | 
 
 export interface WorkerUiDetails {
 	kind: "worker-ui";
+	background?: boolean;
+	/** A result for the original background card, not a second task/recording. */
+	continuation?: boolean;
 	batchId?: string;
 	originToolCallId?: string;
 	revision?: number;

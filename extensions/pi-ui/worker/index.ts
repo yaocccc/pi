@@ -1,11 +1,12 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { getCapability } from "../../worker/capabilities.ts";
+import { present } from "../../worker/callbacks.ts";
 import { notifyFrontendEvent } from "../../worker/frontend.ts";
 import { WORKER_CAPABILITY, type WorkerCapability, type WorkerSessionView } from "../../worker/api.ts";
 import { nativeWorkerRenderers } from "./native-ui.ts";
 import { WorkerRenderRefresh } from "./presentation.ts";
 import { registerExtensionRpc, registerRpcMethod, RpcUnavailableError } from "./bridge.ts";
-import { registerFactUI } from "./support.ts";
+import { emitStructuredEvent, registerFactUI, supportsStructuredUI } from "./support.ts";
 import { eventNames, nativeEventNotice } from "./events.ts";
 
 export default registerWorkerUI;
@@ -17,6 +18,32 @@ export function registerWorkerUI(pi: ExtensionAPI) {
 	const adapters = new WeakMap<WorkerSessionView, ReturnType<typeof attach>>();
 	const emptySession: WorkerSessionView = { awaitingHistory: false, closed: true, lookup: () => undefined, history: () => undefined, subscribe: () => () => {} };
 	const service = () => getCapability<WorkerCapability>(pi, WORKER_CAPABILITY);
+	// RPC has no native renderer. Follow only the original background card after
+	// its tool call has returned; a continuation must not create another stream.
+	pi.on?.("tool_execution_end", ({ toolName, toolCallId, result, isError }, ctx) => {
+		if (toolName !== "worker" || isError || !ctx.hasUI || !supportsStructuredUI(ctx)) return;
+		const { background, batchId, originToolCallId, finishedAt, revision } = result?.details ?? {};
+		if (!background || !batchId || originToolCallId !== toolCallId || finishedAt != null) return;
+		const session = service()?.getSession();
+		if (!session || session.closed) return;
+		let sent = revision;
+		let timer: NodeJS.Timeout | undefined;
+		const flush = () => {
+			timer = undefined;
+			const details = session.lookup(batchId);
+			if (!details || session.closed || details.originToolCallId !== toolCallId) return unsubscribe();
+			if (details.finishedAt != null) unsubscribe();
+			if (details.revision === sent) return;
+			sent = details.revision;
+			present(() => emitStructuredEvent(ctx, "tool.snapshot", { toolCallId, toolName, details }));
+		};
+		const schedule = () => { timer ??= setTimeout(flush, 100); };
+		const unsubscribe = session.subscribe((change) => {
+			if (change.type === "closed") { clearTimeout(timer); unsubscribe(); }
+			else if (change.type === "changed" || (change.type === "batch" && change.batchId === batchId)) schedule();
+		});
+		schedule(); // Catch up if the task advanced between execute() and tool_execution_end.
+	});
 	registerRpcMethod(pi, "worker.transcript", (params) => {
 		const capability = service();
 		if (!capability) throw new RpcUnavailableError("Worker capability unavailable");

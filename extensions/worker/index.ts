@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Check } from "typebox/value";
 import { InputSchema } from "./schema.ts";
 import { MODES, agentDir, loadRoutingConfig, supportedThinking, validateTask } from "./config.ts";
@@ -22,9 +22,9 @@ import { WorkerRuntime, type Batch } from "./runtime.ts";
 import { present } from "./callbacks.ts";
 import { workerBranchSnapshots, WORKER_SNAPSHOT_ENTRY } from "./history.ts";
 
-export const TOOL_DESCRIPTION = `Main session only: planner researches or designs, executor edits the workspace, reviewer independently verifies.
+export const TOOL_DESCRIPTION = `Main session only: planner researches, executor edits, reviewer verifies.
 Each task requires explicit preset and sessionMode: normal for ordinary work, deep for difficult work. Choose each task's sessionMode yourself: new if self-contained, fork if history matters; do not ask the user. Bundle tiny same-scope checks.
-ONE unfinished batch per session. Start: {tasks:[...]}, all parallel tasks in one array. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
+ONE unfinished batch per session. Start: {tasks:[...]} waits; background:true returns now. Put all parallel tasks in one array. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
 Read the worker-orchestration skill for non-trivial delegation.`;
 
 export { InputSchema, TaskSchema } from "./schema.ts";
@@ -33,7 +33,7 @@ export { InputSchema, TaskSchema } from "./schema.ts";
 export function validateWorkerInput(input: unknown): asserts input is WorkerToolInput {
 	if (!Check(InputSchema, input)) throw new Error("worker 参数错误：字段、类型或数量无效（不接受未知字段）");
 	if (input.batchId !== undefined) {
-		if (!input.batchId.trim() || "tasks" in input) throw new Error("worker 参数错误：batchId 不能与 tasks 混用");
+		if (!input.batchId.trim() || "tasks" in input || "background" in input) throw new Error("worker 参数错误：batchId 不能与 tasks 或 background 混用");
 	} else {
 		if (!input.tasks) throw new Error("worker 参数错误：启动必须提供 tasks 数组");
 		if ("cancel" in input) throw new Error("worker 参数错误：cancel 必须提供 batchId");
@@ -50,7 +50,7 @@ function livePreview(value: string): string {
 /** Project only card fields for onUpdate. Never walk reports, objectives or activity history. */
 function liveBatchUiSnapshot({ id, ui }: Batch): WorkerUiDetails {
 	return {
-		kind: ui.kind, batchId: id, originToolCallId: ui.originToolCallId, revision: ui.revision,
+		kind: ui.kind, background: ui.background, batchId: id, originToolCallId: ui.originToolCallId, revision: ui.revision,
 		snapshotAt: Date.now(), startedAt: ui.startedAt, finishedAt: ui.finishedAt,
 		limit: ui.limit, total: ui.total, completed: ui.completed,
 		tasks: ui.tasks.map((task) => {
@@ -159,7 +159,20 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			history(id) { const snapshot = history?.get(id); return snapshot ? structuredClone(snapshot) : undefined; },
 			subscribe(listener) { if (!closed) listeners.add(listener); return () => { listeners.delete(listener); }; },
 		};
-		return { runtime, view, publish, processes: createWorkerOwner(),
+		// Until delivery, leave completions in this session, not Pi's input queue.
+		// A direct wait/cancel can then take ownership even after the batch finished.
+		const delivery = new Map<Batch, "waiting" | "notified" | "collected">();
+		const notify = (ctx: ExtensionContext) => present(() => {
+			if (closed || stopped) return;
+			const ready = [...runtime.batches.values()].filter(batch => batch.ui.background && batch.finished && !delivery.has(batch));
+			if (!ready.length || !ctx.isIdle() || ctx.hasPendingMessages()) return;
+			for (const batch of ready) delivery.set(batch, "notified");
+			pi.sendMessage({
+				customType: "worker-completed", display: false,
+				content: `Background Worker finished: ${ready.map(batch => batch.id).join(", ")}. Collect each result once with worker({batchId}).`,
+			}, { triggerTurn: true, deliverAs: "followUp" });
+		});
+		return { runtime, view, publish, delivery, notify, processes: createWorkerOwner(),
 			bindHistory(entries: readonly unknown[]) { history = workerBranchSnapshots(entries); publish({ type: "history" }); },
 			close() { closed = true; publish({ type: "closed" }); listeners.clear(); },
 		};
@@ -211,10 +224,25 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		session.bindHistory(ctx.sessionManager.getBranch());
 	});
 	pi.on("session_tree", restart);
+	pi.on("agent_settled", (event, ctx) => {
+		// Session replacement aborts the old run before session_shutdown. Let
+		// shutdown invalidate its owner before trying to wake an interrupted run.
+		if (event.aborted) setImmediate(session.notify, ctx);
+		else session.notify(ctx);
+	});
+	// Manual compaction also makes Pi busy, without a subsequent agent_settled.
+	// Its success hook runs just before Pi clears the compaction flag.
+	pi.on("session_compact", (event, ctx) => {
+		if (event.reason === "manual") setImmediate(session.notify, ctx);
+	});
+	pi.on("session_compact_failed", (_event, ctx) => session.notify(ctx));
 	pi.registerTool({
 		name: "worker",
 		label: "Worker",
 		description: TOOL_DESCRIPTION,
+		promptGuidelines: [
+			"Wait synchronously for dependencies. Use background:true for independent work; you may end the turn. Don't write within an active Executor's scope. Collect once on notification or when needed; never poll.",
+		],
 		parameters: InputSchema,
 		async execute(toolCallId, input: WorkerToolInput, signal, onUpdate, ctx) {
 			const invocationSession = session;
@@ -224,11 +252,24 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				if (stopped) throw new Error("Worker 会话已关闭");
 				if (input.batchId !== undefined) {
 					const batch = owner.get(input.batchId);
+					const { delivery } = invocationSession;
+					if (batch.ui.background && !delivery.has(batch)) delivery.set(batch, "waiting");
 					// A pre-aborted continuation must not leave orphan work.
 					if (signal?.aborted) owner.cancel(batch.id, "Worker 调用已取消", "invocation_abort");
 					else if (input.cancel) owner.cancel(batch.id);
 					await owner.wait(batch.id, signal);
-					return batchResponse(batch);
+					// Concurrent waits (including cancel) all await cleanup, but only one
+					// receives the report. Synchronous batches remain freely replayable.
+					if (delivery.get(batch) === "collected") {
+						const receipt = { batchId: batch.id, status: "already_collected" };
+						return respond(JSON.stringify(receipt), receipt);
+					}
+					const response = batchResponse(batch);
+					if (batch.ui.background) {
+						response.details.continuation = true;
+						delivery.set(batch, "collected");
+					}
+					return response;
 				}
 			} catch (error) {
 				const batch = input?.batchId && owner.batches.get(input.batchId);
@@ -271,7 +312,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });
 			let toolActive = true;
 			const uiDetails: WorkerUiDetails = {
-				kind: "worker-ui", originToolCallId: toolCallId, startedAt: Date.now(), limit: loaded.config.maxConcurrentWorkers, total: tasks.length, completed: 0,
+				kind: "worker-ui", ...(input.background && { background: true }), originToolCallId: toolCallId, startedAt: Date.now(), limit: loaded.config.maxConcurrentWorkers, total: tasks.length, completed: 0,
 				tasks: tasks.map((task, index) => ({ index, mode: task.mode, title: task.title, objective: task.objective, status: "queued", requestedPreset: task.preset, sessionMode: task.sessionMode, attempt: 0, phase: "等待执行", activities: [], toolCalls: 0, usage: emptyWorkerUsage() })),
 			};
 			const emitTaskUsage = (task: WorkerUiDetails["tasks"][number]) => {
@@ -302,7 +343,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 							const details = liveBatchUiSnapshot(running.batch);
 							return onUpdate(respond(`${running.task.mode} ${details.tasks[running.index].phase}`, details));
 						});
-					}, () => running.overlappedWriter, true, invocationSession.processes, running.task.sessionMode === "fork" ? sessionSnapshot : undefined);
+					}, () => !!input.background || running.overlappedWriter, true, invocationSession.processes, running.task.sessionMode === "fork" ? sessionSnapshot : undefined);
 					let item: Record<string, any>;
 					let threw = false;
 					try {
@@ -337,7 +378,16 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				// Attach the original card even when every task is queued or emits no progress.
 				// Presentation failures must not orphan the newly admitted batch.
 				present(() => onUpdate?.(respond(`准备执行 ${tasks.length} 个 Worker 任务`, liveBatchUiSnapshot(batch))));
+				if (input.background && !signal?.aborted) {
+					// Detached work belongs to the session, not this invocation's signal.
+					void owner.wait(batch.id).then(() => setImmediate(invocationSession.notify, ctx));
+					const payload = { batchId: batch.id, status: "running" };
+					return respond(JSON.stringify(payload), { ...batchUiSnapshot(batch), payload });
+				}
+				// If aborted during admission, cancel and return only after cleanup.
+				if (input.background) invocationSession.delivery.set(batch, "waiting");
 				await owner.wait(batch.id, signal);
+				if (input.background) invocationSession.delivery.set(batch, "collected");
 				return batchResponse(batch);
 			} finally {
 				// Runtime detaches the invocation's signal on return; the session owns background work.

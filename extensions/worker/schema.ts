@@ -19,6 +19,7 @@ export const TaskSchema = Type.Object({
 
 export const InputSchema = Type.Object({
 	tasks: Type.Optional(Type.Array(TaskSchema, { minItems: 1, maxItems: 12 })),
+	background: Type.Optional(Type.Boolean()),
 	batchId: Type.Optional(Type.String({ minLength: 1 })),
 	cancel: Type.Optional(Type.Literal(true)),
 }, { additionalProperties: false });

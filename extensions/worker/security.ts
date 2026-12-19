@@ -168,22 +168,22 @@ export interface ChangedFilesAttribution {
 	filteredOutCount: number;
 }
 
-/** Attribute snapshot changes to declared scope only when a sibling writer really overlapped. */
+/** Attribute snapshot changes to declared scope when the main agent or a sibling may also write. */
 export function attributeChangedFiles(
 	task: WorkerTask,
 	baseCwd: string,
 	observedChangedFiles: string[],
-	hadConcurrentWriter: boolean,
+	mayHaveConcurrentWriter: boolean,
 ): ChangedFilesAttribution {
 	const observed = [...observedChangedFiles];
-	const changedFiles = hadConcurrentWriter ? filterChangedFilesToBoundary(task, baseCwd, observed) : observed;
-	return { changedFiles, attributedToDeclaredPaths: hadConcurrentWriter, filteredOutCount: observed.length - changedFiles.length };
+	const changedFiles = mayHaveConcurrentWriter ? filterChangedFilesToBoundary(task, baseCwd, observed) : observed;
+	return { changedFiles, attributedToDeclaredPaths: mayHaveConcurrentWriter, filteredOutCount: observed.length - changedFiles.length };
 }
 
-/** One-sentence risk for an overlapping writer; mentions dropped paths only when any were filtered. */
+/** One-sentence risk for possible concurrent writes; mentions dropped paths only when any were filtered. */
 export function concurrentAttributionRisk(attribution: ChangedFilesAttribution): string | undefined {
 	if (!attribution.attributedToDeclaredPaths) return undefined;
-	const base = "任务与兄弟写任务真实重叠并共享 Git worktree，changed_files 已按本任务规范化 allowedPaths 取交集";
+	const base = "Git 工作区可能有并发写入，changed_files 仅包含本任务声明写入范围内的变更";
 	return attribution.filteredOutCount > 0
 		? `${base}，另有 ${attribution.filteredOutCount} 个范围外变更路径被过滤且来源无法判定，请检查 git status。`
 		: `${base}。`;

@@ -245,7 +245,7 @@ test("dangling symlink boundaries are unknown and conflict conservatively", asyn
 	assert.equal(workerTasksConflict(writeTask(["dangling/**"]), writeTask(["other/**"]), root), true);
 });
 
-test("changed_files attribution keeps the full delta alone and filters only real overlap", async (t) => {
+test("changed_files attribution keeps the full delta alone and filters possible concurrent writes", async (t) => {
 	const root = await workspace(t);
 	await mkdir(join(root, "packages", "a", "src"), { recursive: true });
 	await mkdir(join(root, "packages", "b", "src"), { recursive: true });
@@ -259,7 +259,7 @@ test("changed_files attribution keeps the full delta alone and filters only real
 	const shared = attributeChangedFiles(task, root, observed, true);
 	assert.deepEqual(shared, { changedFiles: ["src/own.ts"], attributedToDeclaredPaths: true, filteredOutCount: 2 });
 	const risk = concurrentAttributionRisk(shared)!;
-	assert.match(risk, /^任务与兄弟写任务真实重叠并共享 Git worktree/);
+	assert.match(risk, /^Git 工作区可能有并发写入/);
 	assert.match(risk, /2 个范围外变更路径/);
 	assert.match(risk, /git status/);
 	assert.doesNotMatch(risk, /observed_changed_files/);
@@ -267,8 +267,17 @@ test("changed_files attribution keeps the full delta alone and filters only real
 	const clean = attributeChangedFiles(task, root, ["src/own.ts"], true);
 	assert.deepEqual(clean, { changedFiles: ["src/own.ts"], attributedToDeclaredPaths: true, filteredOutCount: 0 });
 	const cleanRisk = concurrentAttributionRisk(clean)!;
-	assert.match(cleanRisk, /^任务与兄弟写任务真实重叠并共享 Git worktree/);
+	assert.match(cleanRisk, /^Git 工作区可能有并发写入/);
 	assert.doesNotMatch(cleanRisk, /范围外|observed_changed_files/);
+
+	// A background reader never owns the main agent's writes, even if given allowedPaths.
+	for (const mode of ["planner", "reviewer"] as const) {
+		const reader = { ...task, mode };
+		const delta = attributeChangedFiles(reader, root, ["src/main.ts"], true);
+		assert.deepEqual(delta.changedFiles, []);
+		assert.match(concurrentAttributionRisk(delta)!, /1 个范围外变更路径/);
+		assert.deepEqual(attributeChangedFiles(reader, root, ["src/main.ts"], false).changedFiles, ["src/main.ts"]);
+	}
 });
 
 test("changed-file filtering matches exact literal and glob guard semantics", async (t) => {

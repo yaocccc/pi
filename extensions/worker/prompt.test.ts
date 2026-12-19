@@ -110,7 +110,8 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.match(skill, /`sessionMode` 和 `preset` 均必填/);
 	assert.doesNotMatch(skill, /thinking|worker-settings\.json|思考强度/i);
 	assert.doesNotMatch(skill, /manual|automaticDelegationEnabled/);
-	assert.deepEqual(Object.keys(InputSchema.properties).sort(), ["batchId", "cancel", "tasks"]);
+	assert.match(TOOL_DESCRIPTION, /background:true/);
+	assert.deepEqual(Object.keys(InputSchema.properties).sort(), ["background", "batchId", "cancel", "tasks"]);
 	assert.match(skill, /`executor`：.*须有非空 `allowedPaths`，只跑测试时也是/);
 	assert.match(skill, /`planner`：.*可只返回调研结果/);
 	assert.match(skill, /`reviewer`：独立审查、复现、验证并给建议/);

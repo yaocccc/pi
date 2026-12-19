@@ -406,7 +406,7 @@ async function finalDelta(before: WorkspaceSnapshot, owner: WorkerOwner, signal:
 	}
 }
 
-export async function executeTask(task: WorkerTask, config: RoutingConfig, warnings: string[], ctx: ExtensionContext, signal: AbortSignal | undefined, onProgress?: (patch: Partial<WorkerUiTask>) => void, hadConcurrentWriter: () => boolean = () => false, managedTimeout = false, owner: WorkerOwner = defaultOwner, sessionSnapshot?: WorkerSessionSnapshot): Promise<Record<string, any>> {
+export async function executeTask(task: WorkerTask, config: RoutingConfig, warnings: string[], ctx: ExtensionContext, signal: AbortSignal | undefined, onProgress?: (patch: Partial<WorkerUiTask>) => void, mayHaveConcurrentWriter: () => boolean = () => false, managedTimeout = false, owner: WorkerOwner = defaultOwner, sessionSnapshot?: WorkerSessionSnapshot): Promise<Record<string, any>> {
 	const cwd = resolveTaskCwd(ctx.cwd, task.cwd);
 	const report = (patch: Partial<WorkerUiTask>) => present(() => onProgress?.(patch));
 	let route: Route | null = null;
@@ -451,7 +451,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 	catch (error) { deltaError = `未能校验最终 Git delta：${error instanceof Error ? error.message : String(error)}`; }
 	// Evaluate overlap after the snapshot delta: the scheduler mutates this
 	// execution context when a sibling starts after this task.
-	const attribution = attributeChangedFiles(task, ctx.cwd, delta.changed, hadConcurrentWriter());
+	const attribution = attributeChangedFiles(task, ctx.cwd, delta.changed, mayHaveConcurrentWriter());
 	const actualModel = child.actualProvider && child.actualModel ? `${child.actualProvider}/${child.actualModel}` : route.modelId;
 	const actualMismatch = actualModel !== route.modelId;
 	let status: "completed" | "blocked" | "failed" = parsed?.status === "completed" || parsed?.status === "blocked" ? parsed.status : "failed";

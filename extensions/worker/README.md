@@ -33,13 +33,16 @@ UI 可选，执行与校验仍归能力层；不支持的交互必须不可用�
 
 每任务必须提供 objective、mode、显式 `preset: normal|deep` 和 `sessionMode: new|fork`，由调度模型选择，不需例行询问用户。可选 title 是简短有意义的标签；空缺时显示完整 objective，不改变执行目标。
 ~~~js
-worker({ tasks: [{ mode: "planner", objective: "Trace the call chain in src/router.ts", preset: "normal", sessionMode: "new" }] })
+worker({ background: true, tasks: [{ mode: "planner", objective: "Trace the call chain in src/router.ts", preset: "normal", sessionMode: "new" }] })
 worker({ batchId: "<returned batchId>" })
-worker({ batchId: "<returned batchId>", cancel: true })
+// 或改为取消，不与上一行先后调用：
+// worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
 - 启动接受 1–12 项 tasks，不接受旧 task；继续/取消必须有 batchId，cancel 只能为 true。未知或混用字段在接收前拒绝。每会话仅一个未完成批次：二次启动返回 blocked、active_batch、activeBatchId，不取消现有工作；并行任务放同一个数组。
-- 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。已结束批次的响应仅含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}；未结束（running/cancelling）响应另含 finished、tasks[].taskId 和 next_action。结果按输入顺序，一项失败/阻塞不取消其他任务；批次结束时释放执行闭包，历史结果仍可查询（每会话最多保留 64 批次）。
-- 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；中止取消调用不会打断清理。
+- 只有启动时可传批次级布尔参数 `background`。下一步依赖结果时用默认值 `false`，同步等待整批完成。独立工作可设为 `true`，立即返回 `{batchId, status:"running"}`。主 Agent 可继续工作或结束本轮，但不得写入后台 Executor 的工作范围，路径锁不会拦截主 Agent。
+- 后台完成后由宿主发隐藏通知，主 Agent 忙时排队、空闲时唤醒。收到通知或需要结果时（以先到者为准）调用一次 `worker({batchId})`，等待整批完成，不创建任务或重载路由，不轮询。主动等待或取消会抑制尚未发送的通知。
+- 最终响应含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}。结果按输入顺序，一项失败/阻塞不取消其他任务。后台结果只交付一次，重复领取返回 `already_collected`。同步结果仍可重复查询（每会话最多保留 64 批次）。
+- 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；中止取消调用不会打断清理。因此，后台派发返回后中断主轮不会取消后台批次。关闭或切换会话会清理任务，不跨会话恢复。
 - 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
 ## 会话、路径与生命周期
@@ -55,7 +58,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 - 仅 Executor 的写入守卫检查 `edit`、`write` 的路径，任务策略缺失或无效时拒绝执行。**bash 仅受提示词约束**，不经过该守卫。
 - Executor 必须声明 allowedPaths，相对 task.cwd：file.ts 为精确文件（可新建），dir/** 为目录后代；forbiddenPaths 同理。已有裸目录和尾斜杠在任何任务启动前拒绝，文件名空白有意义。relevantFiles 仅为读取提示，可在 cwd 外，不授予写权限。
 - edit/write 必须同时满足词法与规范路径；禁止路径匹配两者。显式别名前缀可用，glob 内符号链接不能扩权。冲突锁规范化 cwd、符号链接及全部允许路径，排除项不缩小锁范围；只读任务因未声明完整读集也与写任务冲突。
-- 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。重叠写任务的宿主 changed_files 按声明范围归因，被过滤的范围外路径数量写入风险说明（来源无法判定，需查 git status）；主 Agent 必须审核完整 diff。
+- 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。后台任务及并发重叠的写任务，宿主 `changed_files` 仅归入声明写入范围内的变更（后台 Planner/Reviewer 为空），被过滤的范围外路径数量写入风险说明（来源无法判定，需查 git status）；主 Agent 必须审核完整 diff。
 - 对任务前后 Git 列出的变更路径取并集，比较变更状态、工作区内容和文件模式，以及暂存区的对象 ID、模式和冲突阶段。若路径枚举、工作区文件读取或暂存区读取失败，启动前会阻塞任务，结束校验时则不会将任务判为成功。若任务前后解析到的 Git 工作树根目录不同（如任务目录被初始化为嵌套仓库），变更就无法可靠比较，最终校验会报告证据不可用，不合并不同根目录下的路径。
 - 调度槽和子进程槽都按批次入队时的 `maxConcurrentWorkers` 限流，改设置只影响后续批次。子进程槽在最终校验前释放；调度槽和路径锁保留到清理、校验结束。独立任务可绕过冲突排队项，但不能越过更早冲突任务。直接调用子进程接口不受会话调度器约束，也没有跨调用方的全局限额。
 - 任务时限包括 Git 检查和校验，但最终 Git 采证不随任务信号立即中止。若开始时已取消或超时，从采证开始算；若校验中才取消或超时，从收到信号算。整次采证有约 2 秒宽限，会话关闭可提前中断。命令清理、同步哈希还会耗时，不保证 2 秒内返回。采证失败会写入 `risks`（输出预算不足时可能省略）；空的 `changed_files` 不能证明没有改动。

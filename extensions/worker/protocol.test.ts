@@ -21,13 +21,19 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 	const handlers = new Map<string, any>();
 	const oldMode = process.env.PI_WORKER_MODE;
 	delete process.env.PI_WORKER_MODE;
+	const messages: any[] = [];
+	const agent = { idle: false, pending: false };
+	const ctx = {
+		cwd: process.cwd(), hasUI: false, sessionManager: { getBranch: () => [] },
+		isIdle: () => agent.idle, hasPendingMessages: () => agent.pending,
+	};
 	let loads = 0;
 	try {
 		const preset = { model: "fixture/local", thinking: "high" as const };
 		workerExtension({
 			on: (event: string, fn: any) => handlers.set(event, fn),
 			registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {},
-			events: { emit() {}, on() { return () => {}; } }, sendMessage() { throw new Error("no queued continuations"); },
+			events: { emit() {}, on() { return () => {}; } }, sendMessage(message: unknown, options: unknown) { messages.push({ message, options }); },
 		} as any, {
 			executeTask: execute,
 			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, normal: preset, deep: preset, overrides }, warnings: [], path: "fixture" }; },
@@ -37,9 +43,10 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 	}
 	const tool = tools.get("worker");
 	return {
-		tools, loads: () => loads,
+		tools, agent, messages, loads: () => loads,
+		emit: (name: string, event = {}) => handlers.get(name)(event, ctx),
 		beforeTurn: () => handlers.get("before_agent_start")({ systemPrompt: "original" }),
-		call: (input: any, signal?: AbortSignal) => tool.execute("fixture-call", input, signal, undefined, { cwd: process.cwd(), hasUI: false, sessionManager: { getBranch: () => [] } }),
+		call: (input: any, signal?: AbortSignal, onUpdate?: (update: any) => void) => tool.execute("fixture-call", input, signal, onUpdate, ctx),
 		close: () => handlers.get("session_shutdown")({}),
 	};
 }
@@ -324,7 +331,7 @@ test("host transcript locator survives completion without progress and result co
 });
 
 test("only tasks-array starts, continuations and cancellations are accepted", () => {
-	for (const input of [{ tasks: [task] }, { tasks: [task, task] }, { tasks: Array(12).fill(task) }, { batchId: "batch" }, { batchId: "batch", cancel: true }]) {
+	for (const input of [{ tasks: [task] }, { tasks: [task], background: true }, { tasks: [task], background: false }, { tasks: [task, task] }, { tasks: Array(12).fill(task) }, { batchId: "batch" }, { batchId: "batch", cancel: true }]) {
 		assert.doesNotThrow(() => validateWorkerInput(input));
 	}
 	for (const input of [
@@ -341,6 +348,8 @@ test("only tasks-array starts, continuations and cancellations are accepted", ()
 		{ batchId: "batch", task }, { batchId: "batch", manual: true }, { batchId: "batch", cancel: false },
 		{ batchId: "batch", answers: [{ taskId: "t", questionId: "q", answer: "yes" }] },
 		{ batchId: "batch", questionOffset: 0 },
+		{ background: true }, { tasks: [task], background: "true" }, { tasks: [{ ...task, background: true }] },
+		{ batchId: "batch", background: false }, { batchId: "batch", cancel: true, background: true },
 	]) assert.throws(() => validateWorkerInput(input), /参数错误/);
 });
 
@@ -393,6 +402,155 @@ test("blocked worker results return immediately without a waiting state or legac
 	assert.equal(result.result.results[0].status, "blocked");
 	assert.deepEqual(Object.keys(result).sort(), ["batchId", "result", "status"]);
 	assert.ok(isFinishedPayload(payload(await h.call({ tasks: [task] }))));
+});
+
+test("background dispatch detaches, crosses turns and wakes an idle agent exactly once", async (t) => {
+	const finish = deferred();
+	const updates: any[] = [];
+	const h = completingHarness(t, async (_task, _config, _warnings, _ctx, signal, progress, concurrent) => {
+		assert.equal(concurrent!(), true); // The parent can now write outside the task scope.
+		await finish.promise;
+		progress!({ phase: "final" });
+		return { status: "completed", summary: [signal!.aborted ? "cancelled" : "private result"] };
+	});
+	const turn = new AbortController();
+	const start = await h.call({ tasks: [task], background: true }, turn.signal, update => updates.push(update));
+	const { batchId } = start.details;
+	assert.deepEqual(payload(start), { batchId, status: "running" });
+	assert.equal(start.details.tasks[0].objective, task.objective);
+	for (const details of [updates[0].details, start.details]) {
+		assert.equal(details.background, true);
+		assert.equal(details.continuation, undefined);
+		assert.equal(details.originToolCallId, "fixture-call");
+		assert.ok(details.revision > 0);
+	}
+	turn.abort();
+	h.agent.idle = true;
+	h.emit("agent_settled", { aborted: true });
+	assert.equal(payload(await h.call({ tasks: [task] })).activeBatchId, batchId);
+	assert.equal(h.messages.length, 0);
+	finish.resolve();
+	await until(() => h.messages.length > 0);
+	h.emit("agent_settled");
+	assert.equal(h.messages.length, 1);
+	const { message, options } = h.messages[0];
+	assert.equal(message.display, false);
+	assert.ok(message.content.includes(batchId));
+	assert.doesNotMatch(message.content, /private result/);
+	assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
+	const result = await h.call({ batchId });
+	assert.deepEqual(payload(result).result.results[0].summary, ["private result"]);
+	assert.equal(result.details.continuation, true);
+	assert.ok(result.details.revision > start.details.revision);
+	assert.equal(updates.length, 1); // No post-return tool callbacks.
+	assert.deepEqual(payload(await h.call({ batchId })), { batchId, status: "already_collected" });
+});
+
+test("an early wait takes over notification and never polls or redispatches", async (t) => {
+	const finish = deferred();
+	const h = completingHarness(t, async () => { await finish.promise; return complete; });
+	const { batchId } = payload(await h.call({ tasks: [task], background: true }));
+	const wait = h.call({ batchId });
+	h.agent.idle = true;
+	finish.resolve();
+	assert.equal(payload(await wait).status, "completed");
+	h.emit("agent_settled");
+	assert.equal(h.loads(), 1);
+	assert.equal(h.messages.length, 0);
+});
+
+test("aborted settlement may precede session shutdown; never restart the retiring agent", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	await h.call({ tasks: [task], background: true });
+	await new Promise<void>(resolve => setImmediate(resolve));
+	h.agent.idle = true;
+	h.emit("agent_settled", { aborted: true });
+	await h.close();
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(h.messages.length, 0);
+});
+
+test("manual compaction can settle without another agent run", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	await h.call({ tasks: [task], background: true });
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(h.messages.length, 0);
+	h.emit("session_compact", { reason: "manual" });
+	h.agent.idle = true;
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(h.messages.length, 1);
+});
+
+test("settlement prioritizes queued input and suppresses notices for already collected results", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	const dispatch = async () => {
+		const { batchId } = payload(await h.call({ tasks: [task], background: true }));
+		await new Promise<void>(resolve => setImmediate(resolve));
+		return batchId;
+	};
+	const first = await dispatch();
+	const second = await dispatch();
+	assert.equal(h.messages.length, 0);
+	h.agent.idle = true;
+	h.agent.pending = true;
+	h.emit("agent_settled");
+	assert.equal(h.messages.length, 0);
+	const waits = await Promise.all([h.call({ batchId: first }), h.call({ batchId: first })]);
+	assert.deepEqual(waits.map(r => payload(r).status), ["completed", "already_collected"]);
+	h.agent.pending = false;
+	h.emit("agent_settled");
+	h.emit("agent_settled");
+	assert.equal(h.messages.length, 1);
+	assert.ok(h.messages[0].message.content.includes(second));
+	assert.ok(!h.messages[0].message.content.includes(first));
+	assert.equal(payload(await h.call({ tasks: [task], background: false })).status, "completed");
+	assert.equal(h.messages.length, 1);
+});
+
+for (const cancel of [true, false]) {
+	test(`background ${cancel ? "cancel" : "wait interrupted"} awaits cleanup without an extra wake-up`, async () => {
+		const cleanup = deferred();
+		let starts = 0;
+		const h = harness(async (_task, _config, _warnings, _ctx, signal) => {
+			starts++;
+			await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+			await cleanup.promise;
+			return complete;
+		}, 1);
+		try {
+			const { batchId } = payload(await h.call({ tasks: [task, task], background: true }));
+			const controller = new AbortController();
+			const wait = h.call(cancel ? { batchId, cancel } : { batchId }, controller.signal);
+			if (!cancel) controller.abort();
+			assert.equal(payload(await h.call({ tasks: [task] })).activeBatchId, batchId);
+			cleanup.resolve();
+			assert.ok(payload(await wait).result.results.every((r: any) => r.execution.cancelled));
+			h.agent.idle = true;
+			h.emit("agent_settled");
+			assert.equal(starts, 1);
+			assert.equal(h.messages.length, 0);
+		} finally { cleanup.resolve(); await h.close(); }
+	});
+}
+
+test("session replacement discards pending completions and closes detached tasks", async (t) => {
+	let aborted = false;
+	const h = completingHarness(t, async (input, _config, _warnings, _ctx, signal) => {
+		if (input.objective === "wait") {
+			await new Promise<void>(resolve => signal!.addEventListener("abort", () => resolve(), { once: true }));
+			aborted = true;
+		}
+		return complete;
+	});
+	const { batchId } = payload(await h.call({ tasks: [task], background: true }));
+	await new Promise<void>(resolve => setImmediate(resolve));
+	await h.call({ tasks: [{ ...task, objective: "wait" }], background: true });
+	h.agent.idle = true;
+	await h.emit("session_tree");
+	h.emit("agent_settled");
+	assert.ok(aborted);
+	assert.equal(h.messages.length, 0);
+	await assert.rejects(h.call({ batchId }), /未知/);
 });
 
 test("cancel waits for cleanup, cancels queued siblings and prevents new admission until released", async () => {
