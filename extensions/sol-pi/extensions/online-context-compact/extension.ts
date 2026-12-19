@@ -34,12 +34,12 @@ export const ONLINE_METRICS_ENTRY = "sol-pi-online-context-metrics-v1";
 /** Heuristic, NOT a measured/model-specific cache price. */
 export const DEFAULT_CACHE_WRITE_READ_RATIO = 12.5;
 export const BOUNDARY_COMPACTION_INSTRUCTIONS =
-	"Preserve the latest requirements, authorization limits, explicit prohibitions, blockers, pending confirmations, " +
-	"completed work, evidence and verification results, decisions, remaining work, and still-useful obs IDs and next_offset values.";
+	"Keep current requirements, permissions, prohibitions, blockers, pending confirmations, completed and remaining work, " +
+	"decisions, evidence, check results and useful obs IDs/next_offset. Retain each uncollected Worker batchId, " +
+	"pending collect/cancel actions and each active Executor's cwd and write scope.";
 export const POST_COMPACTION_PLAN_REMINDER =
-	"Online context compaction finished. The plan is not authorization. Follow the latest instructions. " +
-	"Resume only authorized, actionable work. Do not resume work paused by the user, blocked, or awaiting confirmation. " +
-	"Keep step IDs for unchanged goals; use new IDs for materially different goals.";
+	"The plan is not authorization. Follow the latest instructions and permissions. Never write in active Executors' scopes. " +
+	"Skip tasks that are paused, blocked or awaiting confirmation. Keep step IDs unless goals materially change.";
 
 export type OnlineContextCompactOptions = {
 	readonly cacheWriteReadRatio?: number | null;

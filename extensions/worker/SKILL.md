@@ -12,7 +12,7 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 每项 `sessionMode` 和 `preset` 均必填，不接受 auto。主 Agent 自选，用户指定优先。
 
 - `new`：契约自足或历史敏感、多余时首选，只给必要上下文。
-- `fork`：依赖历史时继承入队分支快照，不重复粘贴。
+- `fork`：需历史时用入队分支快照，勿重复背景。
 - 同批可混用。会话隔离不扩权，工作区共享。
 
 按难度而非文件数选档：
@@ -30,12 +30,14 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 Planner 和 Reviewer 有全部基础工具（含 edit、write、bash），仅靠提示词禁止直接或间接修改项目工作区和 Git 状态，含命令、脚本、构建和测试副作用。实验、测试、编译和复现用项目外临时目录，用后清理。
 
-`objective` 写目标，`acceptanceCriteria` 写验证命令和返回要求。按需给 `context`；`relevantFiles` 仅作读取线索，不授写权限。Worker 不自动加载 skills 或项目上下文文件；必要规范和命令写入契约或指向具体文件。
+主 Agent 派发 `new`/`fork` 均须显式传递本任务的用户禁令、授权边界和必要验收条件，不依赖历史继承。
+
+`objective` 写目标，`acceptanceCriteria` 写验证命令和返回要求；`context` 按需，`relevantFiles` 不授写权限。Worker 不自动加载 skills 或项目上下文文件；须给出必要规范或路径。
 
 - `allowedPaths`/`forbiddenPaths` 相对 task.cwd：精确文件（可新建）或 `dir/**`。拒绝裸目录和 `dir/`；不存在的裸路径视为文件。
 - Executor 仅检查 edit/write 路径，bash 靠提示约束。
 
-Planner 的 `after` 是依赖步骤编号数组（从 1 起），仅供主 Agent 排序。按依赖分批，派发前移除 `after`，补齐 `preset`、`sessionMode`，核对 cwd 和路径。
+按 Planner 的 `after`（前置步骤编号数组，从 1 起）分批。派发前移除 `after`，补齐 `preset`、`sessionMode`，核对 cwd 和路径。
 
 ## 并行与生命周期
 
