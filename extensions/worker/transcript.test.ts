@@ -88,7 +88,7 @@ test("size cap and unsafe/unwritable storage explicitly mark incomplete without 
  assert.equal(unavailable.descriptor.incomplete, true);
 });
 
-const task: WorkerTask = { mode: "scout", objective: "inspect", preset: "normal", sessionMode: "new" };
+const task: WorkerTask = { mode: "planner", objective: "inspect", preset: "normal", sessionMode: "new" };
 const route = { requestedPreset: "normal" as const, resolvedPreset: "normal" as const, routeReason: ["fixture"], provider: "fixture", modelId: "fixture/model", thinking: "low" as const };
 const fixture = fileURLToPath(new URL("./fixtures/transcript-child.mjs", import.meta.url));
 
@@ -228,7 +228,7 @@ test("default and custom storage stay beside the resolved agent directory", (t) 
 
 test("snapshot metadata survives sanitization and parent history persistence", () => {
  const transcript = { version: 1 as const, id: "12345678-1234-4234-8234-123456789abc", incomplete: true, error: "size_limit" as const };
- const batch: any = { id: "batch", ui: { kind: "worker-ui", originToolCallId: "call", startedAt: 1, total: 1, completed: 1, limit: 1, tasks: [{ index: 0, mode: "scout", objective: "inspect", status: "completed", requestedPreset: "normal", attempt: 1, phase: "done", activities: [], usage: {}, toolCalls: 0, transcript }] } };
+ const batch: any = { id: "batch", ui: { kind: "worker-ui", originToolCallId: "call", startedAt: 1, total: 1, completed: 1, limit: 1, tasks: [{ index: 0, mode: "planner", objective: "inspect", status: "completed", requestedPreset: "normal", attempt: 1, phase: "done", activities: [], usage: {}, toolCalls: 0, transcript }] } };
  const snapshot = batchUiSnapshot(batch);
  assert.deepEqual(snapshot.tasks[0].transcript, transcript);
  assert.notEqual(snapshot.tasks[0].transcript, transcript);

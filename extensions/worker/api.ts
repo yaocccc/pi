@@ -5,14 +5,12 @@ export const WORKER_CAPABILITY = "worker:v1";
 
 // Pure settings and wire contracts; no persistence, model registry, or UI implementation.
 export const PRESETS = ["normal", "deep"] as const;
-export const MODES = ["scout", "executor", "review", "advisor"] as const;
+export const MODES = ["planner", "executor", "reviewer"] as const;
 export const SESSION_MODES = ["new", "fork"] as const;
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export const SETTING_LIMITS = {
 	maxConcurrentWorkers: [1, 16],
-	/** Maximum Worker nesting depth; the main session is depth 0. */
-	maxDepth: [1, 3],
 	defaultTimeoutMs: [1_000, 3_600_000],
 	maxOutputBytes: [8_192, 1_048_576],
 } as const;
@@ -122,6 +120,27 @@ export function expandSettings(input: unknown): Record<string, unknown> {
 	return value;
 }
 
+// Fill gaps in this order: explicit current fields win, then advisor, then scout.
+export const LEGACY_MODES = { advisor: "planner", scout: "planner", review: "reviewer" } as const;
+
+/** Migrate the expanded copy only. Leave malformed entries for invalidOverride. */
+export function migrateLegacySettings(value: Record<string, unknown>): boolean {
+	let changed = Object.hasOwn(value, "maxDepth");
+	delete value.maxDepth;
+	const overrides = value.overrides;
+	if (!object(overrides)) return changed;
+	for (const [oldMode, mode] of Object.entries(LEGACY_MODES)) {
+		const legacy = overrides[oldMode];
+		if (!object(legacy)) continue;
+		const current = Object.hasOwn(overrides, mode) ? overrides[mode] : {};
+		if (!object(current)) continue;
+		overrides[mode] = { ...legacy, ...current };
+		delete overrides[oldMode];
+		changed = true;
+	}
+	return changed;
+}
+
 /** Settings field path of the first malformed mode override, if any. */
 export function invalidOverride(overrides: unknown): string | undefined {
 	if (overrides === undefined) return undefined;
@@ -156,6 +175,7 @@ export function routeEntries(config: RoutingConfig, { enabledOnly = false } = {}
 /** Unlike legacy config loading, interactive saves reject rather than clamp/coerce input. */
 export function parseSettings(input: unknown): RoutingConfig {
 	const value: Record<string, unknown> = { version: 2, ...expandSettings(input) };
+	migrateLegacySettings(value);
 	const fields = ["version", ...PRESETS, ...Object.keys(SETTING_LIMITS)];
 	if (fields.some((field) => !Object.hasOwn(value, field)) || Object.keys(value).some((key) => key !== "overrides" && key !== "aliases" && !fields.includes(key)) || value.version !== 2) {
 		return fail({ code: "invalid-config" });
@@ -233,6 +253,7 @@ export function restoreAliasRefs(next: Record<string, unknown>, previous: Routin
 	if (!object(next.overrides)) return;
 	for (const [mode, entry] of Object.entries(next.overrides)) {
 		if (!object(entry)) continue;
-		for (const preset of PRESETS) restore(entry[preset], previous.overrides?.[mode as WorkerMode]?.[preset]);
+		const currentMode = Object.hasOwn(LEGACY_MODES, mode) ? LEGACY_MODES[mode as keyof typeof LEGACY_MODES] : mode as WorkerMode;
+		for (const preset of PRESETS) restore(entry[preset], previous.overrides?.[currentMode]?.[preset]);
 	}
 }

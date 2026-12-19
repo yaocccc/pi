@@ -17,7 +17,7 @@ test("slot phase codes survive progress, runtime details, batch UI snapshots and
 	const runtime = new WorkerRuntime(() => false);
 	const snapshots: ChildProgress[] = [];
 	const batch = start(runtime, [task("README.md")], async (item) => {
-		await runPiWorker({ ...item.task, mode: "scout", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", undefined, 5000, 1, progress => {
+		await runPiWorker({ ...item.task, mode: "planner", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", undefined, 5000, 1, progress => {
 			snapshots.push(progress);
 			Object.assign(item.batch.ui.tasks[item.index], progress);
 			runtime.changed();
@@ -51,7 +51,7 @@ test("slot timeout and cancellation have non-slot codes", async () => {
 		const controller = new AbortController();
 		const snapshots: ChildProgress[] = [];
 		try {
-			const pending = runPiWorker({ mode: "scout", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", controller.signal, cancelled ? 5000 : 100, 1, progress => snapshots.push(progress), { owner });
+			const pending = runPiWorker({ mode: "planner", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", controller.signal, cancelled ? 5000 : 100, 1, progress => snapshots.push(progress), { owner });
 			await until(() => owner.waiters.length === 1);
 			if (cancelled) controller.abort();
 			const result = await pending;

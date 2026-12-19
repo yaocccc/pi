@@ -98,7 +98,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 	if (ratio !== null && (!Number.isFinite(ratio) || ratio < 0)) throw new Error("Invalid cacheWriteReadRatio");
 	const resolveSettings = options.resolveSettings ?? resolveOnlineSettings;
 	return (pi) => {
-		if (Number(process.env.PI_WORKER_DEPTH ?? 0) > 0) return;
+		if (process.env.PI_WORKER_MODE) return;
 		let generation = 0;
 		let activeJobs = 0;
 		registerSessionActivity(pi, "Online compaction", () => activeJobs > 0 ? "a background summary is still running" : undefined);

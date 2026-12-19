@@ -16,7 +16,7 @@ import { captureWorkerSession, workerSessionArgs, type WorkerSessionSnapshot } f
 import type { Route, WorkerTask } from "./types.ts";
 import { compactWorkerResult } from "./data.ts";
 
-const task: WorkerTask = { mode: "scout", preset: "normal", sessionMode: "fork", objective: "fixture" };
+const task: WorkerTask = { mode: "planner", preset: "normal", sessionMode: "fork", objective: "fixture" };
 const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const message = (content: string) => ({ role: "user" as const, content, timestamp: 1 });
 const probe = fileURLToPath(new URL("./fixtures/session-probe.mjs", import.meta.url));
@@ -136,11 +136,7 @@ test("real process arguments retain isolation guards; explicit fork inherits con
 		const report = JSON.parse(result.assistantText);
 		assert.equal(fs.existsSync(report.tempDir), false, "temporary directory cleaned");
 		assert.equal(report.dirMode, 0o700);
-		assert.equal(report.env.PI_WORKER_DEPTH, "1");
-		assert.equal(report.env.PI_WORKER_MODE, "scout");
-		assert.equal(report.env.PI_WORKER_CWD, process.cwd());
-		assert.equal(report.env.PI_WORKER_ALLOWED_PATHS, "[]");
-		assert.equal(report.env.PI_WORKER_FORBIDDEN_PATHS, "[]");
+		assert.deepEqual(report.env, { PI_WORKER_MODE: "planner" });
 		assert.ok(report.args.includes("--no-skills"));
 		assert.ok(report.args.includes("--no-context-files"));
 		assert.ok(!report.args.includes("--extension"));
@@ -208,7 +204,8 @@ test("fork temporary files are removed after child failure, cancellation, timeou
 	assert.equal(timedOut.timedOut, true);
 	const spawnFailed = await launch("fork", snapshot, "inspect", undefined, 10_000, undefined, { invocation: { command: "/nonexistent/pi-session-fixture", args: [] } });
 	assert.equal(spawnFailed.termination?.stage, "spawn");
-	assert.equal(dirs.length, 4);
+	await assert.rejects(launch("fork", snapshot, "inspect", undefined, 10_000, undefined, { invocation: { command: "\0", args: [] } }), /null bytes/);
+	assert.equal(new Set(dirs).size, 5);
 	for (const dir of dirs) assert.equal(fs.existsSync(dir), false, dir);
 });
 
@@ -246,9 +243,9 @@ test("mixed queued tasks share admission snapshot; new tasks do not inherit it",
 	const tools = new Map<string, any>();
 	const handlers = new Map<string, any>();
 	const seen: Array<WorkerSessionSnapshot | undefined> = [];
-	const oldDepth = process.env.PI_WORKER_DEPTH;
-	process.env.PI_WORKER_DEPTH = "0";
-	t.after(() => { if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth; });
+	const oldMode = process.env.PI_WORKER_MODE;
+	delete process.env.PI_WORKER_MODE;
+	t.after(() => { if (oldMode === undefined) delete process.env.PI_WORKER_MODE; else process.env.PI_WORKER_MODE = oldMode; });
 	const preset = { model: "fixture/local", thinking: "high" as const };
 	workerExtension({ on: (event: string, handler: any) => handlers.set(event, handler), registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {}, events: { emit() {}, on() { return () => {}; } } } as any, {
 		loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers: 1, normal: preset, deep: preset }, warnings: [], path: "fixture" }),

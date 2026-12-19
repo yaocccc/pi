@@ -100,7 +100,7 @@ async function setup(t, options = {}) {
   await loader.reload();
   assert.deepEqual(loader.getExtensions().errors, []);
   ({ session } = await createAgentSession({ cwd, agentDir, model: faux.getModel(), thinkingLevel: "off",
-    tools: Number(process.env.PI_WORKER_DEPTH ?? 0) > 0 ? [] : (options.tools ?? ["update_plan"]), resourceLoader: loader, sessionManager: manager, settingsManager: settings }));
+    tools: process.env.PI_WORKER_MODE ? [] : (options.tools ?? ["update_plan"]), resourceLoader: loader, sessionManager: manager, settingsManager: settings }));
   await session.bindExtensions({ onError: error => counts.errors.push(error) });
   session.subscribe(event => { if (event.type === "agent_settled") counts.settled++; });
   t.after(async () => { session.dispose(); await rm(cwd, { recursive: true, force: true }); });
@@ -602,16 +602,19 @@ for (const enough of [true, false]) test(`default ratio 12.5 ${enough ? "compact
 });
 
 for (const kind of ["ephemeral", "disabled", "worker"]) test(`${kind}: OCC unavailable and update_plan absent from provider tools`, async t => {
-  const old = process.env.PI_WORKER_DEPTH;
+  const old = process.env.PI_WORKER_MODE;
   try {
-    if (kind === "worker") process.env.PI_WORKER_DEPTH = "1";
+    if (kind === "worker") process.env.PI_WORKER_MODE = "executor";
     const { run, counts, session, manager } = await setup(t, { ephemeral: kind === "ephemeral", enabled: kind !== "disabled", script: [fauxAssistantMessage("FINAL")] });
     await run();
     assert.equal(counts.summary, 0);
     assert.ok(!session.getActiveToolNames().includes("update_plan"));
     assert.ok(!getCurrentTools(counts.requests[0].messages).some(tool => tool.name === "update_plan"));
     assert.equal(manager.getBranch().filter(e => e.type === "custom" && e.customType === ONLINE_STATE_ENTRY).length, 0);
-  } finally { process.env.PI_WORKER_DEPTH = old; }
+  } finally {
+    if (old === undefined) delete process.env.PI_WORKER_MODE;
+    else process.env.PI_WORKER_MODE = old;
+  }
 });
 
 test("later extension drops drafts: reconcile real branch, no speculative epoch/debt", async t => {

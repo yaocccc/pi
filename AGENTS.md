@@ -14,6 +14,9 @@
 # Delegation
 
 - Keep the main session's context short: the main agent decides, dispatches, verifies and reports, and Workers do the concrete work.
-- Consult an `advisor` Worker without being asked: for a plan before multi-step or cross-module work, and when a root cause is unclear or a fix has failed.
+- Only the main session dispatches Workers. Workers never dispatch other Workers.
+- Consult a `planner` without being asked before multi-step or cross-module work, or when a root cause is unclear or a fix has failed. Request research alone when a plan isn't needed.
+- Use a `reviewer` for independent review, reproduction, verification and recommendations.
+- Planners and reviewers have all base tools (`edit`, `write`, `bash` included). Prompts alone prohibit direct or indirect changes to the project workspace or Git state, including command, script, build and test side effects. Use temporary directories outside the project for experiments, builds, tests and reproductions; clean up afterward. Only executors may write within their authorized project paths.
 - Work directly only when the task is trivial or needs continuous back-and-forth with the user.
 - The main agent still checks the real diff and the acceptance evidence before reporting.

@@ -3,7 +3,7 @@ import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { Model } from "@earendil-works/pi-ai";
-import { MODES, PRESETS, SESSION_MODES, SETTING_LIMITS, THINKING_LEVELS, expandSettings, invalidOverride, modeEnabled, validRouteModel } from "./api.ts";
+import { LEGACY_MODES, MODES, PRESETS, SESSION_MODES, SETTING_LIMITS, THINKING_LEVELS, expandSettings, invalidOverride, migrateLegacySettings, modeEnabled, validRouteModel } from "./api.ts";
 import type { PresetConfig, Route, RoutingConfig, Thinking, WorkerMode, WorkerTask } from "./types";
 
 export { MODES, SESSION_MODES };
@@ -12,7 +12,6 @@ export const WRITE_MODES = new Set<WorkerMode>(["executor"]);
 export const DEFAULT_OPTIONS = {
 	version: 2,
 	maxConcurrentWorkers: 3,
-	maxDepth: 1,
 	defaultTimeoutMs: 900_000,
 	maxOutputBytes: 65_536,
 };
@@ -67,7 +66,7 @@ function migrateRoutes(config: Record<string, unknown>): boolean {
 	if (overrides && typeof overrides === "object" && !Array.isArray(overrides)) {
 		for (const [mode, routes] of Object.entries(overrides as Record<string, unknown>)) {
 			if (!routes || typeof routes !== "object") continue;
-			if ((MODES as readonly string[]).includes(mode) && "fast" in routes) {
+			if (((MODES as readonly string[]).includes(mode) || Object.hasOwn(LEGACY_MODES, mode)) && "fast" in routes) {
 				delete routes.fast;
 				droppedFast = true;
 				if (!Object.keys(routes).length) Reflect.deleteProperty(overrides, mode);
@@ -92,15 +91,12 @@ function normalizeConfig(raw: unknown) {
 		migrate = true;
 	}
 	if (migrateRoutes(expanded)) migrate = true;
+	if (migrateLegacySettings(expanded)) migrate = true;
 	const config = { ...DEFAULT_OPTIONS, ...expanded } as RoutingConfig;
 	for (const field of optionFields) {
 		const [min, max] = SETTING_LIMITS[field];
 		const value = config[field];
-		if (field === "maxDepth") {
-			if (!Number.isInteger(value) || value < min || value > max) throw new Error(`worker-settings.json 无效的 maxDepth: ${String(value)}（允许 ${min}–${max}）`);
-		} else {
-			config[field] = Math.max(min, Math.min(max, Number(value) || DEFAULT_OPTIONS[field]));
-		}
+		config[field] = Math.max(min, Math.min(max, Number(value) || DEFAULT_OPTIONS[field]));
 	}
 	for (const preset of PRESETS) {
 		const item = config[preset];

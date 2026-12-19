@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 if (process.argv.includes("--mode")) {
 	await import("./child.mjs");
 } else {
-	process.env.PI_WORKER_DEPTH = "0";
+	delete process.env.PI_WORKER_MODE;
 	process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ""} --experimental-transform-types`;
 	process.env.PI_CODING_AGENT_DIR = fileURLToPath(new URL("../../../", import.meta.url));
 	// Prefer the installed CLI, not the older extension-local SDK dependency.

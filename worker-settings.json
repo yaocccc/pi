@@ -11,11 +11,10 @@
   },
   "preset": { "normal": "astra-medium", "deep": "astra-high" },
   "overrides": {
-    "review": { "normal": "astra-medium", "deep": "astra-high" },
-    "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
+    "reviewer": { "normal": "astra-medium", "deep": "astra-high" },
+    "planner": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
   },
   "maxConcurrentWorkers": 10,
-  "maxDepth": 1,
   "defaultTimeoutMs": 3600000,
   "maxOutputBytes": 131072
 }

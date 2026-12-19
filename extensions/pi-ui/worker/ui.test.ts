@@ -8,8 +8,8 @@ import { renderWorkerDetails, uiActivityLine, workerUsageText } from "./ui.ts";
 
 test("native rows preserve the fork indicator", () => {
 	const theme = { fg: (_: string, text: string) => text } as Theme;
-	const details: WorkerUiDetails = { kind: "worker-ui", startedAt: 1, limit: 1, total: 1, completed: 0, tasks: [{ mode: "scout", objective: "fixture", index: 0, sessionMode: "fork", status: "queued", requestedPreset: "normal", attempt: 0, phase: "queued", activities: [], toolCalls: 0, usage: emptyWorkerUsage() }] };
-	assert.match(renderWorkerDetails(details, theme).render(100).join("\n"), /scout  · normal/);
+	const details: WorkerUiDetails = { kind: "worker-ui", startedAt: 1, limit: 1, total: 1, completed: 0, tasks: [{ mode: "planner", objective: "fixture", index: 0, sessionMode: "fork", status: "queued", requestedPreset: "normal", attempt: 0, phase: "queued", activities: [], toolCalls: 0, usage: emptyWorkerUsage() }] };
+	assert.match(renderWorkerDetails(details, theme).render(100).join("\n"), /planner  · normal/);
 });
 
 test("worker usage groups input and output without a dot separator", () => {
@@ -98,7 +98,7 @@ test("worker details omit batch and scheduling rows while retaining task and tim
 		kind: "worker-ui", batchId, startedAt: 1, limit: 1, total: 1, completed: 0,
 		controlErrors: [{ toolCallId: "call-1", message: "真正控制错误" }],
 		tasks: [{
-			index: 0, mode: "scout", objective: "保留目标", status: "running", requestedPreset: "normal", attempt: 0,
+			index: 0, mode: "planner", objective: "保留目标", status: "running", requestedPreset: "normal", attempt: 0,
 			phase: "等待执行槽位", phaseCode: "waiting_slot", activities: [
 				{ id: "phase:slot", type: "phase", phaseCode: "waiting_slot", status: "running", label: "等待执行槽位", at: 1 },
 				{ id: "phase:timeout", type: "phase", phaseCode: "timed_out", status: "failed", label: "等待执行槽位超时", at: 2 },
@@ -110,7 +110,7 @@ test("worker details omit batch and scheduling rows while retaining task and tim
 	for (const expanded of [false, true]) {
 		const rendered = renderWorkerDetails(details, theme, { expanded }).render(1_000).join("\n");
 		assert.doesNotMatch(rendered, /Batch |batch-render-test|等待主 Agent（占用槽位与路径锁）|等待执行槽位(?!超时)/);
-		assert.match(rendered, /◌ scout/);
+		assert.match(rendered, /◌ planner/);
 		assert.match(rendered, /保留目标/);
 		assert.match(rendered, /真正控制错误/);
 		assert.match(rendered, /等待执行槽位超时/);
@@ -125,7 +125,7 @@ test("worker details retain status icons and render session icons in the preset 
 			const details: WorkerUiDetails = {
 				kind: "worker-ui", startedAt: 1, limit: 1, total: 1, completed: 0,
 				tasks: [{
-					index: 0, mode: "scout", objective: "inspect", status, sessionMode,
+					index: 0, mode: "planner", objective: "inspect", status, sessionMode,
 					requestedPreset: "normal", attempt: 0, phase: "fixture", toolCalls: 0,
 					activities: [{ id: "thinking:1", type: "thinking", status: "completed", label: "思考", detail: "hidden Worker thinking", at: 1 }],
 					usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, contextTokens: 0, turns: 0 },
@@ -140,7 +140,7 @@ test("worker details retain status icons and render session icons in the preset 
 					assert.equal(details.tasks[0].activities[0].detail, "hidden Worker thinking", "hide presentation, not recorded activity");
 					const icon = sessionMode === "fork" ? "" : "󰐖";
 					const statusIcon = { queued: "○", running: "◌", completed: "✓", blocked: "!", failed: "✗" }[status];
-					assert.ok(header.startsWith(`${statusIcon} scout ${icon} · normal`), `${sessionMode}/${status}/${expanded}/${snapshot}: ${header}`);
+					assert.ok(header.startsWith(`${statusIcon} planner ${icon} · normal`), `${sessionMode}/${status}/${expanded}/${snapshot}: ${header}`);
 					assert.ok(!header.includes(` · ${icon}`), "session icon must not be a dot-separated runtime field");
 					assert.equal(colors.find(([, text]) => text === icon)?.[0], "muted");
 					assert.equal(colors.find(([, text]) => text.startsWith(" · normal"))?.[0], "muted");
@@ -160,7 +160,7 @@ test("worker details prefer title and fall back to the complete objective", () =
 		completed: 0,
 		tasks: [{
 			index: 0,
-			mode: "scout",
+			mode: "planner",
 			objective,
 			status: "queued",
 			requestedPreset: "normal",

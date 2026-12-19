@@ -15,8 +15,6 @@ export const TaskSchema = Type.Object({
 	forbiddenPaths: Type.Optional(Type.Array(Type.String({ description: "Write exclusions; same syntax as allowedPaths." }))),
 	acceptanceCriteria: Type.Optional(Type.Array(Type.String())),
 	cwd: Type.Optional(Type.String({ description: "Existing subdirectory relative to main agent cwd; no absolute paths or escapes." })),
-	/** Give this Worker the worker tool; still bounded by maxDepth. */
-	allowDelegation: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 
 export const InputSchema = Type.Object({

@@ -24,8 +24,8 @@ function harness(execute: typeof executeTask, adapterFirst = false) {
 	const branch: any[] = [];
 	const eventHandlers = createEventBus();
 	const resolvers: any[] = [];
-	const oldDepth = process.env.PI_WORKER_DEPTH;
-	process.env.PI_WORKER_DEPTH = "0";
+	const oldMode = process.env.PI_WORKER_MODE;
+	delete process.env.PI_WORKER_MODE;
 	const preset = { model: "fixture/local", thinking: "high" as const };
 	try {
 		const pi = {
@@ -41,7 +41,7 @@ function harness(execute: typeof executeTask, adapterFirst = false) {
 		workerExtension(pi as any, { executeTask: execute, loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, normal: preset, deep: preset }, warnings: [], path: "fixture" }) });
 		if (!adapterFirst) registerWorkerUI(pi as any);
 	} finally {
-		if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth;
+		if (oldMode === undefined) delete process.env.PI_WORKER_MODE; else process.env.PI_WORKER_MODE = oldMode;
 	}
 	const ctx = { sessionManager: { getBranch: () => branch }, cwd: process.cwd(), hasUI: true, mode: "tui", ui: new Proxy({}, { get() { throw new Error("no widget/footer/custom UI allowed"); } }) };
 	return { tools, handlers, commands, usage, ctx, branch, eventHandlers };
@@ -56,7 +56,7 @@ test("adapter can load before Worker and freezes final cleanup state rather than
 	}, true);
 	await h.handlers.get("session_start")({}, h.ctx);
 	const tool = h.tools.get("worker");
-	const args = { tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective: "cancel via shutdown" }] };
+	const args = { tasks: [{ mode: "planner", preset: "normal", sessionMode: "fork", objective: "cancel via shutdown" }] };
 	const context = { toolCallId: "owner", args, state: {}, invalidate() {} };
 	const execution = tool.execute("owner", args, undefined, (result: any) => tool.renderResult(result, {}, theme, context), h.ctx);
 	try {
@@ -100,7 +100,7 @@ test("original Pi card receives progress until completion and continuations rema
 	await h.handlers.get("session_start")({}, h.ctx);
 	try {
 		const tool = h.tools.get("worker");
-		const args = { tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective: "live task" }] };
+		const args = { tasks: [{ mode: "planner", preset: "normal", sessionMode: "fork", objective: "live task" }] };
 		const Component = await piToolComponent();
 		const row = new Component("worker", "owner", args, {}, tool, { requestRender() {} }, process.cwd());
 		row.markExecutionStarted(); row.setArgsComplete();
@@ -192,7 +192,7 @@ test("native Worker rows fit narrow terminals and keep unknown batch errors visi
 	try {
 		const tool = h.tools.get("worker");
 		const row = (id: string, args: object) => new Component("worker", id, args, {}, tool, { requestRender() {} }, process.cwd());
-		const args = { tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective: "宽度中文ABC" }] };
+		const args = { tasks: [{ mode: "planner", preset: "normal", sessionMode: "fork", objective: "宽度中文ABC" }] };
 		const owner = row("owner", args);
 		owner.markExecutionStarted();
 		assert.match(stripTerminalSequences(owner.render(40).join("\n")), /Worker/);
@@ -216,7 +216,7 @@ test("history reload merges only the selected branch snapshot and rejects stale 
 	await h.handlers.get("session_start")({}, h.ctx);
 	try {
 		const tool = h.tools.get("worker");
-		const args = { tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective: "branch snapshot" }] };
+		const args = { tasks: [{ mode: "planner", preset: "normal", sessionMode: "fork", objective: "branch snapshot" }] };
 		const result = await tool.execute("origin", args, undefined, undefined, h.ctx);
 		const batchId = result.details.batchId;
 		await h.handlers.get("session_start")({}, h.ctx);

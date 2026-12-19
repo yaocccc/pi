@@ -5,28 +5,26 @@ import { Check } from "typebox/value";
 import { InputSchema } from "./schema.ts";
 import { MODES, agentDir, loadRoutingConfig, supportedThinking, validateTask } from "./config.ts";
 import { WORKER_USAGE_EVENT, type WorkerUsageSnapshot } from "./events.ts";
-import { registerWorkerWriteGuard, validateNestedMode, WORKER_DELEGATION_ENV, WORKER_MODE_ENV, WORKER_PRESET_ENV } from "./guard.ts";
+import workerGuard from "./guard-entry.ts";
+import { WORKER_MODE_ENV } from "./guard.ts";
 import { registerForkCache } from "./fork-cache.ts";
-import { delegationPrompt } from "./prompt.ts";
 import { captureWorkerSession, type WorkerSessionSnapshot } from "./session.ts";
-import { beginWorkerShutdown, createWorkerOwner, currentWorkerDepth, executeTask } from "./process.ts";
+import { beginWorkerShutdown, createWorkerOwner, executeTask } from "./process.ts";
 import { workerTaskScopesConflict } from "./security.ts";
 import { saveWorkerSettings } from "./settings.ts";
-import { getCapability, registerCapability, registerSessionActivity } from "./capabilities.ts";
+import { registerCapability, registerSessionActivity } from "./capabilities.ts";
 import { WorkerTranscriptReader } from "./transcript-reader.ts";
 import { notifyFrontendEvent } from "./frontend.ts";
-import { PRESETS, WORKER_CAPABILITY, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
+import { WORKER_CAPABILITY, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
 import type { WorkerToolInput, WorkerUiDetails } from "./types";
 import { compactWorkerResult, emptyWorkerUsage, modelVisibleResult, sanitizeStructuredValue, sanitizeUiDetails, sanitizeUiText, serializePayload, truncateUtf8Text } from "./data.ts";
 import { WorkerRuntime, type Batch } from "./runtime.ts";
 import { present } from "./callbacks.ts";
 import { workerBranchSnapshots, WORKER_SNAPSHOT_ENTRY } from "./history.ts";
 
-/** Shared by nested sessions, which run without skills. */
-export const NESTED_TOOL_DESCRIPTION = `Delegate bounded, verifiable tasks. Preset: normal for ordinary work, deep for difficult work. Every task requires explicit preset and sessionMode. Choose each task's sessionMode yourself: new if self-contained, fork if history matters; do not ask the user. Bundle tiny same-scope checks.
+export const TOOL_DESCRIPTION = `Main session only: planner researches or designs, executor edits the workspace, reviewer independently verifies.
+Each task requires explicit preset and sessionMode: normal for ordinary work, deep for difficult work. Choose each task's sessionMode yourself: new if self-contained, fork if history matters; do not ask the user. Bundle tiny same-scope checks.
 ONE unfinished batch per session. Start: {tasks:[...]}, all parallel tasks in one array. Continue: {batchId}. Cancel: {batchId,cancel:true}. Never mix these forms.
-Omit allowDelegation unless that Worker may itself delegate within maxDepth.`;
-export const TOOL_DESCRIPTION = `${NESTED_TOOL_DESCRIPTION}
 Read the worker-orchestration skill for non-trivial delegation.`;
 
 export { InputSchema, TaskSchema } from "./schema.ts";
@@ -110,19 +108,10 @@ export function batchResponse(batch: Batch) {
 }
 
 export default function workerExtension(pi: ExtensionAPI, services = { executeTask, loadRoutingConfig }) {
-	const depth = currentWorkerDepth();
-	if (depth > 0) registerWorkerWriteGuard(pi);
-	const forkCache = registerForkCache(pi, depth > 0);
-	if (depth > 0) {
-		// Explicit and auto-discovered copies must share a single scheduler.
-		if (getCapability(pi, WORKER_CAPABILITY)) return;
-		if (process.env[WORKER_DELEGATION_ENV] !== "1") return;
-		try {
-			if (depth >= services.loadRoutingConfig().config.maxDepth) return;
-		} catch { return; } // Invalid child configuration never enables delegation.
-	}
-	// Nested Workers run with --no-skills; resources_discover would bypass that.
-	if (depth === 0) pi.on("resources_discover", () => ({
+	// Auto-discovery in a child must behave exactly like the explicit child entry.
+	if (process.env[WORKER_MODE_ENV]) return workerGuard(pi);
+	const forkCache = registerForkCache(pi, false);
+	pi.on("resources_discover", () => ({
 		skillPaths: [fileURLToPath(new URL("./SKILL.md", import.meta.url))],
 	}));
 	pi.on("before_agent_start", (event) => {
@@ -131,10 +120,9 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		try { config = services.loadRoutingConfig({ allowMissing: true }).config; }
 		catch { return; }
 		const disabled = MODES.filter((mode) => !modeEnabled(config, mode));
-		let systemPrompt = event.systemPrompt;
-		if (depth > 0 && depth < config.maxDepth) systemPrompt += `\n\n${delegationPrompt(depth, config.maxDepth, process.env[WORKER_MODE_ENV], process.env[WORKER_PRESET_ENV])}`;
-		if (disabled.length) systemPrompt += `\n\nDisabled Worker modes: ${disabled.join(", ")}. Do not delegate to these modes, even if project instructions recommend them. Handle their work directly.`;
-		if (systemPrompt !== event.systemPrompt) return { systemPrompt };
+		if (disabled.length) return {
+			systemPrompt: event.systemPrompt + `\n\nDisabled Worker modes: ${disabled.join(", ")}. Do not delegate to these modes, even if project instructions recommend them. Handle their work directly.`,
+		};
 	});
 	let stopped = false;
 	const createSession = (branch?: readonly unknown[]) => {
@@ -211,8 +199,8 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	};
 	pi.on("session_shutdown", async () => { transcripts.clear(); await shutdown(); });
 	pi.on("session_start", async (event, ctx) => {
-		if (depth === 0 && (event?.reason === "startup" || event?.reason === "reload")) {
-			// Surface an unusable configuration (e.g. maxDepth > 3) before the first dispatch.
+		if (event?.reason === "startup" || event?.reason === "reload") {
+			// Surface an unusable configuration before the first dispatch.
 			try { services.loadRoutingConfig({ allowMissing: true }); }
 			catch (error) { notifyFrontendEvent(pi, ctx, { name: "worker.settings-invalid", data: { message: error instanceof Error ? error.message : String(error) } }); }
 		}
@@ -226,7 +214,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	pi.registerTool({
 		name: "worker",
 		label: "Worker",
-		description: depth === 0 ? TOOL_DESCRIPTION : NESTED_TOOL_DESCRIPTION,
+		description: TOOL_DESCRIPTION,
 		parameters: InputSchema,
 		async execute(toolCallId, input: WorkerToolInput, signal, onUpdate, ctx) {
 			const invocationSession = session;
@@ -265,15 +253,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			const blocked = activeStartError();
 			if (blocked) return blocked;
 			const tasks = input.tasks!;
-			const taskErrors = tasks.map((task) => {
-				const errors = validateTask(task, ctx.cwd);
-				const reason = validateNestedMode(task.mode);
-				if (reason) errors.push(reason);
-				// PRESETS is ordered weakest first; an unknown own preset permits nothing.
-				const own = process.env[WORKER_PRESET_ENV];
-				if (depth > 0 && PRESETS.indexOf(task.preset) > PRESETS.indexOf(own as typeof PRESETS[number])) errors.push(`preset ${task.preset} 高于当前 Worker 的 ${own ?? "未知"}，不能派发`);
-				return errors;
-			});
+			const taskErrors = tasks.map((task) => validateTask(task, ctx.cwd));
 			if (taskErrors.some((errors) => errors.length)) {
 				const details = taskErrors.map((errors, index) => ({ index, errors }));
 				return respond(JSON.stringify({ status: "failed", validation_errors: details }, null, 2), details);
@@ -282,14 +262,6 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			try { loaded = services.loadRoutingConfig(); }
 			catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [error instanceof Error ? error.message : String(error)] }, null, 2), { status: "blocked" });
-			}
-			if (depth >= loaded.config.maxDepth) {
-				const error = { status: "blocked", summary: [`Worker 当前层级 ${depth} 已达到 maxDepth=${loaded.config.maxDepth}，本批次未启动。`] };
-				return respond(JSON.stringify(error), error);
-			}
-			if (depth + 1 >= loaded.config.maxDepth && tasks.some((task) => task.allowDelegation)) {
-				const error = { status: "blocked", summary: [`allowDelegation 需要 maxDepth ≥ ${depth + 2}（当前 ${loaded.config.maxDepth}），本批次未启动。请去掉该字段或调整 worker-settings.json。`] };
-				return respond(JSON.stringify(error), error);
 			}
 			const disabled = [...new Set(tasks.map((task) => task.mode))].filter((mode) => !modeEnabled(loaded.config, mode));
 			if (disabled.length) {

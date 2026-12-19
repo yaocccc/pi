@@ -22,7 +22,7 @@ export async function runTests() {
     await Promise.all([mkdir(home), mkdir(agent)]);
     // Do not inherit provider keys, integration credentials, NODE_OPTIONS, or
     // frontend/session markers from the caller's active Pi process.
-    const env = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, PI_WORKER_DEPTH: "0", PI_OFFLINE: "1" };
+    const env = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" };
     for (const key of ["PATH", "SystemRoot", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TERM", "CI"]) {
       if (process.env[key] !== undefined) env[key] = process.env[key];
     }

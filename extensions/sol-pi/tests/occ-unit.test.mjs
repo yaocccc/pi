@@ -586,12 +586,15 @@ test("a throwing observer cannot break an optional background job", async () => 
   assert.ok(settle(h), "observers cannot discard a successful summary");
 });
 
-test("Worker depth skips all OCC registration, not just execution", () => {
-  const previous = process.env.PI_WORKER_DEPTH;
+test("Worker mode skips all OCC registration, not just execution", () => {
+  const previous = process.env.PI_WORKER_MODE;
   try {
-    process.env.PI_WORKER_DEPTH = "2";
+    process.env.PI_WORKER_MODE = "executor";
     createOnlineContextCompactExtension()({ on() { assert.fail("worker registered OCC handler"); }, registerTool() { assert.fail("worker registered update_plan"); } });
-  } finally { process.env.PI_WORKER_DEPTH = previous; }
+  } finally {
+    if (previous === undefined) delete process.env.PI_WORKER_MODE;
+    else process.env.PI_WORKER_MODE = previous;
+  }
 });
 
 test("default settings reach the summary transport with Pi provider and idle timeout precedence", async t => {

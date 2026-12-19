@@ -9,7 +9,7 @@ import type { executeTask } from "./process.ts";
 import { isFinishedPayload, until, start, task as writeTask } from "./fixtures/helpers.ts";
 
 const complete = { status: "completed", summary: ["done"] };
-const task = { mode: "scout", preset: "normal", sessionMode: "fork", objective: "fixture" };
+const task = { mode: "planner", preset: "normal", sessionMode: "fork", objective: "fixture" };
 const payload = (result: any) => JSON.parse(result.content[0].text);
 function deferred() {
 	let resolve!: () => void;
@@ -19,8 +19,8 @@ function deferred() {
 function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPTIONS.maxConcurrentWorkers, overrides?: RouteOverrides) {
 	const tools = new Map<string, any>();
 	const handlers = new Map<string, any>();
-	const oldDepth = process.env.PI_WORKER_DEPTH;
-	process.env.PI_WORKER_DEPTH = "0";
+	const oldMode = process.env.PI_WORKER_MODE;
+	delete process.env.PI_WORKER_MODE;
 	let loads = 0;
 	try {
 		const preset = { model: "fixture/local", thinking: "high" as const };
@@ -33,7 +33,7 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 			loadRoutingConfig: () => { loads++; return { config: { ...DEFAULT_OPTIONS, maxConcurrentWorkers, normal: preset, deep: preset, overrides }, warnings: [], path: "fixture" }; },
 		});
 	} finally {
-		if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = oldDepth;
+		if (oldMode === undefined) delete process.env.PI_WORKER_MODE; else process.env.PI_WORKER_MODE = oldMode;
 	}
 	const tool = tools.get("worker");
 	return {
@@ -102,7 +102,7 @@ test("registered Worker streams only detached card metadata and the latest safe 
 	assert.ok(live.revision > initial.revision);
 	assert.deepEqual([live.limit, live.total, live.completed], [1, 2, 1]);
 	const [done, running] = live.tasks;
-	assert.deepEqual([done.title, done.mode, done.sessionMode, done.requestedPreset, done.resolvedPreset], [tasks[0].title, "scout", "fork", "normal", "normal"]);
+	assert.deepEqual([done.title, done.mode, done.sessionMode, done.requestedPreset, done.resolvedPreset], [tasks[0].title, "planner", "fork", "normal", "normal"]);
 	assert.deepEqual([done.status, done.phaseCode, done.modelId, done.thinking, done.attempt], ["completed", "completed", "fixture/local", "high", 1]);
 	assert.ok(done.finishedAt >= done.startedAt);
 	assert.deepEqual(done.usage, usage);
@@ -130,22 +130,22 @@ test("registered Worker streams only detached card metadata and the latest safe 
 });
 
 test("disabled modes block a whole batch before execution and refresh on the next turn", async (t) => {
-	const overrides = { advisor: { enabled: false } };
+	const overrides = { reviewer: { enabled: false } };
 	const starts: string[] = [];
 	const h = harness(async (received) => { starts.push(received.mode); return complete; }, 2, overrides);
 	t.after(h.close);
-	assert.match(h.beforeTurn().systemPrompt, /^original.*Disabled Worker modes: advisor\./s);
-	const advisor = { ...task, mode: "advisor", preset: "deep" };
-	const blocked = payload(await h.call({ tasks: [task, advisor] }));
+	assert.match(h.beforeTurn().systemPrompt, /^original.*Disabled Worker modes: reviewer\./s);
+	const reviewer = { ...task, mode: "reviewer", preset: "deep" };
+	const blocked = payload(await h.call({ tasks: [task, reviewer] }));
 	assert.equal(blocked.status, "blocked");
-	assert.match(blocked.summary[0], /advisor 已停用/);
+	assert.match(blocked.summary[0], /reviewer 已停用/);
 	assert.deepEqual(starts, []);
 	await h.call({ tasks: [task] });
-	assert.deepEqual(starts, ["scout"]);
-	overrides.advisor.enabled = true;
+	assert.deepEqual(starts, ["planner"]);
+	overrides.reviewer.enabled = true;
 	assert.equal(h.beforeTurn(), undefined);
-	await h.call({ tasks: [advisor] });
-	assert.deepEqual(starts, ["scout", "advisor"]);
+	await h.call({ tasks: [reviewer] });
+	assert.deepEqual(starts, ["planner", "reviewer"]);
 });
 
 test("field clipping is visible, keeps explicit failures, and survives further byte compression", async (t) => {
@@ -342,6 +342,16 @@ test("only tasks-array starts, continuations and cancellations are accepted", ()
 		{ batchId: "batch", answers: [{ taskId: "t", questionId: "q", answer: "yes" }] },
 		{ batchId: "batch", questionOffset: 0 },
 	]) assert.throws(() => validateWorkerInput(input), /参数错误/);
+});
+
+test("legacy modes and delegation flags reject the entire batch before admission", async (t) => {
+	let starts = 0;
+	const h = completingHarness(t, async () => { starts++; return structuredClone(batchResultFixture); });
+	for (const legacy of [{ mode: "scout" }, { mode: "advisor" }, { mode: "review" }, { allowDelegation: true }, { allowDelegation: false }]) {
+		await assert.rejects(h.call({ tasks: [task, { ...task, ...legacy }] }), /参数错误/);
+	}
+	assert.equal(h.loads(), 0);
+	assert.equal(starts, 0);
 });
 
 test("continuations preserve completed results and do not reload settings or admit work", async (t) => {
@@ -607,14 +617,14 @@ test("single and multi batch JSON is compact and preserves fields and detached U
 test("model-facing results drop completed execution and empty lists", () => {
 	const execution = { session_mode: "fork", resolved_preset: "normal", actual_model_id: "fixture/local", actual_thinking: "high", attempt: 1, usage: { input: 1, output: 2 }, exit_code: 0, timed_out: false, cancelled: false, warnings: [] as string[] };
 	const base = { status: "completed", execution, summary: ["done"], changed_files: [] as string[], validation: [], acceptance: [], findings: [], risks: [], out_of_scope: [], recommended_next_action: [] };
-	for (const mode of ["scout", "review", "advisor"]) {
+	for (const mode of ["planner", "reviewer"]) {
 		assert.deepEqual(modelVisibleResult(base, mode), { status: "completed", summary: ["done"] }, mode);
 		// A read-only task's Git delta is the only evidence of an unexpected change: keep it.
 		assert.deepEqual(modelVisibleResult({ ...base, changed_files: ["a.ts"] }, mode).changed_files, ["a.ts"]);
 	}
 	assert.deepEqual(modelVisibleResult(base, "executor"), { status: "completed", summary: ["done"], changed_files: [] });
 	assert.deepEqual(modelVisibleResult({ ...base, changed_files: ["a.ts"] }, "executor").changed_files, ["a.ts"]);
-	assert.deepEqual(modelVisibleResult({ ...base, execution: { ...execution, warnings: ["w"] } }, "scout").execution, { warnings: ["w"] });
+	assert.deepEqual(modelVisibleResult({ ...base, execution: { ...execution, warnings: ["w"] } }, "planner").execution, { warnings: ["w"] });
 	for (const status of ["blocked", "failed"]) {
 		const failure = { category: "worker_failed", reason: "x", retryable: false, next_action: "inspect" };
 		const visible = modelVisibleResult({ ...base, status, failure }, "executor");
@@ -622,7 +632,7 @@ test("model-facing results drop completed execution and empty lists", () => {
 		assert.deepEqual(visible.failure, failure);
 		assert.equal("recommended_next_action" in visible, false);
 	}
-	const clipped = modelVisibleResult({ ...base, truncated: true, omitted: { findings: 2 } }, "scout");
+	const clipped = modelVisibleResult({ ...base, truncated: true, omitted: { findings: 2 } }, "planner");
 	assert.deepEqual([clipped.status, clipped.truncated, clipped.omitted], ["completed", true, { findings: 2 }]);
 	assert.deepEqual(base.execution, execution, "input is not mutated");
 });
@@ -662,7 +672,7 @@ test("UI tasks keep model, thinking, preset, attempt and usage when the model co
 
 test("minimal byte compression keeps the model-facing pruning", () => {
 	const long = { status: "completed", execution: { attempt: 1, warnings: [] }, summary: ["x".repeat(2000)], changed_files: [], findings: Array.from({ length: 10 }, () => "y".repeat(500)) };
-	const serialized = serializePayload({ status: "completed", results: [long] }, 3000, (result) => modelVisibleResult(result, "scout"));
+	const serialized = serializePayload({ status: "completed", results: [long] }, 3000, (result) => modelVisibleResult(result, "planner"));
 	const [item] = JSON.parse(serialized.text).results;
 	assert.equal(JSON.parse(serialized.text).truncated, true);
 	assert.equal(item.truncated, true);

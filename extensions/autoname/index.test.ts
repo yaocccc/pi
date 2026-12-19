@@ -158,6 +158,19 @@ test("only the newest valid attempt controls cooldown, regardless of timestamp o
     assert.deepEqual(h.calls, { ...before, getEntry: before.getEntry + 3 });
 });
 
+test("autoname ignores user messages in Worker sessions", async (t) => {
+    await useConfigDir(t, "autoname-worker-");
+    const previous = process.env.PI_WORKER_MODE;
+    process.env.PI_WORKER_MODE = "executor";
+    t.after(() => {
+        if (previous === undefined) delete process.env.PI_WORKER_MODE;
+        else process.env.PI_WORKER_MODE = previous;
+    });
+    const h = createHarness(async () => assert.fail("Workers must not trigger naming"));
+    await h.sendUser("Worker task");
+    assert.deepEqual(h.state.kinds, []);
+});
+
 test("autoname ignores non-user messages", { timeout: 5_000 }, async (t) => {
     await useConfigDir(t, "autoname-role-");
     const h = createHarness(async () => assert.fail("assistant messages must not trigger naming"));

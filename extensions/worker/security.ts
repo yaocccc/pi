@@ -56,22 +56,19 @@ export interface WriteBoundary {
 	ranges: Array<{ root: string; kind: "exact" | "subtree"; relativePattern?: string }>;
 }
 
-function pathExists(filePath: string): boolean {
-	try { return fs.lstatSync(filePath, { throwIfNoEntry: false }) !== undefined; }
-	catch { return false; }
-}
-
 /** Resolve symlinks in the longest existing prefix while retaining a not-yet-created suffix. */
 export function canonicalizePotentialPath(filePath: string): string | null {
 	const absolute = path.resolve(filePath);
 	let ancestor = absolute;
-	while (!pathExists(ancestor)) {
-		const parent = path.dirname(ancestor);
-		if (parent === ancestor) return null;
-		ancestor = parent;
-	}
 	try {
-		return path.resolve(fs.realpathSync(ancestor), path.relative(ancestor, absolute));
+		// Only a missing component is safe to append. Do not skip lookup errors.
+		while (!fs.lstatSync(ancestor, { throwIfNoEntry: false })) {
+			const parent = path.dirname(ancestor);
+			if (parent === ancestor) return null;
+			ancestor = parent;
+		}
+		// Resolve link targets with OS semantics: a link before ".." must be followed first.
+		return path.resolve(fs.realpathSync.native(ancestor), path.relative(ancestor, absolute));
 	} catch {
 		// A dangling symlink or any other realpath failure makes independence
 		// unprovable. Do not fall back to a lexical path and risk a false negative.

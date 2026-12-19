@@ -49,13 +49,16 @@ test("RPC settings sends data without protocol flags; cancellation never writes"
 	assert.equal(existsSync(fixture.path), false);
 });
 
-test("maxDepth survives a frontend that omits it", async (t) => {
+test("RPC upgrades legacy responses and saves only current mode fields", async (t) => {
 	const fixture = setup(t);
-	const current = { ...settings(), maxDepth: 3 };
-	const ctx = (response: object) => ({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: { input: async () => JSON.stringify(response) } });
-	const { maxDepth: _omitted, ...legacy } = { ...current, maxConcurrentWorkers: 4 };
-	assert.deepEqual(await configureWorkerSettings(ctx(legacy) as any, current, fixture.path), { ...legacy, maxDepth: 3 });
-	assertDisk(fixture.path, { ...legacy, maxDepth: 3 });
+	const current = settings();
+	const legacy = { ...current, maxDepth: 3, overrides: { advisor: { enabled: false }, review: { deep: current.deep } } };
+	const ctx = { mode: "rpc", hasUI: true, modelRegistry: registry, ui: { input: async () => JSON.stringify(legacy) } };
+	const expected = { ...current, overrides: { planner: { enabled: false }, reviewer: { deep: current.deep } } };
+	assert.deepEqual(await configureWorkerSettings(ctx as any, current, fixture.path), expected);
+	const disk = JSON.parse(readFileSync(fixture.path, "utf8"));
+	assert.equal("maxDepth" in disk, false);
+	assert.deepEqual(disk.overrides, { planner: { enabled: false }, reviewer: { deep: "test/model:off" } });
 });
 
 test("Go submits explicit responses without duplicating capability completion notices", async (t) => {
@@ -75,7 +78,7 @@ test("Go submits explicit responses without duplicating capability completion no
 
 test("mode overrides survive a frontend that returns only the flat fields and are validated on save", async (t) => {
 	const fixture = setup(t);
-	const overrides = { review: { deep: { model: "test/model", thinking: "off" as const } }, advisor: { enabled: false } };
+	const overrides = { reviewer: { deep: { model: "test/model", thinking: "off" as const } }, planner: { enabled: false } };
 	const current = { ...settings(), overrides };
 	const ctx = (response: object) => ({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
 		input: async (_: string, payload: string) => { assert.deepEqual(JSON.parse(payload).config.overrides, overrides); return JSON.stringify(response); },
@@ -87,12 +90,12 @@ test("mode overrides survive a frontend that returns only the flat fields and ar
 	// A frontend that understands overrides stays authoritative, including removal.
 	assert.deepEqual(await configureWorkerSettings(ctx({ ...flat, overrides: {} }) as any, current, fixture.path), { ...flat, overrides: {} });
 	const save = (value: unknown) => saveWorkerSettings({ modelRegistry: registry } as any, value, fixture.path);
-	const disabled = { ...flat, overrides: { review: { enabled: false, deep: { model: "missing/model", thinking: "off" } } } };
+	const disabled = { ...flat, overrides: { reviewer: { enabled: false, deep: { model: "missing/model", thinking: "off" } } } };
 	assert.deepEqual(save(disabled), disabled);
-	disabled.overrides.review.enabled = true;
-	assert.throws(() => save(disabled), (error: any) => error.data.code === "model-unavailable" && error.data.field === "overrides.review.deep");
-	assert.throws(() => save({ ...flat, overrides: { review: { deep: { model: "missing/model", thinking: "off" } } } }), (error: any) => error.data.code === "model-unavailable" && error.data.field === "overrides.review.deep");
-	assert.throws(() => save({ ...flat, overrides: { advisor: { normal: { model: "test/model", thinking: "high" } } } }), (error: any) => error.data.code === "thinking-unsupported" && error.data.field === "overrides.advisor.normal");
+	disabled.overrides.reviewer.enabled = true;
+	assert.throws(() => save(disabled), (error: any) => error.data.code === "model-unavailable" && error.data.field === "overrides.reviewer.deep");
+	assert.throws(() => save({ ...flat, overrides: { reviewer: { deep: { model: "missing/model", thinking: "off" } } } }), (error: any) => error.data.code === "model-unavailable" && error.data.field === "overrides.reviewer.deep");
+	assert.throws(() => save({ ...flat, overrides: { planner: { normal: { model: "test/model", thinking: "high" } } } }), (error: any) => error.data.code === "thinking-unsupported" && error.data.field === "overrides.planner.normal");
 });
 
 test("Go retries unsupported model/thinking with draft and original intact", async (t) => {
@@ -131,7 +134,7 @@ test("strict saves reject malformed shape, coercions, ranges and unavailable mod
 	const fixture = setup(t);
 	writeFileSync(fixture.path, "original");
 	const current = settings();
-	for (const raw of [null, [], {}, { ...current, extra: true }, { ...current, version: 1 }, { ...current, maxConcurrentWorkers: "3" }, { ...current, maxConcurrentWorkers: 1.5 }, { ...current, maxDepth: 0 }, { ...current, maxDepth: 4 }, { ...current, maxDepth: "2" }, { ...current, maxDepth: 1.5 }, { ...current, defaultTimeoutMs: 0 }, { ...current, maxOutputBytes: 1048577 }, { ...current, normal: { model: "test/model", thinking: "off", extra: true } }, { ...current, normal: { model: "test/model", thinking: "unknown" } }]) {
+	for (const raw of [null, [], {}, { ...current, extra: true }, { ...current, version: 1 }, { ...current, maxConcurrentWorkers: "3" }, { ...current, maxConcurrentWorkers: 1.5 }, { ...current, defaultTimeoutMs: 0 }, { ...current, maxOutputBytes: 1048577 }, { ...current, normal: { model: "test/model", thinking: "off", extra: true } }, { ...current, normal: { model: "test/model", thinking: "unknown" } }]) {
 		assert.throws(() => parseSettings(raw));
 		assert.throws(() => saveWorkerSettings({ modelRegistry: registry } as any, raw, fixture.path));
 	}
@@ -226,7 +229,7 @@ test("malformed JSON response is retried without overwriting configuration", asy
 test("RPC frontends that omit aliases and refs keep unchanged alias routes", async (t) => {
 	const fixture = setup(t);
 	const { version: _version, ...options } = DEFAULT_OPTIONS;
-	const current = parseSettings({ ...options, aliases: { m: "test/model:off" }, preset: { normal: "m", deep: "test/model:off" }, overrides: { review: { deep: "m" } } });
+	const current = parseSettings({ ...options, aliases: { m: "test/model:off" }, preset: { normal: "m", deep: "test/model:off" }, overrides: { reviewer: { deep: "m" } } });
 	const strip = (value: any) => JSON.parse(JSON.stringify(value, (key, item) => key === "ref" || key === "aliases" ? undefined : item));
 	const run = (response: object) => configureWorkerSettings({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: { input: async () => JSON.stringify(response) } } as any, current, fixture.path);
 	const saved = await run({ ...strip(current), maxConcurrentWorkers: 4 });
@@ -235,7 +238,9 @@ test("RPC frontends that omit aliases and refs keep unchanged alias routes", asy
 	const disk = JSON.parse(readFileSync(fixture.path, "utf8"));
 	assert.deepEqual(disk.aliases, { m: "test/model:off" });
 	assert.deepEqual(disk.preset, { normal: "m", deep: "test/model:off" });
-	assert.deepEqual(disk.overrides, { review: { deep: "m" } });
+	assert.deepEqual(disk.overrides, { reviewer: { deep: "m" } });
+	const legacy = strip(current);
+	assert.deepEqual(await run({ ...legacy, overrides: { review: legacy.overrides.reviewer } }), current);
 	// No alias matches the new Thinking level: save a complete route instead.
 	const edited = { ...strip(current), normal: { model: "test/model", thinking: "low" } };
 	const reasoning = { getAvailable: () => [{ provider: "test", id: "model", reasoning: true }] };

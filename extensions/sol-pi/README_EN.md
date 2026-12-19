@@ -49,7 +49,7 @@ This local policy was inspired by [upstream PR #121](https://github.com/NVlabs/S
 
 ## Configuration and defaults
 
-OCC requires persistent `getSessionFile()` and enabled effective compaction settings. No-session runs hide/deactivate update_plan; `PI_WORKER_DEPTH > 0` registers no OCC tools or handlers. ObservationPack operates independently.
+OCC requires persistent `getSessionFile()` and enabled effective compaction settings. No-session runs hide/deactivate update_plan; a non-empty `PI_WORKER_MODE` registers no OCC tools or handlers. ObservationPack operates independently.
 
 The default [settings resolver](extensions/online-context-compact/settings.ts) reads agent-directory settings.json and **trusted-project** .pi/settings.json, using Pi's effective compaction/retry settings, provider retries and timeout, HTTP idle timeout (fallback for the provider timeout) and WebSocket connection timeout without persisting migrations. SDK hosts using an in-memory SettingsManager, custom agent directory or runtime overrides must inject `resolveSettings` into `createOnlineContextCompactExtension`, returning `{compaction: settingsManager.getCompactionSettings(ctx.model), retry: settingsManager.getRetrySettings()}`, optionally with `providerRetry`, `httpIdleTimeoutMs` and `websocketConnectTimeoutMs`.
 

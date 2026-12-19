@@ -3,16 +3,17 @@ import test, { type TestContext } from "node:test";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { compactWorkerResult } from "./data.ts";
-import workerExtension, { InputSchema, NESTED_TOOL_DESCRIPTION, TOOL_DESCRIPTION, validateWorkerInput } from "./index.ts";
+import workerExtension, { InputSchema, TOOL_DESCRIPTION, validateWorkerInput } from "./index.ts";
 import { settings } from "./test-helpers.ts";
-import { buildTaskPrompt, delegationPrompt, workerPromptBody } from "./prompt.ts";
+import { buildTaskPrompt, workerPromptBody } from "./prompt.ts";
 import type { WorkerTask } from "./types.ts";
 
+const modes = ["planner", "executor", "reviewer"] as const;
 const contract = (prompt: string) => JSON.parse(prompt.split("\n")[1]);
 
 test("minimal task prompts omit empty context and host-owned route metadata", () => {
-	const prompt = buildTaskPrompt({ mode: "review", preset: "normal", sessionMode: "fork", title: "Short UI label", objective: "  review output  ", relevantFiles: [], context: "" }, null);
-	assert.deepEqual(contract(prompt), { mode: "review", objective: "review output", sessionMode: "fork", allowedPaths: [] });
+	const prompt = buildTaskPrompt({ mode: "reviewer", preset: "normal", sessionMode: "fork", title: "Short UI label", objective: "  review output  ", relevantFiles: [], context: "" }, null);
+	assert.deepEqual(contract(prompt), { mode: "reviewer", objective: "review output", sessionMode: "fork", allowedPaths: [] });
 	assert.ok(Buffer.byteLength(prompt) <= 700, "bound repeated task boilerplate");
 	assert.match(prompt, /"summary":\["结论与限制，勿重复验证结果"\]/);
 	assert.doesNotMatch(prompt, /工作、验证及限制/);
@@ -31,7 +32,7 @@ test("compact contracts preserve all supplied evidence, boundaries and relative 
 		mode: "executor", objective: "Implement\nwith evidence", sessionMode: "fork", preset: "deep",
 		context: 'Keep  spaces and "quotes"\n二行', relevantFiles: ["/external/hint.ts"],
 		allowedPaths: ["src/**"], forbiddenPaths: ["src/private.ts"],
-		acceptanceCriteria: ["preserve API", "npm test passes"], allowDelegation: true,
+		acceptanceCriteria: ["preserve API", "npm test passes"],
 	};
 	const prompt = buildTaskPrompt(task, {
 		cwd: "/repo/pkg", gitRoot: "/repo", statusPaths: new Set(["pkg/src/existing.ts", "other.ts"]), files: new Map(),
@@ -47,7 +48,7 @@ test("always-loaded tool metadata and worker system prompt stay within compact b
 	assert.ok(Buffer.byteLength(JSON.stringify(InputSchema)) <= 1450);
 	// Removed contract fields are rejected rather than silently dropped.
 	for (const removed of ["verificationCommands", "outputRequirements"]) {
-		assert.throws(() => validateWorkerInput({ tasks: [{ mode: "scout", objective: "x", preset: "normal", sessionMode: "new", [removed]: ["y"] }] }));
+		assert.throws(() => validateWorkerInput({ tasks: [{ mode: "planner", objective: "x", preset: "normal", sessionMode: "new", [removed]: ["y"] }] }));
 	}
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = fileURLToPath(new URL("../../", import.meta.url));
@@ -55,14 +56,23 @@ test("always-loaded tool metadata and worker system prompt stay within compact b
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;
 	});
-	const modes = ["scout", "executor", "review", "advisor"] as const;
+	assert.deepEqual(InputSchema.properties.tasks.items.properties.mode.enum, modes);
 	for (const mode of modes) {
 		const body = workerPromptBody(mode);
 		assert.ok(Buffer.byteLength(body) <= 3000, `${mode} prompt budget`);
 		assert.ok(!body.startsWith("---"));
-		for (const instruction of ["allowedPaths", "forbiddenPaths", "dir/**", "blocked", "不覆盖或撤销已有修改", "不可逆命令"]) {
+		for (const instruction of ["blocked", "不覆盖或撤销已有修改", "不可逆命令", "不再派发 Worker"]) {
 			assert.ok(body.includes(instruction), `${mode}: ${instruction}`);
 		}
+		if (mode === "executor") {
+			assert.match(body, /含 bash.*仅可写入 allowedPaths，避开 forbiddenPaths.*task.cwd.*dir\/\*\*/);
+			assert.doesNotMatch(body, /自建临时目录/);
+		} else {
+			assert.match(body, /全部基础工具（含 edit、write、bash）/);
+			assert.match(body, /即使提供 allowedPaths.*严禁直接或间接修改项目工作区和 Git 状态.*命令、脚本、构建或测试的副作用/);
+			assert.match(body, /项目外自建临时目录.*实验、测试、编译和复现.*用后自行清理/);
+		}
+		if (mode === "reviewer") assert.match(body, /独立核实证据.*复现时记录条件、命令、预期与实际行为/);
 		for (const role of modes) {
 			const roleBody = fs.readFileSync(new URL(`./agents/${role}.md`, import.meta.url), "utf8").trim();
 			assert.equal(body.includes(roleBody), role === mode, `${mode} only loads its own role`);
@@ -83,8 +93,8 @@ test("role resources do not depend on the current agent installation directory",
 
 test("dispatch instructions preserve session, authority and routing guidance within budget", () => {
 	assert.match(TOOL_DESCRIPTION, /Choose each task's sessionMode yourself/);
-	assert.match(NESTED_TOOL_DESCRIPTION, /new if self-contained, fork if history matters/);
-	assert.match(NESTED_TOOL_DESCRIPTION, /Bundle tiny same-scope checks/);
+	assert.match(TOOL_DESCRIPTION, /new if self-contained, fork if history matters/);
+	assert.match(TOOL_DESCRIPTION, /Bundle tiny same-scope checks/);
 	assert.match(TOOL_DESCRIPTION, /do not ask the user/);
 	const skill = fs.readFileSync(new URL("./SKILL.md", import.meta.url), "utf8");
 	assert.ok(Buffer.byteLength(skill) <= 4500);
@@ -94,79 +104,65 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.match(TOOL_DESCRIPTION, /normal for ordinary work, deep for difficult work/);
 	assert.match(TOOL_DESCRIPTION, /ONE unfinished batch per session/);
 	assert.match(TOOL_DESCRIPTION, /Continue: \{batchId\}\. Cancel: \{batchId,cancel:true\}\. Never mix these forms/);
-	assert.match(TOOL_DESCRIPTION, /Omit allowDelegation unless that Worker may itself delegate within maxDepth/);
+	assert.match(TOOL_DESCRIPTION, /Main session only/);
 	assert.match(TOOL_DESCRIPTION, /all parallel tasks in one array/);
-	assert.doesNotMatch(TOOL_DESCRIPTION, /advisor/i, "advisor triggers live in the skill");
+	assert.doesNotMatch(TOOL_DESCRIPTION + skill, /allowDelegation|maxDepth|advisor|scout/i);
 	assert.match(skill, /`sessionMode` 和 `preset` 均必填/);
 	assert.doesNotMatch(skill, /thinking|worker-settings\.json|思考强度/i);
 	assert.doesNotMatch(skill, /manual|automaticDelegationEnabled/);
 	assert.deepEqual(Object.keys(InputSchema.properties).sort(), ["batchId", "cancel", "tasks"]);
 	assert.match(skill, /`executor`：.*须有非空 `allowedPaths`，只跑测试时也是/);
-	assert.match(skill, /`advisor`：只读顾问，出实施方案/);
+	assert.match(skill, /`planner`：.*可只返回调研结果/);
+	assert.match(skill, /`reviewer`：独立审查、复现、验证并给建议/);
 	assert.match(skill, /多步骤、跨模块或有取舍的任务先出方案，根因不明或修复未果时让它分析/);
-	// The advisor prompt states the host limits its plan must fit; keep the two in step.
-	const advisor = fs.readFileSync(new URL("./agents/advisor.md", import.meta.url), "utf8");
+	// The planner prompt states the host limits its plan must fit; keep the two in step.
+	const planner = fs.readFileSync(new URL("./agents/planner.md", import.meta.url), "utf8");
+	assert.match(planner, /可只返回调研结果/);
 	const kept = compactWorkerResult({ status: "completed", recommended_next_action: Array.from({ length: 20 }, (_, step) => ({ objective: `step ${step}` })) }).recommended_next_action;
-	assert.match(advisor, new RegExp(`至多 ${kept.length} 个可独立派发、可验收的步骤，按执行顺序写入 recommended_next_action`));
+	assert.match(planner, new RegExp(`至多 ${kept.length} 个可独立派发、可验收的步骤，按执行顺序写入 recommended_next_action`));
 	assert.deepEqual(kept[0], { objective: "step 0" });
 	assert.match(skill, /Worker 不自动加载 skills 或项目上下文文件/);
-	assert.match(skill, /不默认追加 Review/);
+	assert.match(skill, /不默认追加审查/);
 });
 
-function loadExtension(t: TestContext, env: Record<string, string | undefined>, maxDepth = 2) {
+function loadExtension(t: TestContext, mode?: string) {
 	const handlers = new Map<string, any>();
 	const tools = new Map<string, any>();
-	for (const [key, value] of Object.entries(env)) {
-		const previous = process.env[key];
-		t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-		if (value === undefined) delete process.env[key]; else process.env[key] = value;
-	}
+	const previous = process.env.PI_WORKER_MODE;
+	t.after(() => {
+		if (previous === undefined) delete process.env.PI_WORKER_MODE;
+		else process.env.PI_WORKER_MODE = previous;
+	});
+	if (mode === undefined) delete process.env.PI_WORKER_MODE;
+	else process.env.PI_WORKER_MODE = mode;
 	workerExtension({
 		on: (name: string, handler: any) => handlers.set(name, handler),
 		registerTool: (tool: any) => tools.set(tool.name, tool), registerCommand() {},
 		events: { emit() {}, on() { return () => {}; } },
 	} as any, {
 		executeTask: async () => { throw new Error("unused"); },
-		loadRoutingConfig: () => ({ config: { ...settings(), maxDepth }, warnings: [], path: "fixture" }),
+		loadRoutingConfig: () => ({ config: settings(), warnings: [], path: "fixture" }),
 	});
 	t.after(() => handlers.get("session_shutdown")?.({}));
 	const prompt = () => handlers.get("before_agent_start")?.({ systemPrompt: "base" })?.systemPrompt;
 	return { handlers, tools, prompt };
 }
 
-test("primary sessions register the skill without nested guidance", (t) => {
-	const main = loadExtension(t, { PI_WORKER_DEPTH: "0", PI_WORKER_ALLOW_DELEGATION: undefined });
-	assert.ok(main.handlers.has("resources_discover"));
-	assert.equal(main.tools.get("worker").description, TOOL_DESCRIPTION);
-	assert.match(TOOL_DESCRIPTION, /Read the worker-orchestration skill/);
-	assert.equal(main.prompt(), undefined, "primary session prompt stays unchanged");
-});
+for (const mode of [undefined, ""]) {
+	test(`primary sessions register the skill and worker tool (PI_WORKER_MODE=${mode})`, (t) => {
+		const main = loadExtension(t, mode);
+		assert.ok(main.handlers.has("resources_discover"));
+		assert.equal(main.tools.get("worker").description, TOOL_DESCRIPTION);
+		assert.match(TOOL_DESCRIPTION, /Read the worker-orchestration skill/);
+		assert.equal(main.prompt(), undefined, "primary session prompt stays unchanged");
+	});
+}
 
-test("delegating Workers get level-aware guidance instead of the skill", (t) => {
-	const nested = loadExtension(t, {
-		PI_WORKER_DEPTH: "1", PI_WORKER_ALLOW_DELEGATION: "1",
-		PI_WORKER_MODE: "scout", PI_WORKER_PRESET: "normal",
-	}, 3);
-	assert.ok(!nested.handlers.has("resources_discover"), "nested sessions keep --no-skills");
-	assert.equal(nested.tools.get("worker").description, NESTED_TOOL_DESCRIPTION);
-	assert.doesNotMatch(NESTED_TOOL_DESCRIPTION, /skill/i);
-	const prompt = nested.prompt();
-	assert.match(prompt, /^base\n\nWorker delegation: you are level 1 of maxDepth 3/);
-	assert.match(prompt, /preset at most normal, read-only modes only \(no executor\)/);
-	assert.match(prompt, /Set allowDelegation only when a child must coordinate/);
-	assert.match(prompt, /report failed or blocked children truthfully/);
-});
-
-test("leaf Workers get no tool or delegation guidance", (t) => {
-	const leaf = loadExtension(t, { PI_WORKER_DEPTH: "1", PI_WORKER_ALLOW_DELEGATION: undefined });
-	assert.equal(leaf.tools.size, 0);
-	assert.ok(!leaf.handlers.has("before_agent_start"), "leaf Workers get no delegation prompt");
-});
-
-test("last delegating level forbids further authorization and states write limits", () => {
-	const prompt = delegationPrompt(1, 2, "executor", "deep");
-	assert.match(prompt, /omit allowDelegation or set it false; true rejects the whole batch/);
-	assert.match(prompt, /preset at most deep, writes only inside your allowedPaths and outside your forbiddenPaths/);
-	assert.doesNotMatch(prompt, /Set allowDelegation only/);
-	assert.ok(Buffer.byteLength(prompt) <= 600);
-});
+for (const mode of [...modes, "unknown", " "]) {
+	test(`loading the scheduler entry in a child (${mode}) installs cache and guards only executor writes`, (t) => {
+		const child = loadExtension(t, mode);
+		assert.equal(child.tools.size, 0);
+		const expected = mode === "executor" ? ["before_provider_request", "tool_call"] : ["before_provider_request"];
+		assert.deepEqual([...child.handlers.keys()].sort(), expected);
+	});
+}

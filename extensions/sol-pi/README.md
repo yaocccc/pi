@@ -49,7 +49,7 @@ RPC 在上述命令添加 `--mode rpc`，默认使用结构化 UI，无需协议
 
 ## 配置与默认语义
 
-OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话时隐藏/停用 update_plan；`PI_WORKER_DEPTH > 0` 不注册 OCC 工具或处理器，ObservationPack 独立运行。
+OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话时隐藏/停用 update_plan；`PI_WORKER_MODE` 非空时不注册 OCC 工具或处理器，ObservationPack 独立运行。
 
 [settings.ts](extensions/online-context-compact/settings.ts) 默认只读 agent 目录 settings.json，以及**受信任项目**的 .pi/settings.json，使用 Pi 的有效 compaction/retry 设置，继承 provider 重试与超时、HTTP 空闲超时（provider 未指定超时时回退）及 WebSocket 连接超时，不落盘迁移。SDK 的内存 SettingsManager、自定义 agent 目录或运行期覆盖须向 `createOnlineContextCompactExtension` 注入 `resolveSettings`，返回 `{compaction: settingsManager.getCompactionSettings(ctx.model), retry: settingsManager.getRetrySettings()}`，可另传 `providerRetry`、`httpIdleTimeoutMs`、`websocketConnectTimeoutMs`。
 

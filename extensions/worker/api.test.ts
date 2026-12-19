@@ -33,11 +33,11 @@ function fixture(t: test.TestContext, actualRouting = false, taskResult: Record<
 		registerCommand: () => assert.fail("core must not register a settings menu"),
 	};
 	const ctx: any = { cwd: dir, hasUI: false, mode: "sdk", get ui() { throw new Error("no UI exists"); }, sessionManager: { getBranch: () => [] }, modelRegistry: { getAvailable: () => [{ provider: "fixture", id: "local", reasoning: false }] } };
-	const previous = process.env.PI_WORKER_DEPTH;
-	process.env.PI_WORKER_DEPTH = "0";
+	const previous = process.env.PI_WORKER_MODE;
+	delete process.env.PI_WORKER_MODE;
 	try {
 		workerExtension(pi as any, { executeTask: async () => taskResult, loadRoutingConfig: actualRouting ? loadRoutingConfig : () => ({ config, path: join(dir, "settings.json"), warnings: [] }) });
-	} finally { if (previous === undefined) delete process.env.PI_WORKER_DEPTH; else process.env.PI_WORKER_DEPTH = previous; }
+	} finally { if (previous === undefined) delete process.env.PI_WORKER_MODE; else process.env.PI_WORKER_MODE = previous; }
 	t.after(() => handlers.get("session_shutdown")());
 	return { pi, ctx, tools, handlers, dir, setConfig: (value: typeof config) => { config = value; }, capability: getCapability<WorkerCapability>(pi as any, WORKER_CAPABILITY)! };
 }
@@ -139,7 +139,7 @@ test("headless saves publish one fact only after a changed configuration is pers
 	assert.deepEqual(JSON.parse(readFileSync(join(h.dir, "settings.json"), "utf8")), serializeSettings(changed));
 });
 
-test("startup reports an invalid configuration such as maxDepth above 3, once per startup", async (t) => {
+test("startup reports an invalid thinking level once per startup", async (t) => {
 	const h = fixture(t, true);
 	const file = join(h.dir, "worker-settings.json");
 	const observed: any[] = [];
@@ -147,16 +147,16 @@ test("startup reports an invalid configuration such as maxDepth above 3, once pe
 	const preset = { model: "fixture/local", thinking: "off" };
 	const start = (reason: string) => h.handlers.get("session_start")({ type: "session_start", reason }, h.ctx);
 	await start("startup"); // A missing file is an unconfigured Worker, not an error.
-	writeFileSync(file, JSON.stringify({ normal: preset, deep: preset, maxDepth: 3 }));
+	writeFileSync(file, JSON.stringify({ normal: preset, deep: preset }));
 	await start("startup");
 	assert.equal(observed.length, 0);
-	writeFileSync(file, JSON.stringify({ normal: preset, deep: preset, maxDepth: 4 }));
+	writeFileSync(file, JSON.stringify({ normal: preset, deep: { ...preset, thinking: "invalid" } }));
 	await start("new");
 	assert.equal(observed.length, 0);
 	await start("startup");
 	assert.equal(observed.length, 1);
 	assert.equal(observed[0].name, "worker.settings-invalid");
-	assert.match(observed[0].data.message, /maxDepth: 4（允许 1–3）/);
+	assert.match(observed[0].data.message, /无效的 deep\.thinking: invalid/);
 });
 
 test("failed persistence never publishes a saved fact", (t) => {
@@ -208,7 +208,7 @@ test("session snapshots hide credential fields without changing usage types or s
 	const original = structuredClone(result);
 	const h = fixture(t, false, result);
 	await h.handlers.get("session_start")({}, h.ctx);
-	const response = await h.tools.get("worker").execute("credentials", { tasks: [{ mode: "scout", preset: "normal", sessionMode: "new", objective: "inspect" }] }, undefined, undefined, h.ctx);
+	const response = await h.tools.get("worker").execute("credentials", { tasks: [{ mode: "planner", preset: "normal", sessionMode: "new", objective: "inspect" }] }, undefined, undefined, h.ctx);
 	const session = h.capability.getSession();
 	const snapshot = session.lookup(response.details.batchId)!;
 	const expected = { fields: credentialFields.map((fields) => Object.fromEntries(Object.keys(fields).map((key) => [key, "[已隐藏]"]))), active: false, contextTokens: 1200, tokenCount: 7 };
@@ -239,7 +239,7 @@ test("session views publish isolated snapshots, survive observer errors and neve
 	await h.handlers.get("session_start")({}, h.ctx);
 	assert.equal(first.awaitingHistory, false);
 	assert.deepEqual(changes, ["history"]);
-	const result = await h.tools.get("worker").execute("first", { tasks: [{ mode: "scout", preset: "normal", sessionMode: "new", objective: "inspect" }] }, undefined, undefined, h.ctx);
+	const result = await h.tools.get("worker").execute("first", { tasks: [{ mode: "planner", preset: "normal", sessionMode: "new", objective: "inspect" }] }, undefined, undefined, h.ctx);
 	const id = result.details.batchId;
 	assert.equal(first.lookup(id)?.tasks[0].status, "completed");
 	assert.ok(usage.length > 0);

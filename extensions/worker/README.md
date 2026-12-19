@@ -23,57 +23,53 @@ UI 可选，执行与校验仍归能力层；不支持的交互必须不可用�
 
 ## 调度契约
 
-[SKILL.md](SKILL.md) 定义委派策略。每次启动子进程前，`prompt.ts` 从实际模块所在目录注入 `agents/worker.md` 及 `agents/{mode}.md`（scout/executor/review/advisor），不依赖 agent 目录中的固定安装路径；缺失即失败，复制时不可丢弃。配置和历史仍归 agent 目录。提示修改只影响后续任务；任务契约独立传入。
+[SKILL.md](SKILL.md) 定义委派策略。每次启动子进程前，`prompt.ts` 从实际模块所在目录注入 `agents/worker.md` 及 `agents/{mode}.md`，Planner 和 Reviewer 另加载 `agents/investigation.md`，不依赖 agent 目录中的固定安装路径；缺失即失败，复制时不可丢弃。配置和历史仍归 agent 目录。提示修改只影响后续任务；任务契约独立传入。
 
-四个 mode：`scout` 只读调查，`review` 只读审查，`advisor` 只读顾问（出实施方案并拆成可派发的步骤，或为疑难问题定根因与取舍；不实现），`executor` 是唯一的写模式，按方案执行：实现、定向修复和运行或补充测试。原先的 `implement`、`fix`、`test` 已合并为 `executor`；任务或 `overrides` 中再使用这三个名称会被拒绝。要让顾问使用更强的模型，为 `overrides.advisor` 的各档配置路由。
+仅主会话可派发 Worker。`PI_WORKER_MODE` 非空即为子会话，不提供 `worker` 工具。`mode` 只可选以下三种角色：
+
+- **Planner**（`planner`）：探索、调研、分析或设计方案，可只交付调研结果。
+- **Executor**（`executor`）：实现、修改、修复、编写或运行测试并验证结果。只有此角色可修改工作区。
+- **Reviewer**（`reviewer`）：独立审查、复现问题、验证结论并提出建议。
 
 每任务必须提供 objective、mode、显式 `preset: normal|deep` 和 `sessionMode: new|fork`，由调度模型选择，不需例行询问用户。可选 title 是简短有意义的标签；空缺时显示完整 objective，不改变执行目标。
 ~~~js
-worker({ tasks: [{ mode: "scout", objective: "Trace the call chain in src/router.ts", preset: "normal", sessionMode: "new" }] })
+worker({ tasks: [{ mode: "planner", objective: "Trace the call chain in src/router.ts", preset: "normal", sessionMode: "new" }] })
 worker({ batchId: "<returned batchId>" })
 worker({ batchId: "<returned batchId>", cancel: true })
 ~~~
 - 启动接受 1–12 项 tasks，不接受旧 task；继续/取消必须有 batchId，cancel 只能为 true。未知或混用字段在接收前拒绝。每会话仅一个未完成批次：二次启动返回 blocked、active_batch、activeBatchId，不取消现有工作；并行任务放同一个数组。
 - 启动/继续等待整个批次，无轮询、列表或仅状态模式；继续不创建任务或重载路由。已结束批次的响应仅含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}；未结束（running/cancelling）响应另含 finished、tasks[].taskId 和 next_action。结果按输入顺序，一项失败/阻塞不取消其他任务；批次结束时释放执行闭包，历史结果仍可查询（每会话最多保留 64 批次）。
 - 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；中止取消调用不会打断清理。
-- 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通，仅当任务契约带 `allowDelegation: true` 且未达深度上限时才有 worker 工具（见“嵌套派发”）；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
+- 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
 ## 会话、路径与生命周期
 
 短契约和路径足够时首选 `new`；需要先前决策或排查过程时才用 `fork`。同目标、同权限的小检查合成一项，保留独立并行和独立审查。只调整派发指引，不改写提交的任务或权限。
 
-new 使用 --no-session。fork 在批次接收时复制父会话活动分支，含已落定上下文、压缩和分支摘要，不含尚未记录的流式输出或其他分支；排队任务仍使用该快照，内存父会话也支持，不改父 entries/leaf/file。fork 的历史敏感内容会发送给所选模型。子任务获得新 ID 的私有临时会话（0600），结束/启动失败/超时/取消时删除；SIGKILL 可能留下敏感文件。历史不扩大授权：契约、写入检查、派发深度上限、--no-skills、--no-context-files 仍生效。
+new 使用 --no-session。fork 在批次接收时复制父会话活动分支，含已落定上下文、压缩和分支摘要，不含尚未记录的流式输出或其他分支；排队任务仍使用该快照，内存父会话也支持，不改父 entries/leaf/file。fork 的历史敏感内容会发送给所选模型。子任务获得新 ID 的私有临时会话（0600），结束/启动失败/超时/取消时删除；SIGKILL 可能留下敏感文件。历史不扩大授权：契约、Executor 写入检查、--no-skills、--no-context-files 仍生效。
 
 **同模型缓存提示（本地实验）**：仅对 Pi 内置 OpenAI Codex 接口，入队时记录父请求使用的默认缓存键。同模型 `fork` 从首轮起沿用该路由提示，只改请求体的 `prompt_cache_key`；子会话 ID、请求头和 WebSocket 续传状态仍独立。`new`、模型不符、缓存关闭或自定义键均不覆盖。前缀仍可能因角色和工具不同而分叉；同键不保证命中。用相似任务对比未缓存输入、缓存写入、费用和质量。回退时停止在 `process.ts` 传递 `FORK_CACHE_ENV`（显式设为 `undefined`）。
 
-- 写模式必须声明 allowedPaths，相对 task.cwd：file.ts 为精确文件（可新建），dir/** 为目录后代；forbiddenPaths 同理。已有裸目录和尾斜杠在任何任务启动前拒绝，文件名空白有意义。relevantFiles 仅为读取提示，可在 cwd 外，不授予写权限。
-- 子进程显式加载模块内的入口，不依赖全局设置或自动发现：获准派发（`allowDelegation`）且未达深度上限的中间层加载完整 Worker（写入守卫 + 调度工具），叶子层只加载 `guard-entry.ts`，安装写入守卫和缓存提示钩子、不暴露调度工具；重复加载按宿主去重。缺少或无效任务策略时 edit/write 拒绝执行。
-
-### 嵌套派发
-
-`worker-settings.json` 的 `maxDepth`（整数 1–3，省略时为 1）限制派发层级。主会话深度为 0，每派发一层加 1。默认 1 即只有主 Agent 能派发；设为 2 允许 主 → 子 → 孙，孙为叶子。超出范围的值使配置无效：主会话启动/重载时发布 `worker.settings-invalid {message}`，派发返回 blocked，子进程保留写入守卫、不开放派发。
-
-- 逐任务授权：Worker 只有在其任务带 `allowDelegation: true` 且深度小于 `maxDepth` 时才注册 worker 工具；对将成为叶子的任务设置该字段会使批次 blocked。
-
-- 子级权限继承：孙任务的 edit/write 须同时满足所有祖先及自身的路径策略，不能扩大父任务范围；只读 Worker（scout/review/advisor）不能派发 executor；子任务 preset 不能高于派发它的 Worker（normal 不能派 deep，deep 可派 normal/deep）。
-- 并发槽、路径锁和批次限制属于各自的调度进程，不是全局共享：嵌套时总进程数可达各层上限之积，父 Worker 等待子批次期间仍占用自己的槽位与锁。
-- 嵌套增加成本、延迟和信息损耗；Worker 应优先直接完成，只有子任务边界清晰、可独立验收时才继续派发。
+- Planner 和 Reviewer 可用全部基础工具（含 `edit`、`write`、`bash`）。仅靠角色提示严禁直接或间接修改项目工作区和 Git 状态，包括命令、脚本、构建或测试的副作用。
+- 可在项目外自建临时目录实验、测试、编译和复现；按需复制材料，将产物和缓存留在其中，用后自行清理。
+- 仅 Executor 的写入守卫检查 `edit`、`write` 的路径，任务策略缺失或无效时拒绝执行。**bash 仅受提示词约束**，不经过该守卫。
+- Executor 必须声明 allowedPaths，相对 task.cwd：file.ts 为精确文件（可新建），dir/** 为目录后代；forbiddenPaths 同理。已有裸目录和尾斜杠在任何任务启动前拒绝，文件名空白有意义。relevantFiles 仅为读取提示，可在 cwd 外，不授予写权限。
 - edit/write 必须同时满足词法与规范路径；禁止路径匹配两者。显式别名前缀可用，glob 内符号链接不能扩权。冲突锁规范化 cwd、符号链接及全部允许路径，排除项不缩小锁范围；只读任务因未声明完整读集也与写任务冲突。
 - 共享 Git 工作区、路径锁和 edit/write 检查**不是文件系统/bash 沙箱，也不是跨窗口锁**。保护已有修改。重叠写任务的宿主 changed_files 按声明范围归因，被过滤的范围外路径数量写入风险说明（来源无法判定，需查 git status）；主 Agent 必须审核完整 diff。
 - 对任务前后 Git 列出的变更路径取并集，比较变更状态、工作区内容和文件模式，以及暂存区的对象 ID、模式和冲突阶段。若路径枚举、工作区文件读取或暂存区读取失败，启动前会阻塞任务，结束校验时则不会将任务判为成功。若任务前后解析到的 Git 工作树根目录不同（如任务目录被初始化为嵌套仓库），变更就无法可靠比较，最终校验会报告证据不可用，不合并不同根目录下的路径。
-- 调度槽和子进程槽都按批次入队时的 `maxConcurrentWorkers` 限流，改设置只影响后续批次。子进程槽在最终校验前释放；调度槽和路径锁保留到清理、校验结束。独立任务可绕过冲突排队项，但不能越过更早冲突任务。直接调用子进程接口不受会话调度器约束，也没有跨调用方或独立嵌套进程的全局限额。
+- 调度槽和子进程槽都按批次入队时的 `maxConcurrentWorkers` 限流，改设置只影响后续批次。子进程槽在最终校验前释放；调度槽和路径锁保留到清理、校验结束。独立任务可绕过冲突排队项，但不能越过更早冲突任务。直接调用子进程接口不受会话调度器约束，也没有跨调用方的全局限额。
 - 任务时限包括 Git 检查和校验，但最终 Git 采证不随任务信号立即中止。若开始时已取消或超时，从采证开始算；若校验中才取消或超时，从收到信号算。整次采证有约 2 秒宽限，会话关闭可提前中断。命令清理、同步哈希还会耗时，不保证 2 秒内返回。采证失败会写入 `risks`（输出预算不足时可能省略）；空的 `changed_files` 不能证明没有改动。
 - Unix 使用有界进程组 TERM/KILL 清理，包括主进程退出后的后代及辅助 Git 命令；并行 Git 检查等待全部收敛，非零退出使证据无效。Windows 仅终止直接子进程。会话关闭/替换/树导航清理而非恢复任务，不影响其他会话的运行时。
 
 ## 设置与进度
 
-可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位或 manual 参数。运行默认项：派发深度 **1**、并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
+可选 UI 的 /worker_settings 或同进程能力 API 编辑配置。worker-settings.json 位于配置的 agent 目录。必须配置 normal/deep 两档模型路由，**没有可移植默认模型 ID**，无关键词推断、auto 档位或 manual 参数。运行默认项：并发 **3**、超时 **900000 ms**、输出 **65536 字节**。Thinking 原样使用 off/minimal/low/medium/high/xhigh/max，须模型支持；换模型不自动换 Thinking，也不静默降级。旧顶层 max 路由迁移，automaticDelegationEnabled 废弃项删除。
 
 原先的 `fast` 档已移除：任务里的 `preset: "fast"` 被拒绝；旧配置文件中的 `fast` 和 `overrides.*.fast` 在加载时删除并写回，设置保存接口则拒绝带 `fast` 的配置。
 
-在原生 `/worker_settings` → “模式覆盖” → 选择类型 → “停用”或“启用”，然后保存。也可以在 `worker-settings.json` 设置 `overrides.<mode>.enabled`（布尔值，默认 `true`）。例如顾问额度用完时，给现有的 `advisor` 对象加上 `"enabled": false`，保留原有模型和 Thinking。停用同时作用于 normal 和 deep；包含停用类型的新批次整批不启动，已接收的批次不受影响。
+在原生 `/worker_settings` → “模式覆盖” → 选择类型 → “停用”或“启用”，然后保存。也可以在 `worker-settings.json` 设置 `overrides.<mode>.enabled`（布尔值，默认 `true`）。例如规划模型额度用完时，给现有的 `planner` 对象加上 `"enabled": false`，保留原有模型和 Thinking。停用同时作用于 normal 和 deep；包含停用类型的新批次整批不启动，已接收的批次不受影响。
 
-可选 `overrides` 按 `mode × preset` 覆盖路由，例如让 `review + deep` 使用另一模型；未覆盖的组合沿用该 preset 的路由，不做字段级继承。工具参数不变，任务仍只填 `mode` 和 `preset`。
+可选 `overrides` 按 `mode × preset` 覆盖路由，例如让 `reviewer + deep` 使用另一模型；未覆盖的组合沿用该 preset 的路由，不做字段级继承。每个角色可为两档分别指定模型和 Thinking。
 
 配置文件是严格 JSON，下例注释仅作说明，实际文件不能带注释：
 
@@ -91,11 +87,9 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
   "preset": { "normal": "opus", "deep": "astra-high" },
   // 可选：按 mode × preset 覆盖；enabled 默认 true
   "overrides": {
-    "review": { "normal": "astra-medium", "deep": "astra-high" },
-    "advisor": { "enabled": false, "normal": "fable-medium", "deep": "fable-high" }
+    "reviewer": { "normal": "astra-medium", "deep": "astra-high" },
+    "planner": { "enabled": true, "normal": "fable-medium", "deep": "fable-high" }
   },
-  // 最大派发层级，省略时为 1；2 表示 主 → 子 → 孙
-  "maxDepth": 1,
   "maxConcurrentWorkers": 3,
   "defaultTimeoutMs": 900000,
   "maxOutputBytes": 65536
@@ -106,8 +100,10 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 直接指定路由和定义别名都可写 `provider/model:thinking`。只有最后一个冒号后的 off/minimal/low/medium/high/xhigh/max 才表示强度，例如 `provider/model:free:high` 中的 `:free` 属于模型 ID。也可以写成对象 `{ "model": "provider/model:high", "thinking": "medium" }`，原样保留模型 ID。
 
+**角色迁移**：旧配置的 `overrides` 按字段（`enabled`、`normal`、`deep`）分别取首个已设置的值，优先级为 `planner` > `advisor` > `scout`、`reviewer` > `review`。旧角色键和 `maxDepth` 均丢弃。
+
 兼容旧写法：`version: 2`、顶层 `normal`/`deep` 和 model/thinking 对象仍可加载；同一档位同时出现在顶层和 `preset` 中时报错。设置保存时写入上述新结构、不写 `version`，引用别名的路由保留别名。
-保存时停用类型的覆盖项只校验格式，启用时与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.review.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
+保存时停用类型的覆盖项只校验格式，启用时与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.reviewer.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
 
 所有路由均由 Pi 子进程（`pi --mode json --print`）执行，model 为模型注册表中的 `provider/id`。原先的外部 CLI 后端（codex/claude）已移除：旧配置中各路由的 `backend: "pi"` 在加载时删除并写回；其他 backend 值报错并保留原文件，需手动改为 Pi 模型并删除该字段；设置保存接口拒绝任何 `backend` 字段。
 
@@ -125,7 +121,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 初始和进度 `onUpdate`（`tool_execution_update.partialResult.details`）只推送轻量 `worker-ui` 卡片。`objective` 固定为 `""`，不含 `task.result`、`payload` 或 `controlErrors`。保留标题、状态（含已完成任务）、阶段、时间、模型与预设、用量及 `transcript` 引用。每个任务的 `activities` 为空或仅含最后一条；`label` 和 `detail` 先净化，再取首行，各最多 384 UTF-8 字节。示例：
 ~~~json
-{"kind":"worker-ui","batchId":"batch-1","originToolCallId":"call-1","revision":3,"snapshotAt":1730000001000,"startedAt":1730000000000,"limit":2,"total":1,"completed":0,"tasks":[{"index":0,"mode":"scout","title":"Project overview","objective":"","status":"running","requestedPreset":"normal","sessionMode":"fork","attempt":1,"phase":"Waiting for a slot","phaseCode":"waiting_slot","activities":[],"toolCalls":0,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":0,"turns":0},"transcript":{"version":1,"id":"11111111-1111-4111-8111-111111111111"}}]}
+{"kind":"worker-ui","batchId":"batch-1","originToolCallId":"call-1","revision":3,"snapshotAt":1730000001000,"startedAt":1730000000000,"limit":2,"total":1,"completed":0,"tasks":[{"index":0,"mode":"planner","title":"Project overview","objective":"","status":"running","requestedPreset":"normal","sessionMode":"fork","attempt":1,"phase":"Waiting for a slot","phaseCode":"waiting_slot","activities":[],"toolCalls":0,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":0,"turns":0},"transcript":{"version":1,"id":"11111111-1111-4111-8111-111111111111"}}]}
 ~~~
 
 `tool_execution_end.result.details`、历史 `toolResult.details`、`worker-snapshot-v1` 条目和会话 `lookup` 仍提供原有的净化快照（含任务正文、有界活动历史及可用的结果与控制错误）。不要用实时占位符清空已有详情。
@@ -140,19 +136,19 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 ~~~
 
 ~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
+{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
 ~~~
 
 解析 placeholder：config 为草稿，original 为已提交基线，models 给出精确 ID/Thinking 选项，error 可选。示例模型只是占位符，不是默认值。返回**整个配置的 JSON 字符串**，不加包装；config 可能带 `overrides`，响应省略该键时保留已有覆盖，带该键时以响应为准：
 ~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxDepth\":1,\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
+{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
 ~~~
 
 ~~~json
 {"type":"extension_ui_response","id":"settings-1","cancelled":true}
 ~~~
 
-RPC config 为展开后的格式：version=2，normal/deep 为 model/thinking 对象；引用别名的路由另带 `ref`（如 `"opus"`、`"astra-medium"`），config 另可带 `aliases`。响应保留它们即可在保存时保留别名，`ref` 须与展开后的 model/thinking 一致。除可选的 `overrides`、`aliases` 外，不接受示例以外的顶层字段。整数范围：并发 1–16、派发深度 1–3、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
+RPC config 为展开后的格式：version=2，normal/deep 为 model/thinking 对象；引用别名的路由另带 `ref`（如 `"opus"`、`"astra-medium"`），config 另可带 `aliases`。响应保留它们即可在保存时保留别名，`ref` 须与展开后的 model/thinking 一致。除可选的 `overrides`、`aliases` 外，不接受示例以外的顶层字段。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
 
 ### 只读记录 RPC
 

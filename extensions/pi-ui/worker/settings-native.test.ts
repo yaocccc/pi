@@ -29,7 +29,7 @@ test("settings UI keeps thinking on model changes and requires an explicit compa
 		ui: {
 			select: async (title: string, options: string[]) => {
 				assert.ok(step < choices.length, "unexpected settings loop");
-				assert.ok(options.every((option) => !option.includes("自动委派") && !option.startsWith("后端")));
+				assert.ok(options.every((option) => !option.includes("自动委派") && !option.includes("派发层级") && !option.startsWith("后端")));
 				if (title === "Normal Thinking") {
 					const levels = options.map((option) => option.slice(2));
 					assert.deepEqual(levels, thinkingMenus++ === 0 ? [...THINKING_LEVELS] : ["off"]);
@@ -64,6 +64,7 @@ test("settings UI adds a mode override only after an explicit edit and can clear
 		return { pending, notices, modelRegistry: context().modelRegistry, ui: {
 			select: async (title: string, options: string[]) => {
 				assert.ok(pending.length, `unexpected menu ${title}`);
+				if (title === "模式覆盖") assert.deepEqual(options.map((label) => label.split(" · ")[0]), ["planner", "executor", "reviewer", "返回"]);
 				const choice = pending.shift();
 				if (choice === undefined) return undefined;
 				const selected = options.find((option) => option.includes(choice));
@@ -77,47 +78,47 @@ test("settings UI adds a mode override only after an explicit edit and can clear
 	const run = (ui: any, config: any, save = (value: unknown) => saveWorkerSettings(ui, value, file)) => configureWorkerSettings(ui, config, save, () => ui.modelRegistry.getAvailable().map((model: any) => ({ id: `${model.provider}/${model.id}`, thinking: supportedThinking(model) })));
 
 	// Opening an inherited route and leaving creates nothing, so the draft stays clean.
-	const browse = ctx(["模式覆盖 · 无", "review · 继承预设", "Deep · 继承预设", "返回", "返回", "返回", "取消"]);
+	const browse = ctx(["模式覆盖 · 无", "reviewer · 继承预设", "Deep · 继承预设", "返回", "返回", "返回", "取消"]);
 	assert.equal(await run(browse, current), undefined);
 	assert.equal(browse.pending.length, 0);
 
 	// The new override starts from the preset route; "清除覆盖" is offered only for existing ones.
-	const add = ctx(["模式覆盖 · 无", "review · 继承预设", "Deep · 继承预设", "模型 · fixture/deep", "fixture/fast", "Thinking · high", "low", "返回", "Deep · fixture/fast · low", "返回", "返回", "review · 1 条覆盖", undefined, "返回", "模式覆盖 · 1 条", "返回", "保存并退出"]);
+	const add = ctx(["模式覆盖 · 无", "reviewer · 继承预设", "Deep · 继承预设", "模型 · fixture/deep", "fixture/fast", "Thinking · high", "low", "返回", "Deep · fixture/fast · low", "返回", "返回", "reviewer · 1 条覆盖", undefined, "返回", "模式覆盖 · 1 条", "返回", "保存并退出"]);
 	const saved = await run(add, current);
 	assert.equal(add.pending.length, 0);
-	assert.deepEqual(saved?.overrides, { review: { deep: { model: "fixture/fast", thinking: "low" } } });
+	assert.deepEqual(saved?.overrides, { reviewer: { deep: { model: "fixture/fast", thinking: "low" } } });
 	assert.deepEqual(saved?.deep, current.deep);
 	assert.equal("overrides" in current, false, "settings UI must not mutate input");
 	assertDisk(file, saved);
 
-	const disable = ctx(["模式覆盖 · 1 条", "review · 1 条覆盖", "停用 review", "返回", "review · 已停用", "返回", "返回", "保存并退出"]);
+	const disable = ctx(["模式覆盖 · 1 条", "reviewer · 1 条覆盖", "停用 reviewer", "返回", "reviewer · 已停用", "返回", "返回", "保存并退出"]);
 	const disabled = await run(disable, saved);
-	assert.deepEqual(disabled?.overrides?.review, { deep: saved?.overrides?.review?.deep, enabled: false });
+	assert.deepEqual(disabled?.overrides?.reviewer, { deep: saved?.overrides?.reviewer?.deep, enabled: false });
 	assertDisk(file, disabled);
-	const enable = ctx(["已停用：review", "review · 已停用", "启用 review", "返回", "返回", "保存并退出"]);
+	const enable = ctx(["已停用：reviewer", "reviewer · 已停用", "启用 reviewer", "返回", "返回", "保存并退出"]);
 	assert.deepEqual(await run(enable, disabled), saved);
-	const clearDisabled = ctx(["已停用：review", "review · 已停用", "Deep · fixture/fast", "清除覆盖", "返回", "返回", "保存并退出"]);
+	const clearDisabled = ctx(["已停用：reviewer", "reviewer · 已停用", "Deep · fixture/fast", "清除覆盖", "返回", "返回", "保存并退出"]);
 	const switchOnly = await run(clearDisabled, disabled);
-	assert.deepEqual(switchOnly?.overrides, { review: { enabled: false } });
-	const restore = ctx(["模式覆盖 · 已停用：review", "review · 已停用", "启用 review", "返回", "返回", "保存并退出"]);
+	assert.deepEqual(switchOnly?.overrides, { reviewer: { enabled: false } });
+	const restore = ctx(["模式覆盖 · 已停用：reviewer", "reviewer · 已停用", "启用 reviewer", "返回", "返回", "保存并退出"]);
 	assert.deepEqual(await run(restore, switchOnly), current);
 
 	// Clearing the last override removes the empty containers instead of persisting them.
-	const clear = ctx(["模式覆盖 · 1 条", "review · 1 条覆盖", "Deep · fixture/fast · low", "清除覆盖", "返回", "返回", "保存并退出"]);
+	const clear = ctx(["模式覆盖 · 1 条", "reviewer · 1 条覆盖", "Deep · fixture/fast · low", "清除覆盖", "返回", "返回", "保存并退出"]);
 	const cleared = await run(clear, saved);
 	assert.equal(clear.pending.length, 0);
 	assert.deepEqual(cleared, current);
 
 	// Capability errors name the mode and preset of the offending override.
 	const failing = ctx(["保存并退出", "取消"]);
-	await run(failing, saved, () => { throw Object.assign(new Error("x"), { data: { code: "model-unavailable", field: "overrides.review.deep", model: "fixture/gone" } }); });
-	assert.deepEqual(failing.notices, ["review · Deep 模型当前不可用：fixture/gone"]);
+	await run(failing, saved, () => { throw Object.assign(new Error("x"), { data: { code: "model-unavailable", field: "overrides.reviewer.deep", model: "fixture/gone" } }); });
+	assert.deepEqual(failing.notices, ["reviewer · Deep 模型当前不可用：fixture/gone"]);
 });
 
 test("settings UI switches fixed aliases for Thinking edits and drops refs after model changes", async (t) => {
 	const file = settingsFile(t);
 	const { version: _version, ...options } = DEFAULT_OPTIONS;
-	const current = parseSettings({ ...options, aliases: { n: "fixture/normal:high", "n-medium": "fixture/normal:medium", f: "fixture/fast:low" }, preset: { normal: "n", deep: "f" }, overrides: { review: { deep: "fixture/deep:high" } } });
+	const current = parseSettings({ ...options, aliases: { n: "fixture/normal:high", "n-medium": "fixture/normal:medium", f: "fixture/fast:low" }, preset: { normal: "n", deep: "f" }, overrides: { reviewer: { deep: "fixture/deep:high" } } });
 	assert.deepEqual(current.normal, { model: "fixture/normal", thinking: "high", ref: "n" });
 	const run = async (config: typeof current, choices: string[]) => {
 		const pending = [...choices];
@@ -137,13 +138,13 @@ test("settings UI switches fixed aliases for Thinking edits and drops refs after
 	const saved = await run(current, ["Normal · n = fixture/normal", "Thinking ·", "medium", "返回", "Deep · f = fixture/fast", "模型 ·", "fixture/normal", "返回", "保存并退出"]);
 	assert.deepEqual(saved.normal, { model: "fixture/normal", thinking: "medium", ref: "n-medium" });
 	assert.deepEqual(saved.deep, { model: "fixture/normal", thinking: "low" });
-	assert.deepEqual(saved.overrides, { review: { deep: { model: "fixture/deep", thinking: "high" } } });
+	assert.deepEqual(saved.overrides, { reviewer: { deep: { model: "fixture/deep", thinking: "high" } } });
 	assert.equal(current.normal.ref, "n", "settings UI must not mutate input");
 	assertDisk(file, saved);
 	const disk = JSON.parse(fs.readFileSync(file, "utf8"));
 	assert.deepEqual(disk.aliases, current.aliases);
 	assert.deepEqual(disk.preset, { normal: "n-medium", deep: "fixture/normal:low" });
-	assert.deepEqual(disk.overrides, { review: { deep: "fixture/deep:high" } });
+	assert.deepEqual(disk.overrides, { reviewer: { deep: "fixture/deep:high" } });
 	const restored = await run(saved, ["Normal · n-medium", "Thinking ·", "○ high", "返回", "保存并退出"]);
 	assert.deepEqual(restored.normal, current.normal);
 	assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).preset.normal, "n");

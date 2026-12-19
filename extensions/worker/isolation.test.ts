@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isFinishedPayload, until } from "./fixtures/helpers.ts";
 
 const fixture = fileURLToPath(new URL("./fixtures/parent.mjs", import.meta.url));
-const task = (objective = "hang") => ({ tasks: [{ mode: "scout", preset: "normal", sessionMode: "fork", objective }] });
+const task = (objective = "hang") => ({ tasks: [{ mode: "planner", preset: "normal", sessionMode: "fork", objective }] });
 function workspace() {
 	const cwd = mkdtempSync(join(tmpdir(), "worker-isolation-"));
 	execFileSync("git", ["init", "--quiet", cwd]);

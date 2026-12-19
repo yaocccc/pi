@@ -18,8 +18,8 @@ const adapter = join(root, "pi-ui/index.ts");
 
 for (const order of ["absent", "first", "last"]) test(`real loader: pi-ui ${order}`, async () => {
 	const events = createEventBus();
-	const oldDepth = process.env.PI_WORKER_DEPTH;
-	process.env.PI_WORKER_DEPTH = "0";
+	const oldMode = process.env.PI_WORKER_MODE;
+	delete process.env.PI_WORKER_MODE;
 	try {
 		const paths = order === "absent" ? capabilities : order === "first" ? [adapter, ...capabilities] : [...capabilities, adapter];
 		const result = await loadExtensions(paths, root, events);
@@ -48,7 +48,7 @@ for (const order of ["absent", "first", "last"]) test(`real loader: pi-ui ${orde
 		}
 	} finally {
 		events.clear();
-		if (oldDepth === undefined) delete process.env.PI_WORKER_DEPTH;
-		else process.env.PI_WORKER_DEPTH = oldDepth;
+		if (oldMode === undefined) delete process.env.PI_WORKER_MODE;
+		else process.env.PI_WORKER_MODE = oldMode;
 	}
 });

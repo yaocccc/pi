@@ -7,11 +7,11 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 自主委派边界清晰、可独立验收的任务，主 Agent 核验 diff 并交付。单次读取、简单查询或需持续反馈时直接做；不明先查。
 
-同目标、同权限的小检查合成一项；独立审查、不同权限不合并。独立任务同层并行。仅当需要继续拆分且未达 maxDepth 时设 `allowDelegation: true`；授权不强制派发。子任务不超父权限：只读不派 executor，normal 不派 deep。父 Worker 核验结果，如实上报失败或阻塞。
+同目标、同权限的小检查合成一项；独立审查、不同权限不合并。独立任务并行，仅主 Agent 可派发，Worker 不再派发。
 
 ## 会话与路由
 
-每项任务的 `sessionMode` 和 `preset` 均必填，不接受省略或 auto；由主 Agent 自主选择，用户明确指定时从其要求。
+每项任务的 `sessionMode` 和 `preset` 均必填，不接受 auto；主 Agent 自选，用户指定优先。
 
 - `new`：短契约和路径足以交接时首选，如独立搜索、局部修改、测试。
 - `fork`：依赖历史决策、排查过程时继承入队分支快照，不重复粘贴历史。
@@ -19,28 +19,29 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 `preset` 按难度选，不按文件数机械判断：
 
-- `normal`：搜索、机械修改、普通功能、Bug、重构、测试和常规 Review；不确定时选此档。
-- `deep`：根因不明、并发/一致性、资源生命周期、复杂架构或重要 Review。
+- `normal`：搜索、机械修改、普通功能、Bug、重构、测试和常规审查；不确定时选此档。
+- `deep`：根因不明、并发/一致性、资源生命周期、复杂架构或重要审查。
 
 ## 任务契约
 
 `mode` 决定职责，独立于 `preset`：
 
-- `scout`：只读调查。
-- `review`：只读审查，不顺手修复。
-- `advisor`：只读顾问，出实施方案或定疑难问题的根因与取舍；契约自带完整背景。主动使用，不等用户要求：多步骤、跨模块或有取舍的任务先出方案，根因不明或修复未果时让它分析；简单任务不必。
-- `executor`：唯一写模式，按契约执行（实现、修复、跑或补测试），须有非空 `allowedPaths`，只跑测试时也是。
+- `planner`：探索、调查、分析与设计。可只返回调研结果。多步骤、跨模块或有取舍的任务先出方案，根因不明或修复未果时让它分析。
+- `executor`：按契约实现、修复、跑或补测试，须有非空 `allowedPaths`，只跑测试时也是。
+- `reviewer`：独立审查、复现、验证并给建议，不顺手修复。
+
+Planner 和 Reviewer 可用全部基础工具（含 edit、write、bash），仅靠提示词严禁直接或间接修改项目工作区和 Git 状态，包括命令、脚本、构建或测试的副作用。可在项目外自建临时目录实验、测试、编译和复现，用后自行清理。
 
 `objective` 写清目标；按需给 `context`、`relevantFiles`，验证命令和返回要求写入 `acceptanceCriteria`。Worker 不自动加载 skills 或项目上下文文件；必要规范和命令须写入契约或指向具体文件，new 会话尤甚。
 
 - `allowedPaths`/`forbiddenPaths` 均相对 task.cwd：文件用精确路径（可为新文件），目录后代用 `dir/**`；裸目录和 `dir/` 会被拒绝，不存在的裸路径按精确文件处理。
-- guard 只拦截 edit/write，不是 bash 沙箱。
+- Executor 仅检查 edit/write 路径，bash 靠提示约束。
 
 ## 并行与生命周期
 
 每会话限一个未完成批次；并行任务放在同一 `tasks`（1–12 项），不多次启动或 Promise.all。第二次启动返回 `activeBatchId`，先续等或取消。启动/续等等待整批完成，不轮询；单项失败不取消兄弟任务。每轮结束前完成或取消所有批次。
 
-只读任务可互相并行，与写任务串行；写任务按 cwd、全部 allowedPaths 及解析后的符号链接保守判定冲突，forbiddenPaths 不缩小锁范围。内部别名不能越出规范化写范围；显式别名前缀可用，禁止项同时检查路径和真实目标。共享接口、生成文件或前后依赖即使文件不同也须顺序处理。
+工作区只读任务可互相并行，与写任务串行；写任务按 cwd、全部 allowedPaths 及解析后的符号链接保守判定冲突，forbiddenPaths 不缩小锁范围。内部别名不能越出规范化写范围；显式别名前缀可用，禁止项同时检查路径和真实目标。共享接口、生成文件或前后依赖即使文件不同也须顺序处理。
 
 任务在清理和结果校验结束前保留槽位与路径锁；锁不拦截主 Agent 的工具，勿改 Worker 锁定路径。期限固定；取消或中断活动调用须等清理完成，调用返回后中断无效。权限或范围变化须取消回收，再建新任务。
 
@@ -48,11 +49,11 @@ description: Use for Worker delegation, Normal/Deep routing, parallel task split
 
 ## 验收与返工
 
-主 Agent 直接验收小任务和普通任务，不默认追加 Review；定向修复只处理已确认问题，最终仍由主 Agent 验收。
+主 Agent 直接验收小任务和普通任务，不默认追加审查；定向修复只处理已确认问题，最终仍由主 Agent 验收。
 
-Review 须明确基线、范围、需求及规范来源；单 Worker 检查需求与工程双轴，高风险才拆分。副作用验证另行安排。
+审查须明确基线、范围、需求及规范来源；单 Worker 检查需求与工程双轴，高风险才拆分。需写项目时用 Executor。
 
-检查真实 diff、原有修改、验证与验收证据、blocker、越界及未解析输出。blocked/failed 不得当成功，Review completed 不等于实现通过。核实 finding 的依据、位置、触发条件、影响和归因，并检查覆盖限制。
+检查真实 diff、原有修改、验证与验收证据、blocker、越界及未解析输出。blocked/failed 不得当成功，Reviewer 的 completed 不等于实现通过。核实 finding 的依据、位置、触发条件、影响和归因，并检查覆盖限制。
 
 并行写任务的 `changed_files` 按声明范围归属；范围外改动来源不明，须检查整批 diff，不只信 Worker 报告。
 

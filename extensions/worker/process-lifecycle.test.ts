@@ -14,7 +14,7 @@ import type { ChildProgress, Route, RoutingConfig, WorkerTask, WorkerUiTask } fr
 const route: Route = { requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/local", provider: "fixture", thinking: "high", routeReason: [] };
 const fixture = fileURLToPath(new URL("./fixtures/child.mjs", import.meta.url));
 const launch = (owner: WorkerOwner, scenario: string, signal?: AbortSignal, timeout = 10_000, progress?: (progress: ChildProgress) => void) => runPiWorker(
-	{ mode: "scout", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", signal, timeout, 1, progress,
+	{ mode: "planner", preset: "normal", objective: "fixture", sessionMode: "new" }, route, process.cwd(), "fixture", "fixture", signal, timeout, 1, progress,
 	{ owner, invocation: { command: process.execPath, args: ["--experimental-transform-types", fixture, scenario] } },
 );
 
@@ -255,7 +255,7 @@ test("normal leader exit reaps resistant descendants before releasing ownership 
 				process.stdout.write(JSON.stringify(message)+"\\n", () => process.exit(0));
 			});
 		`;
-		const work = runPiWorker({ mode: "scout", preset: "normal", sessionMode: "new", objective: "descendants" }, route, process.cwd(), "fixture", "fixture", controller.signal, 8_000, 1, (progress) => {
+		const work = runPiWorker({ mode: "planner", preset: "normal", sessionMode: "new", objective: "descendants" }, route, process.cwd(), "fixture", "fixture", controller.signal, 8_000, 1, (progress) => {
 			if (pipes === "cancel" && progress.phase === "清理子进程") controller.abort();
 		}, {
 			owner, invocation: { command: process.execPath, args: ["-e", script] },
@@ -425,7 +425,7 @@ test("parallel Git checks wait for every command cleanup and reject failed evide
 test("preflight failures preserve category, routing metadata and result shape without launching a worker", async (t) => {
 	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "worker-preflight-"));
 	t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
-	const task: WorkerTask = { mode: "scout", sessionMode: "fork", objective: "inspect", preset: "normal" };
+	const task: WorkerTask = { mode: "planner", sessionMode: "fork", objective: "inspect", preset: "normal" };
 	const preset = { model: "fixture/model", thinking: "high" as const };
 	const config: RoutingConfig = { ...DEFAULT_OPTIONS, normal: preset, deep: preset };
 	for (const available of [false, true]) {

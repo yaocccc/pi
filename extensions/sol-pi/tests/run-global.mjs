@@ -50,7 +50,7 @@ try {
   // Do not forward provider keys, live-session markers or NODE_OPTIONS.
   const home = join(dir, "home"), agent = join(dir, "agent");
   await Promise.all([mkdir(home), mkdir(agent)]);
-  const env = { HOME: home, USERPROFILE: home, PI_WORKER_DEPTH: "0", PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" };
+  const env = { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agent, PI_OFFLINE: "1" };
   for (const key of ["PATH", "SystemRoot", "SYSTEMROOT", "COMSPEC", "PATHEXT", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "TERM", "CI"]) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
   }

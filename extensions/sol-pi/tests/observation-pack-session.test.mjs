@@ -207,9 +207,9 @@ test("real SDK in-memory sessions isolate archives; Worker flag still disables O
   a.core.setResponses([fauxAssistantMessage("stored")]);
   await a.run();
   const id = createObservation(message, a.root).id;
-  const old = process.env.PI_WORKER_DEPTH;
+  const old = process.env.PI_WORKER_MODE;
   try {
-    process.env.PI_WORKER_DEPTH = "1"; // Exercise eligibility only; no Worker is started.
+    process.env.PI_WORKER_MODE = "executor"; // Exercise eligibility only; no Worker is started.
     const b = await setup(t);
     assert.notEqual(b.root, a.root);
     assert.ok(!b.session.getActiveToolNames().includes("update_plan"));
@@ -228,7 +228,7 @@ test("real SDK in-memory sessions isolate archives; Worker flag still disables O
     assert.equal(b.manager.getBranch().filter(e => e.type === "compaction").length, 0);
     assert.equal(a.manager.getBranch().filter(e => e.type === "compaction").length, 0);
   } finally {
-    if (old === undefined) delete process.env.PI_WORKER_DEPTH;
-    else process.env.PI_WORKER_DEPTH = old;
+    if (old === undefined) delete process.env.PI_WORKER_MODE;
+    else process.env.PI_WORKER_MODE = old;
   }
 });

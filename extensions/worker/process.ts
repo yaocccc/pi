@@ -12,8 +12,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildTaskPrompt, workerPromptBody } from "./prompt.ts";
-import { DEFAULT_OPTIONS, resolveRoute, resolveTaskCwd } from "./config.ts";
-import { ancestorPolicyEnv, WORKER_ALLOWED_PATHS_ENV, WORKER_CWD_ENV, WORKER_DELEGATION_ENV, WORKER_FORBIDDEN_PATHS_ENV, WORKER_MODE_ENV, WORKER_PRESET_ENV } from "./guard.ts";
+import { resolveRoute, resolveTaskCwd } from "./config.ts";
+import { WORKER_ALLOWED_PATHS_ENV, WORKER_CWD_ENV, WORKER_FORBIDDEN_PATHS_ENV, WORKER_MODE_ENV } from "./guard.ts";
 import { attributeChangedFiles, changedSince, concurrentAttributionRisk, killProcessTree, processGroupActive, snapshotWorkspace } from "./security.ts";
 import type { ChildProgress, ChildResult, Route, RoutingConfig, WorkerPhaseCode, WorkerTask, WorkerUiActivity, WorkerUiActivityStatus, WorkerUiTask, WorkspaceSnapshot } from "./types";
 import { appendUiActivity, sanitizeUiText } from "./data.ts";
@@ -103,12 +103,6 @@ export function extractText(message: any): string {
 	return message.content.filter((item: any) => item?.type === "text" && typeof item.text === "string").map((item: any) => item.text).join("\n");
 }
 
-export function currentWorkerDepth(): number {
-	const depth = Number(process.env.PI_WORKER_DEPTH || "0");
-	// Malformed depth must not be treated as an unrestricted primary session.
-	return Number.isSafeInteger(depth) && depth >= 0 ? depth : Infinity;
-}
-
 export async function runPiWorker(
 	task: WorkerTask,
 	route: Route,
@@ -119,11 +113,8 @@ export async function runPiWorker(
 	timeoutMs: number,
 	concurrencyLimit: number,
 	onProgress?: (progress: ChildProgress) => void,
-	control?: { maxDepth?: number; invocation?: { command: string; args: string[] }; managedTimeout?: boolean; owner?: WorkerOwner; sessionSnapshot?: WorkerSessionSnapshot; transcriptRoot?: string },
+	control?: { invocation?: { command: string; args: string[] }; managedTimeout?: boolean; owner?: WorkerOwner; sessionSnapshot?: WorkerSessionSnapshot; transcriptRoot?: string },
 ): Promise<ChildResult> {
-	const depth = currentWorkerDepth();
-	const maxDepth = control?.maxDepth ?? DEFAULT_OPTIONS.maxDepth;
-	if (depth >= maxDepth) throw new Error(`Worker 已达到 maxDepth=${maxDepth}`);
 	const owner = control?.owner ?? defaultOwner;
 	const activities: WorkerUiActivity[] = [];
 	let transcript: WorkerTranscriptWriter | undefined;
@@ -167,8 +158,9 @@ export async function runPiWorker(
 		await fs.promises.writeFile(systemPath, systemPrompt, { encoding: "utf8", mode: 0o600 });
 		const cacheHint = task.sessionMode === "fork" ? control?.sessionSnapshot?.cacheHint : undefined;
 		const sessionArgs = await workerSessionArgs(task, cwd, tempDir, control?.sessionSnapshot);
-		const entry = fileURLToPath(new URL(task.allowDelegation && depth + 1 < maxDepth ? "./index.ts" : "./guard-entry.ts", import.meta.url));
-		const invocation = control?.invocation ?? getPiInvocation(["--mode", "json", "--print", ...sessionArgs, "-e", entry, "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt]);
+		const entry = fileURLToPath(new URL("./guard-entry.ts", import.meta.url));
+		const toolArgs = task.mode === "executor" ? [] : ["--tools", "+read,+edit,+write,+bash,+grep,+find,+ls"];
+		const invocation = control?.invocation ?? getPiInvocation(["--mode", "json", "--print", ...sessionArgs, "-e", entry, ...toolArgs, "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt]);
 		const deadline = Date.now() + timeoutMs;
 		try {
 			release = await acquireSlot(concurrencyLimit, signal, timeoutMs, owner);
@@ -205,23 +197,19 @@ export async function runPiWorker(
 			const child = spawn(invocation.command, invocation.args, {
 				cwd,
 				shell: false,
-				// Keep the subtree in the first Worker's process group for root cancellation.
-				detached: depth === 0 && process.platform !== "win32",
+				detached: process.platform !== "win32",
 				stdio: ["ignore", "pipe", "pipe"],
 				env: {
-					...process.env,
-					...ancestorPolicyEnv(),
+					...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("PI_WORKER_"))),
 					[FORK_CACHE_ENV]: cacheHint?.modelId === route.modelId ? JSON.stringify(cacheHint) : undefined,
-					PI_WORKER_DEPTH: String(depth + 1),
 					PI_SKIP_VERSION_CHECK: "1",
-					[WORKER_DELEGATION_ENV]: task.allowDelegation ? "1" : "0",
-					[WORKER_PRESET_ENV]: task.preset,
 					[WORKER_MODE_ENV]: task.mode,
-					[WORKER_CWD_ENV]: cwd,
-					[WORKER_ALLOWED_PATHS_ENV]: JSON.stringify(task.allowedPaths ?? []),
-					[WORKER_FORBIDDEN_PATHS_ENV]: JSON.stringify(task.forbiddenPaths ?? []),
+					...(task.mode === "executor" && {
+						[WORKER_CWD_ENV]: cwd,
+						[WORKER_ALLOWED_PATHS_ENV]: JSON.stringify(task.allowedPaths ?? []),
+						[WORKER_FORBIDDEN_PATHS_ENV]: JSON.stringify(task.forbiddenPaths ?? []),
+					}),
 				},
-
 			});
 			owner.children.add(child);
 			exitOwners.add(owner);
@@ -248,7 +236,7 @@ export async function runPiWorker(
 				resolve({ transcript: transcript ? { ...transcript.descriptor } : undefined, exitCode, stderr: stderr.slice(-16_384), assistantText, actualProvider, actualModel, stopReason, errorMessage, termination: diagnostic, aborted, timedOut, truncated, ...snapshot() });
 			};
 			// Windows retains the existing direct-child-only termination limitation.
-			const groupMayBeActive = () => depth === 0 && process.platform !== "win32" && child.pid && processGroupActive(child.pid) !== false;
+			const groupMayBeActive = () => process.platform !== "win32" && child.pid && processGroupActive(child.pid) !== false;
 			const checkClosedGroup = () => {
 				if (settled || closedCode === undefined) return;
 				if (!groupMayBeActive()) return finish(closedCode);
@@ -350,9 +338,12 @@ export async function runPiWorker(
 			});
 		});
 	} finally {
-		transcript?.finish("failed");
-		release?.();
-		await fs.promises.rm(tempDir, { recursive: true, force: true });
+		try {
+			transcript?.finish("failed");
+		} finally {
+			release?.();
+			await fs.promises.rm(tempDir, { recursive: true, force: true });
+		}
 	}
 }
 
@@ -451,7 +442,7 @@ export async function executeTask(task: WorkerTask, config: RoutingConfig, warni
 		config.defaultTimeoutMs,
 		config.maxConcurrentWorkers,
 		(progress) => report({ phase: progress.phase, phaseCode: progress.phaseCode, activities: progress.activities, toolCalls: progress.toolCalls, usage: progress.usage, transcript: progress.transcript }),
-		{ managedTimeout, owner, sessionSnapshot, maxDepth: config.maxDepth },
+		{ managedTimeout, owner, sessionSnapshot },
 	);
 	report({ phase: "校验结果与修改范围", phaseCode: "validating", activities: child.activities, toolCalls: child.toolCalls, usage: child.usage, transcript: child.transcript });
 	const parsed = parseStructuredResult(child.assistantText);

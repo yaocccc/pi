@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import type { WorkerMode, WorkerTask, WorkspaceSnapshot } from "./types.ts";
 
 export function workerPromptBody(mode: WorkerMode): string {
-	return ["worker", mode].map((name) => {
+	const parts = mode === "executor" ? ["worker", mode] : ["worker", "investigation", mode];
+	return parts.map((name) => {
 		const promptPath = fileURLToPath(new URL(`./agents/${name}.md`, import.meta.url));
 		if (!fs.existsSync(promptPath)) throw new Error(`缺少 Worker Prompt: ${promptPath}`);
 		return parseFrontmatter<Record<string, string>>(fs.readFileSync(promptPath, "utf8")).body.trim();
@@ -20,19 +21,6 @@ const RESULT_FORMAT = JSON.stringify({
 	findings: [], risks: [], out_of_scope: [], recommended_next_action: [],
 });
 
-/** Injected only into nested Workers that were granted further delegation. */
-export function delegationPrompt(depth: number, maxDepth: number, mode?: string, preset?: string): string {
-	const last = depth + 1 >= maxDepth;
-	return [
-		`Worker delegation: you are level ${depth} of maxDepth ${maxDepth} and may delegate, but do simple work yourself; put parallel tasks in one batch.`,
-		`Children cannot exceed your authority: preset at most ${preset ?? "your own"}${mode === "executor" ? ", writes only inside your allowedPaths and outside your forbiddenPaths" : ", read-only modes only (no executor)"}.`,
-		last
-			? "Children are the last level: omit allowDelegation or set it false; true rejects the whole batch."
-			: "Set allowDelegation only when a child must coordinate its own independent subtasks.",
-		"You own the result: verify child output and report failed or blocked children truthfully, never as success.",
-	].join("\n");
-}
-
 /** Only send task context; route metadata and Git-derived changed_files are host-owned. */
 export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | null): string {
 	const existing = before ? Array.from(before.statusPaths, item =>
@@ -45,7 +33,6 @@ export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | nu
 		allowedPaths: task.allowedPaths ?? [],
 	};
 	if (task.context) contract.context = task.context;
-	if (task.allowDelegation) contract.allowDelegation = true;
 	for (const key of ["relevantFiles", "forbiddenPaths", "acceptanceCriteria"] as const) {
 		if (task[key]?.length) contract[key] = task[key];
 	}
