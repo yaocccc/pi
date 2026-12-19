@@ -159,8 +159,7 @@ export async function runPiWorker(
 		const cacheHint = task.sessionMode === "fork" ? control?.sessionSnapshot?.cacheHint : undefined;
 		const sessionArgs = await workerSessionArgs(task, cwd, tempDir, control?.sessionSnapshot);
 		const entry = fileURLToPath(new URL("./guard-entry.ts", import.meta.url));
-		const toolArgs = task.mode === "executor" ? [] : ["--tools", "+read,+edit,+write,+bash,+grep,+find,+ls"];
-		const invocation = control?.invocation ?? getPiInvocation(["--mode", "json", "--print", ...sessionArgs, "-e", entry, ...toolArgs, "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt]);
+		const invocation = control?.invocation ?? getPiInvocation(["--mode", "json", "--print", ...sessionArgs, "-e", entry, "--tools", "+read,+edit,+write,+bash,+grep,+find,+ls", "--no-skills", "--no-context-files", "--model", route.modelId, "--thinking", route.thinking, "--append-system-prompt", systemPath, prompt]);
 		const deadline = Date.now() + timeoutMs;
 		try {
 			release = await acquireSlot(concurrencyLimit, signal, timeoutMs, owner);

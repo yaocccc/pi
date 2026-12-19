@@ -91,6 +91,8 @@ function normalizeConfig(raw: unknown) {
 		migrate = true;
 	}
 	if (migrateRoutes(expanded)) migrate = true;
+	const override = invalidOverride(expanded.overrides);
+	if (override) throw new Error(`worker-settings.json 无效的 ${override}`);
 	if (migrateLegacySettings(expanded)) migrate = true;
 	const config = { ...DEFAULT_OPTIONS, ...expanded } as RoutingConfig;
 	for (const field of optionFields) {
@@ -107,8 +109,6 @@ function normalizeConfig(raw: unknown) {
 			migrate = true;
 		}
 	}
-	const override = invalidOverride(config.overrides);
-	if (override) throw new Error(`worker-settings.json 无效的 ${override}`);
 	return { config, migrate };
 }
 

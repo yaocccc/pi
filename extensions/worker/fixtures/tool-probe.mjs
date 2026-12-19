@@ -38,6 +38,15 @@ try {
 	assert.equal(write.isError, false, JSON.stringify(write.result));
 	const edit = await call("edit", { path: file, edits: [{ oldText: "hello", newText: "done" }] });
 	assert.equal(edit.isError, false, JSON.stringify(edit.result));
+	if (process.env.PI_WORKER_MODE === "executor") {
+		for (const blocked of [
+			await call("write", { path: "outside.txt", content: "blocked" }),
+			await call("edit", { path: "outside.txt", edits: [{ oldText: "hello", newText: "blocked" }] }),
+		]) {
+			assert.equal(blocked.isError, true);
+			assert.match(JSON.stringify(blocked.result), /allowedPaths/);
+		}
+	}
 	console.log(JSON.stringify({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "ok" }] } }));
 } finally {
 	session.dispose();

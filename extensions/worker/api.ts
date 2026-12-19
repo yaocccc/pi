@@ -123,7 +123,7 @@ export function expandSettings(input: unknown): Record<string, unknown> {
 // Fill gaps in this order: explicit current fields win, then advisor, then scout.
 export const LEGACY_MODES = { advisor: "planner", scout: "planner", review: "reviewer" } as const;
 
-/** Migrate the expanded copy only. Leave malformed entries for invalidOverride. */
+/** Merge only after validating each source role, including fields that will be shadowed. */
 export function migrateLegacySettings(value: Record<string, unknown>): boolean {
 	let changed = Object.hasOwn(value, "maxDepth");
 	delete value.maxDepth;
@@ -146,7 +146,7 @@ export function invalidOverride(overrides: unknown): string | undefined {
 	if (overrides === undefined) return undefined;
 	if (!object(overrides)) return "overrides";
 	for (const [mode, routes] of Object.entries(overrides)) {
-		if (!(MODES as readonly string[]).includes(mode) || !object(routes)) return `overrides.${mode}`;
+		if (!object(routes) || (!(MODES as readonly string[]).includes(mode) && !Object.hasOwn(LEGACY_MODES, mode))) return `overrides.${mode}`;
 		for (const [preset, route] of Object.entries(routes)) {
 			if (preset === "enabled" && typeof route === "boolean") continue;
 			if (!(PRESETS as readonly string[]).includes(preset) || !validRoute(route)) return `overrides.${mode}.${preset}`;
@@ -175,6 +175,8 @@ export function routeEntries(config: RoutingConfig, { enabledOnly = false } = {}
 /** Unlike legacy config loading, interactive saves reject rather than clamp/coerce input. */
 export function parseSettings(input: unknown): RoutingConfig {
 	const value: Record<string, unknown> = { version: 2, ...expandSettings(input) };
+	const override = invalidOverride(value.overrides);
+	if (override) fail({ code: "invalid-config", field: override });
 	migrateLegacySettings(value);
 	const fields = ["version", ...PRESETS, ...Object.keys(SETTING_LIMITS)];
 	if (fields.some((field) => !Object.hasOwn(value, field)) || Object.keys(value).some((key) => key !== "overrides" && key !== "aliases" && !fields.includes(key)) || value.version !== 2) {
@@ -187,8 +189,6 @@ export function parseSettings(input: unknown): RoutingConfig {
 	for (const preset of PRESETS) {
 		if (!validRoute(value[preset])) fail({ code: "invalid-config", field: preset });
 	}
-	const override = invalidOverride(value.overrides);
-	if (override) fail({ code: "invalid-config", field: override });
 	return value as RoutingConfig;
 }
 

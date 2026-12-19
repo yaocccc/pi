@@ -364,6 +364,22 @@ test("expanded migration drops obsolete depth, preserves refs and rejects unknow
 	}
 });
 
+test("role migration rejects invalid fields even when a higher priority role would replace them", (t) => {
+	const file = settingsFile(t);
+	for (const [overrides, field] of [
+		[{ scout: { enabled: "false" }, advisor: { enabled: true } }, "overrides.scout.enabled"],
+		[{ advisor: { normal: {} }, planner: { normal: settings().normal } }, "overrides.advisor.normal"],
+		[{ review: { deep: { ...settings().deep, thinking: "invalid" } }, reviewer: { deep: settings().deep } }, "overrides.review.deep"],
+	] as const) {
+		const raw = { ...settings(), overrides };
+		const text = JSON.stringify(raw);
+		fs.writeFileSync(file, text);
+		assert.throws(() => loadRoutingConfig(), { message: `worker-settings.json 无效的 ${field}` });
+		assert.equal(fs.readFileSync(file, "utf8"), text);
+		assert.throws(() => parseSettings(raw), (error: any) => error.data.code === "invalid-config" && error.data.field === field);
+	}
+});
+
 test("invalid settings remain untouched rather than persisting defaults", (t) => {
 	const file = settingsFile(t);
 	for (const text of ["{", "null", "[]", "42", '"text"', "{}", JSON.stringify({ normal: settings().normal })]) {

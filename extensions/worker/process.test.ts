@@ -34,8 +34,8 @@ test("child invocation explicitly loads the module-local guard independently of 
 	assert.ok(report.args.includes("--no-session"));
 });
 
-for (const [mode, sessionMode] of [["planner", "new"], ["reviewer", "fork"]] as const) {
-	test(`${mode} Pi CLI enables all basic tools without the Worker tool`, async (t) => {
+for (const [mode, sessionMode] of [["planner", "new"], ["planner", "fork"], ["executor", "fork"], ["reviewer", "fork"]] as const) {
+	test(`${mode}/${sessionMode} Pi CLI enables all basic tools without the Worker tool`, async (t) => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "worker-tools-"));
 		const originalArgv = process.argv[1];
 		process.argv[1] = fileURLToPath(new URL("./fixtures/tool-probe.mjs", import.meta.url));
@@ -43,7 +43,7 @@ for (const [mode, sessionMode] of [["planner", "new"], ["reviewer", "fork"]] as 
 		const manager = SessionManager.inMemory(root);
 		manager.appendMessage({ role: "system", content: "restricted loadout", timestamp: Date.now(), toolsAdded: [createReadTool(root), createBashTool(root)] });
 		const child = await runPiWorker(
-			{ mode, preset: "normal", sessionMode, objective: "probe" },
+			{ mode, preset: "normal", sessionMode, objective: "probe", allowedPaths: mode === "executor" ? ["sub/**"] : undefined },
 			{ requestedPreset: "normal", resolvedPreset: "normal", modelId: "fixture/probe", provider: "fixture", thinking: "off", routeReason: [] },
 			root, "system", "prompt", undefined, 15_000, 1, undefined,
 			{ owner: createWorkerOwner(), transcriptRoot: path.join(root, "recordings"), sessionSnapshot: captureWorkerSession(manager) },
