@@ -187,7 +187,7 @@ test("original Pi card receives progress until completion and continuations rema
 		assert.equal(details.tasks[0].status, "running");
 		assert.ok(h.usage.length > 0);
 		const invalid = { batchId: details.batchId, cancel: false };
-		await assert.rejects(tool.execute("invalid", invalid, undefined, undefined, h.ctx), /参数错误/);
+		await assert.rejects(tool.execute("invalid", invalid, undefined, undefined, h.ctx), /Invalid worker input/);
 		await until(() => /控制错误/.test(stripTerminalSequences(row.render(160).join("\n"))));
 		const hidden = new Component("worker", "invalid", invalid, {}, tool, { requestRender() {} }, process.cwd());
 		hidden.updateResult({ content: [{ type: "text", text: "参数错误" }], isError: true }, false);

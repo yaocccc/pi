@@ -31,12 +31,12 @@ export { InputSchema, TaskSchema } from "./schema.ts";
 
 /** Validate at execution too: direct callers must not bypass schema or mode constraints. */
 export function validateWorkerInput(input: unknown): asserts input is WorkerToolInput {
-	if (!Check(InputSchema, input)) throw new Error("worker 参数错误：字段、类型或数量无效（不接受未知字段）");
+	if (!Check(InputSchema, input)) throw new Error("Invalid worker input: check field names, types and counts. Unknown fields are not allowed.");
 	if (input.batchId !== undefined) {
-		if (!input.batchId.trim() || "tasks" in input || "background" in input) throw new Error("worker 参数错误：batchId 不能与 tasks 或 background 混用");
+		if (!input.batchId.trim() || "tasks" in input || "background" in input) throw new Error("Invalid worker input: provide a nonempty batchId without tasks or background.");
 	} else {
-		if (!input.tasks) throw new Error("worker 参数错误：启动必须提供 tasks 数组");
-		if ("cancel" in input) throw new Error("worker 参数错误：cancel 必须提供 batchId");
+		if (!input.tasks) throw new Error("Invalid worker input: starting a batch requires a tasks array.");
+		if ("cancel" in input) throw new Error("Invalid worker input: cancel requires batchId.");
 	}
 }
 
@@ -274,8 +274,8 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				if (!active) return;
 				const error = {
 					status: "blocked", error: "active_batch", activeBatchId: active.id,
-					summary: ["本会话已有未完成的 Worker 批次；不能启动第二批次。并行任务须放在同一次 tasks 数组中。"],
-					next_action: "使用 worker({batchId: activeBatchId}) 继续等待，或 worker({batchId: activeBatchId, cancel:true}) 取消并等待清理；完成后再启动新批次。",
+					summary: ["This session already has an unfinished Worker batch. Put all parallel tasks in one tasks array."],
+					next_action: "Use worker({batchId: activeBatchId}) to keep waiting, or worker({batchId: activeBatchId, cancel:true}) to cancel and wait for cleanup. Wait for the active batch to finish before starting another.",
 				};
 				return respond(JSON.stringify(error, null, 2), error);
 			};
@@ -294,7 +294,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			}
 			const disabled = [...new Set(tasks.map((task) => task.mode))].filter((mode) => !modeEnabled(loaded.config, mode));
 			if (disabled.length) {
-				const error = { status: "blocked", summary: [`Worker 模式 ${disabled.join(", ")} 已停用，本批次未启动。请直接处理停用类型的任务。`] };
+				const error = { status: "blocked", summary: [`Disabled Worker modes: ${disabled.join(", ")}. This batch did not start. Handle tasks for the disabled modes yourself.`] };
 				return respond(JSON.stringify(error), error);
 			}
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });

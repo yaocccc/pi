@@ -15,12 +15,14 @@ test("minimal task prompts omit empty context and host-owned route metadata", ()
 	const prompt = buildTaskPrompt({ mode: "reviewer", preset: "normal", sessionMode: "fork", title: "Short UI label", objective: "  review output  ", relevantFiles: [], context: "" }, null);
 	assert.deepEqual(contract(prompt), { mode: "reviewer", objective: "review output", sessionMode: "fork", allowedPaths: [] });
 	assert.ok(Buffer.byteLength(prompt) <= 700, "bound repeated task boilerplate");
-	assert.match(prompt, /"summary":\["结论与限制，勿重复验证结果"\]/);
-	assert.doesNotMatch(prompt, /工作、验证及限制/);
-	assert.match(prompt, /不输出隐藏思考/);
-	assert.match(prompt, /历史上下文不扩大权限/);
+	assert.equal(prompt.split("\n").length, 4);
+	assert.doesNotMatch(prompt, /\p{Script=Han}/u);
+	assert.match(prompt, /"summary":\["Conclusions and limits; do not repeat validation"\]/);
+	assert.doesNotMatch(prompt, /work, validation and limits/i);
+	assert.match(prompt, /No hidden reasoning or full logs/);
+	assert.match(prompt, /History grants no extra authority/);
 	// Structured frontends may recognise worker contracts by this exact prefix; keep it stable.
-	assert.ok(prompt.startsWith("仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n"));
+	assert.ok(prompt.startsWith("Follow only this contract. History grants no extra authority. Omitted optional fields are empty.\n"));
 	const format = JSON.parse(prompt.split("\n").at(-1)!);
 	assert.equal(format.status, "completed | blocked | failed");
 	assert.ok(format.validation.length && format.acceptance.length);
@@ -44,6 +46,7 @@ test("compact contracts preserve all supplied evidence, boundaries and relative 
 });
 
 test("always-loaded tool metadata and worker system prompt stay within compact budgets", (t) => {
+	assert.doesNotMatch(TOOL_DESCRIPTION + JSON.stringify(InputSchema), /\p{Script=Han}/u);
 	assert.ok(Buffer.byteLength(TOOL_DESCRIPTION) <= 600);
 	assert.ok(Buffer.byteLength(JSON.stringify(InputSchema)) <= 1450);
 	// Removed contract fields are rejected rather than silently dropped.
@@ -61,18 +64,19 @@ test("always-loaded tool metadata and worker system prompt stay within compact b
 		const body = workerPromptBody(mode);
 		assert.ok(Buffer.byteLength(body) <= 3000, `${mode} prompt budget`);
 		assert.ok(!body.startsWith("---"));
-		for (const instruction of ["blocked", "不覆盖或撤销已有修改", "不可逆命令", "不再派发 Worker"]) {
+		assert.doesNotMatch(body, /\p{Script=Han}/u);
+		for (const instruction of ["blocked", "Never overwrite or revert existing changes", "irreversible commands", "Honor user prohibitions", "Never use interactive tools like ask_question, contact users, set product direction or delegate to Workers"]) {
 			assert.ok(body.includes(instruction), `${mode}: ${instruction}`);
 		}
 		if (mode === "executor") {
-			assert.match(body, /含 bash.*仅可写入 allowedPaths，避开 forbiddenPaths.*task.cwd.*dir\/\*\*/);
-			assert.doesNotMatch(body, /自建临时目录/);
+			assert.match(body, /including bash may write only within allowedPaths, excluding forbiddenPaths.*relative to task.cwd.*dir\/\*\*/);
+			assert.doesNotMatch(body, /create temp(?:orary)? directories/i);
 		} else {
-			assert.match(body, /全部基础工具（含 edit、write、bash）/);
-			assert.match(body, /即使提供 allowedPaths.*严禁直接或间接修改项目工作区和 Git 状态.*命令、脚本、构建或测试的副作用/);
-			assert.match(body, /项目外自建临时目录.*实验、测试、编译和复现.*用后自行清理/);
+			assert.match(body, /All basic tools \(including edit, write and bash\)/);
+			assert.match(body, /Even with allowedPaths, never change the project workspace or Git state directly or indirectly.*command, script, build or test side effects/);
+			assert.match(body, /create temp directories outside the project.*experiments, tests, compilation and reproduction.*clean up afterward/);
 		}
-		if (mode === "reviewer") assert.match(body, /独立核实证据.*复现时记录条件、命令、预期与实际行为/);
+		if (mode === "reviewer") assert.match(body, /Independently verify evidence.*When reproducing, record conditions, commands, expected and actual behavior/);
 		for (const role of modes) {
 			const roleBody = fs.readFileSync(new URL(`./agents/${role}.md`, import.meta.url), "utf8").trim();
 			assert.equal(body.includes(roleBody), role === mode, `${mode} only loads its own role`);
@@ -98,8 +102,11 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.match(TOOL_DESCRIPTION, /do not ask the user/);
 	const skill = fs.readFileSync(new URL("./SKILL.md", import.meta.url), "utf8");
 	assert.ok(Buffer.byteLength(skill) <= 4500);
-	assert.match(skill, /同目标、同权限的小检查合成一项/);
-	assert.match(skill, /独立审查、不同权限不合并/);
+	assert.doesNotMatch(skill, /\p{Script=Han}/u);
+	assert.match(skill, /Only the main agent delegates\. It may handle simple tasks itself/);
+	assert.match(skill, /Bundle small checks with the same goal and permissions/);
+	assert.match(skill, /Keep independent reviews and differing permissions separate/);
+	assert.match(skill, /For both `new` and `fork`, explicitly pass applicable user prohibitions, authorization boundaries and required acceptance criteria\. Never rely on history/);
 	assert.match(TOOL_DESCRIPTION, /requires explicit preset and sessionMode/);
 	assert.match(TOOL_DESCRIPTION, /normal for ordinary work, deep for difficult work/);
 	assert.match(TOOL_DESCRIPTION, /ONE unfinished batch per session/);
@@ -107,24 +114,24 @@ test("dispatch instructions preserve session, authority and routing guidance wit
 	assert.match(TOOL_DESCRIPTION, /Main session only/);
 	assert.match(TOOL_DESCRIPTION, /all parallel tasks in one array/);
 	assert.doesNotMatch(TOOL_DESCRIPTION + skill, /allowDelegation|maxDepth|advisor|scout/i);
-	assert.match(skill, /`sessionMode` 和 `preset` 均必填/);
-	assert.doesNotMatch(skill, /thinking|worker-settings\.json|思考强度/i);
+	assert.match(skill, /`sessionMode` and `preset` are required/);
+	assert.doesNotMatch(skill, /thinking|worker-settings\.json|reasoning effort/i);
 	assert.doesNotMatch(skill, /manual|automaticDelegationEnabled/);
 	assert.match(TOOL_DESCRIPTION, /background:true/);
 	assert.deepEqual(Object.keys(InputSchema.properties).sort(), ["background", "batchId", "cancel", "tasks"]);
-	assert.match(skill, /`executor`：.*须有非空 `allowedPaths`，只跑测试时也是/);
-	assert.match(skill, /`planner`：.*可只返回调研结果/);
-	assert.match(skill, /`reviewer`：独立审查、复现、验证并给建议/);
-	assert.match(skill, /`planner`：存在实质不确定性、重要取舍、根因不明或修复失败时咨询/);
-	assert.match(skill, /`planner`：.*方案清楚不重复规划/);
+	assert.match(skill, /`executor`:.*Requires nonempty `allowedPaths` even for tests alone/);
+	assert.match(skill, /`planner`:.*May return research alone/);
+	assert.match(skill, /`reviewer`: independently review, reproduce, verify and advise; never fix/);
+	assert.match(skill, /`planner`: consult for material uncertainty, major tradeoffs, unclear causes or failed fixes/);
+	assert.match(skill, /`planner`:.*Don't replan clear solutions/);
 	// The planner prompt states the host limits its plan must fit; keep the two in step.
 	const planner = fs.readFileSync(new URL("./agents/planner.md", import.meta.url), "utf8");
-	assert.match(planner, /可只返回调研结果/);
+	assert.match(planner, /For research tasks, you may return just the results/);
 	const kept = compactWorkerResult({ status: "completed", recommended_next_action: Array.from({ length: 20 }, (_, step) => ({ objective: `step ${step}` })) }).recommended_next_action;
-	assert.match(planner, new RegExp(`至多 ${kept.length} 个可独立派发、可验收的步骤，按执行顺序写入 recommended_next_action`));
+	assert.match(planner, new RegExp(`List up to ${kept.length} independently assignable and verifiable steps in execution order in recommended_next_action`));
 	assert.deepEqual(kept[0], { objective: "step 0" });
-	assert.match(skill, /Worker 不自动加载 skills 或项目上下文文件/);
-	assert.match(skill, /不默认追加审查/);
+	assert.match(skill, /Workers don't auto-load skills or project context files/);
+	assert.match(skill, /`reviewer`:.*not by default/);
 });
 
 function loadExtension(t: TestContext, mode?: string) {

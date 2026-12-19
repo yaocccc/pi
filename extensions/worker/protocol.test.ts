@@ -101,7 +101,7 @@ test("registered Worker streams only detached card metadata and the latest safe 
 	const pending = h.tools.get("worker").execute("origin", { tasks }, undefined, (update: any) => updates.push(update),
 		{ cwd: process.cwd(), hasUI: false, sessionManager: { getBranch: () => [] } });
 	const initial = updates[0].details;
-	await assert.rejects(h.call({ batchId: initial.batchId, cancel: false }), /参数错误/);
+	await assert.rejects(h.call({ batchId: initial.batchId, cancel: false }), /Invalid worker input/);
 	const final = await pending;
 	assert.equal(updates.length, 3);
 	assert.equal(readsDuringProgress, 0);
@@ -161,7 +161,7 @@ test("disabled modes block a whole batch before execution and refresh on the nex
 	const reviewer = { ...task, mode: "reviewer", preset: "deep" };
 	const blocked = payload(await h.call({ tasks: [task, reviewer] }));
 	assert.equal(blocked.status, "blocked");
-	assert.match(blocked.summary[0], /reviewer 已停用/);
+	assert.match(blocked.summary[0], /Disabled Worker modes: reviewer\./);
 	assert.deepEqual(starts, []);
 	await h.call({ tasks: [task] });
 	assert.deepEqual(starts, ["planner"]);
@@ -366,14 +366,14 @@ test("only tasks-array starts, continuations and cancellations are accepted", ()
 		{ batchId: "batch", questionOffset: 0 },
 		{ background: true }, { tasks: [task], background: "true" }, { tasks: [{ ...task, background: true }] },
 		{ batchId: "batch", background: false }, { batchId: "batch", cancel: true, background: true },
-	]) assert.throws(() => validateWorkerInput(input), /参数错误/);
+	]) assert.throws(() => validateWorkerInput(input), /Invalid worker input/);
 });
 
 test("legacy modes and delegation flags reject the entire batch before admission", async (t) => {
 	let starts = 0;
 	const h = completingHarness(t, async () => { starts++; return structuredClone(batchResultFixture); });
 	for (const legacy of [{ mode: "scout" }, { mode: "advisor" }, { mode: "review" }, { allowDelegation: true }, { allowDelegation: false }]) {
-		await assert.rejects(h.call({ tasks: [task, { ...task, ...legacy }] }), /参数错误/);
+		await assert.rejects(h.call({ tasks: [task, { ...task, ...legacy }] }), /Invalid worker input/);
 	}
 	assert.equal(h.loads(), 0);
 	assert.equal(starts, 0);
@@ -385,9 +385,9 @@ test("continuations preserve completed results and do not reload settings or adm
 	const expected = compactWorkerResult(batchResultFixture);
 	const visible = modelVisibleResult(expected, task.mode);
 	assert.deepEqual([...h.tools.keys()], ["worker"]);
-	await assert.rejects(h.call({ task }), /参数错误/);
-	await assert.rejects(h.call({ task, tasks: [task] }), /参数错误/);
-	await assert.rejects(h.call({ tasks: [task], manual: true }), /参数错误/);
+	await assert.rejects(h.call({ task }), /Invalid worker input/);
+	await assert.rejects(h.call({ task, tasks: [task] }), /Invalid worker input/);
+	await assert.rejects(h.call({ tasks: [task], manual: true }), /Invalid worker input/);
 	assert.equal(h.loads(), 0);
 	assert.equal(starts, 0);
 	for (const input of [{ tasks: [task] }, { tasks: [task, task] }]) {
@@ -435,7 +435,7 @@ test("progress, snapshots and control errors only affect the changed batch", asy
 		assert.deepEqual(changes, Array(4).fill({ type: "batch", batchId }));
 		assert.deepEqual(h.snapshots.slice(3).map(s => [s.batchId, s.tasks[0].status]), [[batchId, "queued"], [batchId, "running"]]);
 
-		await assert.rejects(h.call({ batchId: old, cancel: false }), /参数错误/);
+		await assert.rejects(h.call({ batchId: old, cancel: false }), /Invalid worker input/);
 		assert.deepEqual(changes.slice(4), [{ type: "batch", batchId: old }]);
 		assert.equal(h.session.lookup(batchId)!.revision, revision + 2);
 		assert.equal(h.snapshots.length, 6);
@@ -748,6 +748,7 @@ test("a second start is rejected while the first still waits before completion",
 		const second = payload(await secondCall);
 		assert.equal(second.status, "blocked");
 		assert.ok(second.activeBatchId);
+		assert.doesNotMatch(second.summary[0] + second.next_action, /\p{Script=Han}/u);
 		assert.equal(firstReturned, false);
 		await until(() => starts === 1);
 		assert.equal(firstReturned, false);

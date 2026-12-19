@@ -45,7 +45,7 @@ function fixture(t: test.TestContext, actualRouting = false, taskResult: Record<
 test("first-run settings can cancel without writing or explicitly select and save every route", async (t) => {
 	const h = fixture(t, true);
 	const file = join(h.dir, "worker-settings.json");
-	assert.throws(() => loadRoutingConfig(), /缺少 Worker 路由配置/);
+	assert.throws(() => loadRoutingConfig(), /Missing Worker routing config/);
 	const draft = h.capability.getSettings();
 	assert.equal(draft.normal.model, "");
 	assert.throws(() => h.capability.saveSettings(h.ctx, draft));

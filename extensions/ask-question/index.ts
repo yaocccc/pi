@@ -12,7 +12,7 @@ const reply = (text: string, details: AskQuestionDetails | QuestionnaireDetails)
 });
 
 const describe = ({ question, options, multiSelect }: AskQuestionInput) =>
-    `${question}\n${multiSelect ? '可多选：' : '选项：'}${options.join(' / ')}`;
+    `${question}\n${multiSelect ? 'Select one or more: ' : 'Options: '}${options.join(' / ')}`;
 
 const executeQuestionnaire = async (inputs: AskQuestionInput[], ctx: ExtensionContext, service: AskQuestionService, signal?: AbortSignal) => {
     const questions = inputs.map(normalizeQuestion);
@@ -21,14 +21,14 @@ const executeQuestionnaire = async (inputs: AskQuestionInput[], ctx: ExtensionCo
     const details = questionnaireDetails(questions, result && !result.cancelled ? result.answers : []);
     if (result === undefined) {
         details.unavailable = true;
-        const prompts = questions.map((q, i) => `${q.label || `问题 ${i + 1}`}：${describe(q)}`);
-        return reply(`需要询问用户（${questions.length} 个问题）：\n${prompts.join('\n')}`, details);
+        const prompts = questions.map((q, i) => `${q.label || `Question ${i + 1}`}: ${describe(q)}`);
+        return reply(`User input unavailable (${questions.length} questions):\n${prompts.join('\n')}`, details);
     }
     details.cancelled = !result || result.cancelled;
-    if (details.cancelled) return reply('用户取消了问卷。', details);
+    if (details.cancelled) return reply('The user cancelled the questionnaire.', details);
     const summary = details.questions.map((q, i) =>
-        `${q.label || `问题 ${i + 1}`}（${q.question}）：${Array.isArray(q.answer) ? formatList(q.answer) : q.answer}`);
-    return reply(`用户回答了 ${questions.length} 个问题：\n${summary.join('\n')}`, details);
+        `${q.label || `Question ${i + 1}`} (${q.question}): ${Array.isArray(q.answer) ? formatList(q.answer) : q.answer}`);
+    return reply(`The user answered ${questions.length} questions:\n${summary.join('\n')}`, details);
 };
 
 const askQuestion = (pi: ExtensionAPI) => {
@@ -43,12 +43,12 @@ const askQuestion = (pi: ExtensionAPI) => {
     pi.registerTool({
         name: 'ask_question',
         label: '提问用户',
-        description: '向用户提问，支持单选、多选及自动追加的自定义输入。并发调用依次展示；排队和等待不延长 Worker 任务或问题超时。',
-        promptSnippet: '向用户提问',
+        description: 'Ask user; queued, timers run.',
+        promptSnippet: 'Ask user',
         promptGuidelines: [
-            '主会话需用户决策、确认或补充信息时必须用 ask_question，不用普通文本反问；能继续则不问。',
-            '取消、无有效答复或工具不可用均不视为同意，不重复追问。Worker 不询问，缺必要条件报 blocked。',
-            '提供 2-6 个清晰选项；偏好不明可加“由 pi 自行判断”。允许多选须设 multiSelect: true；相关问题合并到 questions。',
+            'Need input? Main must use ask_question, not chat; else skip. Workers never ask; report blocked.',
+            'Cancel/no valid reply/unavailable: no consent/retry.',
+            '2-6 options (e.g. "Pi decides"); custom added. Multi-pick: multiSelect: true. Group: questions.',
         ],
         parameters: AskQuestionParams,
 
@@ -58,7 +58,7 @@ const askQuestion = (pi: ExtensionAPI) => {
             }
 
             if (typeof params.question !== 'string' || !Array.isArray(params.options)) {
-                throw new Error('ask_question 需要提供 question 和 options，或提供非空的 questions 数组。');
+                throw new Error('ask_question requires question and options, or a nonempty questions array.');
             }
 
             const options = normalizeOptions(params.options);
@@ -68,20 +68,20 @@ const askQuestion = (pi: ExtensionAPI) => {
             const details: AskQuestionDetails = { question: params.question, options, answer: null, multiSelect };
             if (submission === undefined) {
                 details.unavailable = true;
-                return reply(`需要询问用户：${describe(question)}`, details);
+                return reply(`User input unavailable: ${describe(question)}`, details);
             }
             const result = submission && !submission.cancelled ? submission.answers[0] : null;
-            if (!result) return reply('用户取消了选择。', details);
+            if (!result) return reply('The user cancelled the selection.', details);
 
             if (multiSelect) {
                 details.answer = result.answers;
                 details.wasCustom = result.wasCustom;
                 details.customAnswers = result.customAnswers;
-                return reply(`用户选择了 ${result.answers.length} 项：\n${formatList(result.answers)}`, details);
+                return reply(`The user selected ${result.answers.length} items:\n${formatList(result.answers)}`, details);
             }
             details.answer = result.answers[0] ?? '';
             details.wasCustom = Boolean(result.wasCustom);
-            return reply(`${details.wasCustom ? '用户输入' : '用户选择'}：${details.answer}`, details);
+            return reply(`${details.wasCustom ? 'User entered' : 'User selected'}: ${details.answer}`, details);
         },
     });
 };

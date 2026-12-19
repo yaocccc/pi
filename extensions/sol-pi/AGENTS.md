@@ -1,3 +1,3 @@
-# SoL-Pi 维护提示
+# SoL-Pi maintenance
 
-修改 ObservationPack 或同步上游前，先读 [README.md](README.md) 中「2026-12-15：按工具提前折叠大结果」的本地决策和回退说明。调整策略时同步更新中英文文档与测试，在本目录运行 `node tests/run-global.mjs` 验证。
+Before changing ObservationPack or syncing with upstream, read the local decision and rollback instructions in the 2026-12-15 section of [README_EN.md](README_EN.md) on collapsing large results early by tool. When changing the policy, update both the English and Chinese docs and the tests together. Run `node tests/run-global.mjs` from this directory to verify the changes.

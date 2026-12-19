@@ -184,10 +184,10 @@ export function attributeChangedFiles(
 /** One-sentence risk for possible concurrent writes; mentions dropped paths only when any were filtered. */
 export function concurrentAttributionRisk(attribution: ChangedFilesAttribution): string | undefined {
 	if (!attribution.attributedToDeclaredPaths) return undefined;
-	const base = "Git 工作区可能有并发写入，changed_files 仅包含本任务声明写入范围内的变更";
+	const base = "Concurrent writes to the Git working tree are possible; changed_files includes only changes within this task’s declared write scope";
 	return attribution.filteredOutCount > 0
-		? `${base}，另有 ${attribution.filteredOutCount} 个范围外变更路径被过滤且来源无法判定，请检查 git status。`
-		: `${base}。`;
+		? `${base}; check git status for changes of unknown origin filtered out of this list (out-of-scope paths: ${attribution.filteredOutCount}).`
+		: `${base}.`;
 }
 
 export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals): void {

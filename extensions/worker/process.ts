@@ -387,7 +387,7 @@ export function failureDetails(category: string, reason: string) {
 		category,
 		reason,
 		retryable: false,
-		next_action: "由主 Agent 直接检查并处理失败原因；不要自动重复调用 Worker。",
+		next_action: "The main agent should investigate and address the cause of the failure directly. Do not automatically call Worker again.",
 	};
 }
 

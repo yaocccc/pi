@@ -59,13 +59,13 @@ test("sessionMode is required in schema and direct validation; only new/fork are
 	const dir = temp(t);
 	for (const sessionMode of [undefined, "", "clone", "NEW", null, false, 0, {}]) {
 		const value = { ...task, sessionMode } as WorkerTask;
-		assert.throws(() => validateWorkerInput({ tasks: [value] }), /参数错误/);
+		assert.throws(() => validateWorkerInput({ tasks: [value] }), /Invalid worker input/);
 		assert.ok(validateTask(value, process.cwd()).some((error) => error.includes("sessionMode")));
 		await assert.rejects(workerSessionArgs(value, dir, dir), /sessionMode/);
 	}
 	await assert.rejects(workerSessionArgs({ ...task, sessionMode: "fork" }, dir, dir), /快照/);
 	const { sessionMode: _omitted, ...missing } = task;
-	assert.throws(() => validateWorkerInput({ tasks: [missing] }), /参数错误/);
+	assert.throws(() => validateWorkerInput({ tasks: [missing] }), /Invalid worker input/);
 	await assert.rejects(workerSessionArgs(missing as WorkerTask, dir, dir), /sessionMode/);
 });
 

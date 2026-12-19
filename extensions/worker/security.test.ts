@@ -259,23 +259,23 @@ test("changed_files attribution keeps the full delta alone and filters possible 
 	const shared = attributeChangedFiles(task, root, observed, true);
 	assert.deepEqual(shared, { changedFiles: ["src/own.ts"], attributedToDeclaredPaths: true, filteredOutCount: 2 });
 	const risk = concurrentAttributionRisk(shared)!;
-	assert.match(risk, /^Git 工作区可能有并发写入/);
-	assert.match(risk, /2 个范围外变更路径/);
+	assert.match(risk, /^Concurrent writes to the Git working tree are possible/);
+	assert.match(risk, /out-of-scope paths: 2\)/);
 	assert.match(risk, /git status/);
 	assert.doesNotMatch(risk, /observed_changed_files/);
-	assert.equal(risk.split("。").filter(Boolean).length, 1);
+	assert.equal(risk.split(".").filter(Boolean).length, 1);
 	const clean = attributeChangedFiles(task, root, ["src/own.ts"], true);
 	assert.deepEqual(clean, { changedFiles: ["src/own.ts"], attributedToDeclaredPaths: true, filteredOutCount: 0 });
 	const cleanRisk = concurrentAttributionRisk(clean)!;
-	assert.match(cleanRisk, /^Git 工作区可能有并发写入/);
-	assert.doesNotMatch(cleanRisk, /范围外|observed_changed_files/);
+	assert.match(cleanRisk, /^Concurrent writes to the Git working tree are possible/);
+	assert.doesNotMatch(cleanRisk, /out-of-scope|observed_changed_files/);
 
 	// A background reader never owns the main agent's writes, even if given allowedPaths.
 	for (const mode of ["planner", "reviewer"] as const) {
 		const reader = { ...task, mode };
 		const delta = attributeChangedFiles(reader, root, ["src/main.ts"], true);
 		assert.deepEqual(delta.changedFiles, []);
-		assert.match(concurrentAttributionRisk(delta)!, /1 个范围外变更路径/);
+		assert.match(concurrentAttributionRisk(delta)!, /out-of-scope paths: 1\)/);
 		assert.deepEqual(attributeChangedFiles(reader, root, ["src/main.ts"], false).changedFiles, ["src/main.ts"]);
 	}
 });

@@ -47,7 +47,7 @@ export class WorkerRuntime {
 	}
 	start(input: Required<Pick<Batch, "ui" | "timeoutMs" | "maxOutputBytes" | "execute">>, tasks: WorkerTask[], cwd: string): Batch {
 		if (this.closed) throw new Error("Worker 会话已关闭");
-		if (this.batches.size >= 64) throw new Error("本会话已达 64 个 Worker 批次上限；请在新会话继续");
+		if (this.batches.size >= 64) throw new Error("This session has reached the limit of 64 Worker batches. Continue in a new session.");
 		const batch: Batch = { ...input, id: randomUUID(), tasks: [], finished: false };
 		batch.ui.batchId = batch.id;
 		for (const ui of batch.ui.tasks) ui.phaseCode = "queued";
@@ -118,7 +118,7 @@ export class WorkerRuntime {
 		if (signal.aborted) {
 			const reason = String(signal.reason?.message ?? "Worker 已取消");
 			task.result = { ...task.result, status: "failed", summary: [reason],
-				failure: { category: task.timedOut ? "timeout" : "cancelled", reason, retryable: false, next_action: "由主 Agent 检查，不要自动重试。" },
+				failure: { category: task.timedOut ? "timeout" : "cancelled", reason, retryable: false, next_action: "The main agent should investigate. Do not retry automatically." },
 				execution: { ...task.result?.execution, cancelled: !task.timedOut, timed_out: !!task.timedOut, termination_source: signal.reason?.source },
 			};
 		}

@@ -157,7 +157,7 @@ test("legacy backend pi routes are normalized on load; external backends fail wi
 	] as const) {
 		const text = JSON.stringify(raw);
 		fs.writeFileSync(file, text);
-		assert.throws(() => loadRoutingConfig(), new RegExp(`${field.replaceAll(".", "\\.")}\\.backend.*仅支持 pi`));
+		assert.throws(() => loadRoutingConfig(), new RegExp(`${field.replaceAll(".", "\\.")}\\.backend.*only supports pi`));
 		assert.equal(fs.readFileSync(file, "utf8"), text);
 	}
 	assert.throws(() => parseSettings({ ...settings(), normal: { ...settings().normal, backend: "pi" } }), (error: any) => error.data.field === "normal");
@@ -395,8 +395,8 @@ test("preset is required and explicit routes never infer a tier", (t) => {
 	const base: WorkerTask = { mode: "planner", objective: "ordinary work", preset: "normal", sessionMode: "new" };
 	for (const preset of [undefined, null, "", "auto", "max", "fast", "FAST", false, 0]) {
 		const invalid = { ...base, preset } as WorkerTask;
-		assert.match(validateTask(invalid, root).join(" "), /无效 preset/);
-		assert.throws(() => resolveRoute(invalid, settings(), context()), /无效 preset/);
+		assert.match(validateTask(invalid, root).join(" "), /Invalid preset/);
+		assert.throws(() => resolveRoute(invalid, settings(), context()), /Invalid preset/);
 	}
 	const config = settings();
 	for (const preset of PRESETS) {

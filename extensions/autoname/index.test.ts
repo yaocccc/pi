@@ -96,8 +96,10 @@ test("autoname names on the first user message without waiting for the assistant
     });
     assert.deepEqual([...h.handlers.keys()], ["session_start", "message_end", "session_shutdown"]);
     await h.sendUser("实现自动命名");
-    assert.match(request.systemPrompt, /保持不变/);
-    assert.match(request.systemPrompt, /尽量不超过 10 个字/);
+    assert.match(request.systemPrompt, /^[\x20-\x7e\n]+$/);
+    assert.match(request.systemPrompt, /Current session name: null \(unnamed\)/);
+    assert.match(request.systemPrompt, /keep the name unchanged/);
+    assert.match(request.systemPrompt, /short Chinese title\. Aim for at most 10 Chinese characters/);
     assert.deepEqual(request.messages.map((m: any) => [m.role, m.content[0].text]), [["user", "实现自动命名"]]);
     assert.equal(h.state.name, "自动命名测试");
     assert.deepEqual(h.state.kinds, ["attempt", "set-name"]);

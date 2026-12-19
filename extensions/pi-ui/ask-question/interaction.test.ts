@@ -245,7 +245,7 @@ for (const wasCustom of [false, true]) {
 		h.input("\r");
 		const result = await call;
 		assert.deepEqual(result, {
-			content: [{ type: "text", text: wasCustom ? "用户输入：B" : "用户选择：B" }],
+			content: [{ type: "text", text: wasCustom ? "User entered: B" : "User selected: B" }],
 			details: { question: "Choose?", options: ["A", "B"], answer: "B", multiSelect: false, wasCustom },
 		});
 		assert.deepEqual(Object.keys(result.details), ["question", "options", "answer", "multiSelect", "wasCustom"]);

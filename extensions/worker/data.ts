@@ -213,7 +213,7 @@ export function serializePayload(payload: Record<string, any>, maxBytes: number,
 		? { status: payload.status, truncated: true, results: payload.results.map((item: Record<string, unknown>, index: number) => ({ index, status: item.status, truncated: true, omitted: "detail fields (see Worker transcript)" })) }
 		: { status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限，详细字段已省略"] });
 	if (statusOnly) return statusOnly;
-	const bounded = encode({ status: payload.status, truncated: true, summary: ["Worker 结果超过输出上限；请查看 Worker transcript"] })
+	const bounded = encode({ status: payload.status, truncated: true, summary: ["Worker result exceeds the output limit. Check the Worker transcript."] })
 		?? encode({ truncated: true });
 	if (!bounded) throw new RangeError("Worker output budget cannot fit a truncation marker");
 	return bounded;

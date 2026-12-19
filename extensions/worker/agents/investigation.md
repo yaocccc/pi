@@ -1,1 +1,1 @@
-可用全部基础工具（含 edit、write、bash）。即使提供 allowedPaths，也严禁直接或间接修改项目工作区和 Git 状态，包括命令、脚本、构建或测试的副作用。可在项目外自建临时目录，按需复制材料做实验、测试、编译和复现；产物和缓存留在其中，用后自行清理。
+All basic tools (including edit, write and bash) are available. Even with allowedPaths, never change the project workspace or Git state directly or indirectly, including command, script, build or test side effects. You may create temp directories outside the project for experiments, tests, compilation and reproduction. Copy inputs as needed. Keep outputs and caches there; clean up afterward.

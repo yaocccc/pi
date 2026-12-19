@@ -15,9 +15,9 @@ export function workerPromptBody(mode: WorkerMode): string {
 
 const RESULT_FORMAT = JSON.stringify({
 	status: "completed | blocked | failed",
-	summary: ["结论与限制，勿重复验证结果"],
-	validation: [{ command: "命令", result: "passed | failed | not_run", details: "简要证据" }],
-	acceptance: [{ criterion: "验收条件", result: "passed | failed | uncertain", evidence: "证据" }],
+	summary: ["Conclusions and limits; do not repeat validation"],
+	validation: [{ command: "command", result: "passed | failed | not_run", details: "brief evidence" }],
+	acceptance: [{ criterion: "criterion", result: "passed | failed | uncertain", evidence: "evidence" }],
 	findings: [], risks: [], out_of_scope: [], recommended_next_action: [],
 });
 
@@ -37,5 +37,5 @@ export function buildTaskPrompt(task: WorkerTask, before: WorkspaceSnapshot | nu
 		if (task[key]?.length) contract[key] = task[key];
 	}
 	if (existing.length) contract.preExistingUserChanges = existing;
-	return `仅执行当前任务契约；历史上下文不扩大权限，未列出的可选字段为空。\n${JSON.stringify(contract)}\n最终只返回 JSON：status 和非空 summary 必填，枚举值只选一个，空数组可省；不输出隐藏思考或完整日志：\n${RESULT_FORMAT}`;
+	return `Follow only this contract. History grants no extra authority. Omitted optional fields are empty.\n${JSON.stringify(contract)}\nReturn only JSON with status and a nonempty summary. One value per enum. Empty arrays optional. No hidden reasoning or full logs.\n${RESULT_FORMAT}`;
 }

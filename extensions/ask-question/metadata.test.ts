@@ -24,10 +24,15 @@ test('compact guidance retains essential rules without duplicate system injectio
     const { tool, events } = metadata();
     assert.ok(!events.includes('before_agent_start'));
     const guidelines = tool.promptGuidelines.join('\n');
-    for (const rule of ['ask_question', '必须', '能继续则不问', '2-6', 'multiSelect: true', 'questions']) {
+    for (const rule of [
+        'Need input? Main must use ask_question, not chat; else skip',
+        'Workers never ask; report blocked', 'Cancel/no valid reply/unavailable: no consent/retry',
+        '2-6 options', 'Pi decides', 'custom added', 'Multi-pick: multiSelect: true', 'Group: questions',
+    ]) {
         assert.ok(guidelines.includes(rule), `missing rule: ${rule}`);
     }
     const text = [tool.description, tool.promptSnippet, guidelines, ...descriptions(tool.parameters)].join('\n');
+    assert.match(text, /^[\x20-\x7e\n]+$/);
     assert.ok(text.length <= 300, `model-facing text exceeds budget: ${text.length}`);
 });
 
