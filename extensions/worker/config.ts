@@ -27,6 +27,7 @@ export function serializeSettings(config: RoutingConfig) {
 	const modes = Object.entries(overrides ?? {}).map(([mode, entry]) => {
 		const routes: Record<string, string | boolean> = {};
 		if (entry.enabled !== undefined) routes.enabled = entry.enabled;
+		if (entry.allowBackground !== undefined) routes.allowBackground = entry.allowBackground;
 		for (const preset of PRESETS) {
 			const route = entry[preset];
 			if (route) routes[preset] = compact(route);

@@ -20,7 +20,7 @@ export interface PresetConfig {
 export type ModelAliases = Record<string, string | Pick<PresetConfig, "model" | "thinking">>;
 
 /** Optional per-mode routes; a missing mode/preset pair falls back to the preset route. */
-export type ModeOverride = Partial<Record<WorkerPreset, PresetConfig>> & { enabled?: boolean };
+export type ModeOverride = Partial<Record<WorkerPreset, PresetConfig>> & { enabled?: boolean; allowBackground?: boolean };
 export type RouteOverrides = Partial<Record<WorkerMode, ModeOverride>>;
 
 export type RoutingConfig = Record<WorkerPreset, PresetConfig> & Record<keyof typeof SETTING_LIMITS, number> & {

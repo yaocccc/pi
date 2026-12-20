@@ -78,7 +78,7 @@ test("Go submits explicit responses without duplicating capability completion no
 
 test("mode overrides survive a frontend that returns only the flat fields and are validated on save", async (t) => {
 	const fixture = setup(t);
-	const overrides = { reviewer: { deep: { model: "test/model", thinking: "off" as const } }, planner: { enabled: false } };
+	const overrides = { executor: { allowBackground: true }, reviewer: { allowBackground: false, deep: { model: "test/model", thinking: "off" as const } }, planner: { enabled: false } };
 	const current = { ...settings(), overrides };
 	const ctx = (response: object) => ({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: {
 		input: async (_: string, payload: string) => { assert.deepEqual(JSON.parse(payload).config.overrides, overrides); return JSON.stringify(response); },
@@ -271,7 +271,7 @@ test("malformed JSON response is retried without overwriting configuration", asy
 test("RPC frontends that omit aliases and refs keep unchanged alias routes", async (t) => {
 	const fixture = setup(t);
 	const { version: _version, ...options } = DEFAULT_OPTIONS;
-	const current = parseSettings({ ...options, aliases: { m: "test/model:off" }, preset: { normal: "m", deep: "test/model:off" }, overrides: { reviewer: { deep: "m" } } });
+	const current = parseSettings({ ...options, aliases: { m: "test/model:off" }, preset: { normal: "m", deep: "test/model:off" }, overrides: { reviewer: { allowBackground: false, deep: "m" } } });
 	const strip = (value: any) => JSON.parse(JSON.stringify(value, (key, item) => key === "ref" || key === "aliases" ? undefined : item));
 	const run = (response: object) => configureWorkerSettings({ mode: "rpc", hasUI: true, modelRegistry: registry, ui: { input: async () => JSON.stringify(response) } } as any, current, fixture.path);
 	const saved = await run({ ...strip(current), maxConcurrentWorkers: 4 });
@@ -280,7 +280,7 @@ test("RPC frontends that omit aliases and refs keep unchanged alias routes", asy
 	const disk = JSON.parse(readFileSync(fixture.path, "utf8"));
 	assert.deepEqual(disk.aliases, { m: "test/model:off" });
 	assert.deepEqual(disk.preset, { normal: "m", deep: "test/model:off" });
-	assert.deepEqual(disk.overrides, { reviewer: { deep: "m" } });
+	assert.deepEqual(disk.overrides, { reviewer: { allowBackground: false, deep: "m" } });
 	const legacy = strip(current);
 	assert.deepEqual(await run({ ...legacy, overrides: { review: legacy.overrides.reviewer } }), current);
 	// No alias matches the new Thinking level: save a complete route instead.

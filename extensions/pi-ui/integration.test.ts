@@ -41,6 +41,7 @@ for (const order of ["absent", "first", "last"]) test(`real loader: pi-ui ${orde
 		if (ui) {
 			assert.equal(ui.tools.size, 0, "the adapter never replaces capability tools");
 			assert.ok(ui.commands.has("worker_settings"));
+			assert.ok(ui.commands.has("worker_stop"));
 			assert.ok(ui.commands.has("codex-fast"));
 			for (const name of ["worker", "ask_question", "obs_recall", "update_plan"]) {
 				assert.ok(ui.toolRenderers.some((resolve: any) => resolve(name, () => undefined)), `${name} renderer`);

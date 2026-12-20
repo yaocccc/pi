@@ -148,7 +148,7 @@ export function invalidOverride(overrides: unknown): string | undefined {
 	for (const [mode, routes] of Object.entries(overrides)) {
 		if (!object(routes) || (!(MODES as readonly string[]).includes(mode) && !Object.hasOwn(LEGACY_MODES, mode))) return `overrides.${mode}`;
 		for (const [preset, route] of Object.entries(routes)) {
-			if (preset === "enabled" && typeof route === "boolean") continue;
+			if ((preset === "enabled" || preset === "allowBackground") && typeof route === "boolean") continue;
 			if (!(PRESETS as readonly string[]).includes(preset) || !validRoute(route)) return `overrides.${mode}.${preset}`;
 		}
 	}
@@ -157,6 +157,10 @@ export function invalidOverride(overrides: unknown): string | undefined {
 
 export function modeEnabled(config: RoutingConfig, mode: WorkerMode): boolean {
 	return config.overrides?.[mode]?.enabled !== false;
+}
+
+export function backgroundAllowed(config: Pick<RoutingConfig, "overrides">, mode: WorkerMode): boolean {
+	return config.overrides?.[mode]?.allowBackground ?? (mode !== "executor");
 }
 
 /** Presets first, then mode overrides with their settings field paths. */
@@ -230,6 +234,8 @@ export interface WorkerSessionView {
 /** Frontend-independent state and settings operations. No UI must be loaded. */
 export interface WorkerCapability {
 	getSession(): WorkerSessionView;
+	/** Returns true if active background work was stopped. */
+	stopBackground(): Promise<boolean>;
 	/** Validates opaque descriptors/cursors and reads bounded recording data. */
 	readTranscript(request: unknown): TranscriptReadResult;
 	getSettings(): RoutingConfig;

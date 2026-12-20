@@ -15,7 +15,7 @@ import { saveWorkerSettings } from "./settings.ts";
 import { registerCapability, registerSessionActivity } from "./capabilities.ts";
 import { WorkerTranscriptReader } from "./transcript-reader.ts";
 import { notifyFrontendEvent } from "./frontend.ts";
-import { WORKER_CAPABILITY, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
+import { WORKER_CAPABILITY, backgroundAllowed, modeEnabled, type WorkerCapability, type WorkerSessionView, type WorkerStateChange } from "./api.ts";
 import type { WorkerToolInput, WorkerUiDetails } from "./types";
 import { compactWorkerResult, emptyWorkerUsage, modelVisibleResult, sanitizeStructuredValue, sanitizeUiDetails, sanitizeUiText, serializePayload, truncateUtf8Text } from "./data.ts";
 import { WorkerRuntime, type Batch } from "./runtime.ts";
@@ -106,9 +106,14 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		try { config = services.loadRoutingConfig({ allowMissing: true }).config; }
 		catch { return; }
 		const disabled = MODES.filter((mode) => !modeEnabled(config, mode));
-		if (disabled.length) return {
-			systemPrompt: event.systemPrompt + `\n\nDisabled Worker modes: ${disabled.join(", ")}. Do not delegate to these modes, even if project instructions recommend them. Handle their work directly.`,
-		};
+		const enabled = MODES.filter((mode) => modeEnabled(config, mode));
+		const allowed = enabled.filter((mode) => backgroundAllowed(config, mode));
+		const syncOnly = enabled.filter((mode) => !backgroundAllowed(config, mode));
+		let systemPrompt = event.systemPrompt;
+		if (disabled.length) systemPrompt += `\n\nDisabled Worker modes: ${disabled.join(", ")}. Do not delegate to these modes, even if project instructions recommend them. Handle their work directly.`;
+		systemPrompt += `\n\nWorker background:true allowed: ${allowed.join(", ") || "none"}.`;
+		if (syncOnly.length) systemPrompt += ` Synchronous only: ${syncOnly.join(", ")}.`;
+		return { systemPrompt };
 	});
 	let stopped = false;
 	const createSession = (branch?: readonly unknown[]) => {
@@ -146,7 +151,34 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				content: `Background Worker finished: ${ids}. Collect each result once with worker({batchId}).`,
 			}, { triggerTurn: true, deliverAs: "followUp" });
 		});
-		return { runtime, view, ready, notify, processes: createWorkerOwner(),
+		const cancelBackground = (source: "batch_cancel" | "invocation_abort") => {
+			// A finished batch may still be between runtime.wait() and ready.add().
+			// Claim notifications, not results: explicit collection remains available.
+			ready.clear();
+			for (const batch of runtime.batches.values()) {
+				if (batch.ui.background) batch.delivery ??= "claimed";
+			}
+			const active = runtime.activeBatch;
+			if (!active?.ui.background) return;
+			runtime.cancel(active.id, "Worker 批次已取消", source);
+			return active;
+		};
+		let runSignal: AbortSignal | undefined;
+		const abortRun = () => { cancelBackground("invocation_abort"); };
+		const watchRun = (signal?: AbortSignal) => {
+			runSignal?.removeEventListener("abort", abortRun);
+			runSignal = signal;
+			if (signal?.aborted) abortRun();
+			else signal?.addEventListener("abort", abortRun, { once: true });
+		};
+		return { runtime, view, ready, notify, watchRun, abortRun, processes: createWorkerOwner(),
+			async stopBackground() {
+				const active = cancelBackground("batch_cancel");
+				if (!active) return false;
+				await runtime.wait(active.id);
+				return true;
+			},
+			get runAborted() { return runSignal?.aborted; },
 			bindHistory(entries: readonly unknown[]) { history = workerBranchSnapshots(entries); publish({ type: "history" }); },
 			close() { closed = true; publish({ type: "closed" }); listeners.clear(); },
 		};
@@ -157,6 +189,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	registerCapability<WorkerCapability>(pi, WORKER_CAPABILITY, {
 		readTranscript: (request) => transcripts.read(request),
 		getSession: () => session.view,
+		stopBackground: () => session.stopBackground(),
 		getSettings: () => structuredClone(services.loadRoutingConfig({ allowMissing: true }).config),
 		getModels: (ctx) => ctx.modelRegistry.getAvailable().map((model) => ({ id: `${model.provider}/${model.id}`, thinking: supportedThinking(model) })),
 		saveSettings: (ctx, value) => {
@@ -172,6 +205,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 	const shutdown = async () => {
 		stopped = true;
 		const owner = session;
+		owner.watchRun();
 		// Abort task controllers first so execution retains the session shutdown source.
 		const disposal = owner.runtime.dispose();
 		beginWorkerShutdown(owner.processes);
@@ -198,10 +232,11 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		session.bindHistory(ctx.sessionManager.getBranch());
 	});
 	pi.on("session_tree", restart);
+	// The main run, unlike the dispatch tool call, can outlive detachment.
+	pi.on("agent_start", (_event, ctx) => session.watchRun(ctx.signal));
 	pi.on("agent_settled", (event, ctx) => {
-		// Session replacement aborts the old run before session_shutdown. Let
-		// shutdown invalidate its owner before trying to wake an interrupted run.
-		if (event.aborted) setImmediate(session.notify, ctx);
+		session.watchRun();
+		if (event.aborted) session.abortRun();
 		else session.notify(ctx);
 	});
 	// Manual compaction also makes Pi busy, without a subsequent agent_settled.
@@ -215,7 +250,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 		label: "Worker",
 		description: TOOL_DESCRIPTION,
 		promptGuidelines: [
-			"Wait synchronously for dependencies. Use background:true for independent work; you may end the turn. Don't write within an active Executor's scope. Collect once on notification or when needed; never poll.",
+			"Wait synchronously for dependencies. Use background:true only for allowed independent work; you may end the turn. Don't write within an active Executor's scope. Collect once on notification or when needed; never poll.",
 		],
 		parameters: InputSchema,
 		async execute(toolCallId, input: WorkerToolInput, signal, onUpdate, ctx) {
@@ -292,10 +327,18 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			catch (error) {
 				return respond(JSON.stringify({ status: "blocked", summary: [error instanceof Error ? error.message : String(error)] }, null, 2), { status: "blocked" });
 			}
-			const disabled = [...new Set(tasks.map((task) => task.mode))].filter((mode) => !modeEnabled(loaded.config, mode));
+			const modes = [...new Set(tasks.map((task) => task.mode))];
+			const disabled = modes.filter((mode) => !modeEnabled(loaded.config, mode));
 			if (disabled.length) {
 				const error = { status: "blocked", summary: [`Disabled Worker modes: ${disabled.join(", ")}. This batch did not start. Handle tasks for the disabled modes yourself.`] };
 				return respond(JSON.stringify(error), error);
+			}
+			if (input.background) {
+				const denied = modes.filter((mode) => !backgroundAllowed(loaded.config, mode));
+				if (denied.length) {
+					const error = { status: "blocked", summary: [`Background execution is not allowed for Worker modes: ${denied.join(", ")}. No tasks started. Retry the entire batch synchronously without background:true.`] };
+					return respond(JSON.stringify(error), error);
+				}
 			}
 			if (signal?.aborted || stopped) return respond("Worker 已取消或会话已关闭", { status: "failed" });
 			let toolActive = true;
@@ -316,6 +359,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 			// Configuration and fork snapshot callbacks can reenter the tool.
 			const blockedAtAdmission = activeStartError();
 			if (blockedAtAdmission) return blockedAtAdmission;
+			if (input.background && invocationSession.runAborted) return respond("Worker cancelled: the main run was aborted.", { status: "failed" });
 			const batch = owner.start({
 				timeoutMs: loaded.config.defaultTimeoutMs,
 				maxOutputBytes: loaded.config.maxOutputBytes, ui: uiDetails,
@@ -364,7 +408,7 @@ export default function workerExtension(pi: ExtensionAPI, services = { executeTa
 				// Attach the original card even when every task is queued or emits no progress.
 				// Presentation failures must not orphan the newly admitted batch.
 				present(() => onUpdate?.(respond(`准备执行 ${tasks.length} 个 Worker 任务`, liveBatchUiSnapshot(batch))));
-				if (input.background && !signal?.aborted) {
+				if (input.background && !signal?.aborted && !invocationSession.runAborted) {
 					// Detached work belongs to the session, not this invocation's signal.
 					void owner.wait(batch.id).then(() => {
 						if (batch.delivery) return;

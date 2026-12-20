@@ -38,7 +38,7 @@ function harness(execute: typeof executeTask, adapterFirst = false) {
 			sendMessage: () => { throw new Error("must not inject messages"); },
 		};
 		if (adapterFirst) registerWorkerUI(pi as any);
-		workerExtension(pi as any, { executeTask: execute, loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, normal: preset, deep: preset }, warnings: [], path: "fixture" }) });
+		workerExtension(pi as any, { executeTask: execute, loadRoutingConfig: () => ({ config: { ...DEFAULT_OPTIONS, normal: preset, deep: preset, overrides: { executor: { allowBackground: true } } }, warnings: [], path: "fixture" }) });
 		if (!adapterFirst) registerWorkerUI(pi as any);
 	} finally {
 		if (oldMode === undefined) delete process.env.PI_WORKER_MODE; else process.env.PI_WORKER_MODE = oldMode;
@@ -46,6 +46,35 @@ function harness(execute: typeof executeTask, adapterFirst = false) {
 	const ctx = { sessionManager: { getBranch: () => branch }, cwd: process.cwd(), hasUI: true, mode: "tui", ui: new Proxy({}, { get() { throw new Error("no widget/footer/custom UI allowed"); } }) };
 	return { tools, handlers, commands, usage, ctx, branch, eventHandlers };
 }
+
+test("/worker_stop works while idle and reports success only after cleanup", async () => {
+	let release!: () => void;
+	const cleanup = new Promise<void>(resolve => { release = resolve; });
+	let active!: AbortSignal;
+	const h = harness(async (_, _config, _warnings, _ctx, signal) => {
+		active = signal!;
+		await cleanup;
+		return complete;
+	}, true);
+	const notices: string[] = [];
+	const ctx = { ...h.ctx, isIdle: () => true, hasPendingMessages: () => false, ui: { notify: (message: string) => notices.push(message) } };
+	const stop = () => h.commands.get("worker_stop").handler("", ctx);
+	await h.handlers.get("session_start")({}, ctx);
+	try {
+		const tool = h.tools.get("worker");
+		const result = await tool.execute("origin", { background: true, tasks: [task("src.ts")] }, undefined, undefined, ctx);
+		const stopping = stop();
+		assert.equal(active.aborted, true);
+		await new Promise<void>(resolve => setImmediate(resolve));
+		assert.deepEqual(notices, []);
+		release();
+		await stopping;
+		await stop();
+		assert.deepEqual(notices, ["后台 Worker 已停止。", "没有正在运行的后台 Worker。"]);
+		const done = await tool.execute("collect", { batchId: result.details.batchId }, undefined, undefined, ctx);
+		assert.equal(done.details.tasks[0].phaseCode, "cancelled");
+	} finally { release(); await h.handlers.get("session_shutdown")({}); }
+});
 
 test("adapter can load before Worker and freezes final cleanup state rather than pre-shutdown state", async () => {
 	let running = false;

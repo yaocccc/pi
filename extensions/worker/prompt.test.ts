@@ -163,7 +163,7 @@ for (const mode of [undefined, ""]) {
 		assert.ok(main.handlers.has("resources_discover"));
 		assert.equal(main.tools.get("worker").description, TOOL_DESCRIPTION);
 		assert.match(TOOL_DESCRIPTION, /Read the worker-orchestration skill/);
-		assert.equal(main.prompt(), undefined, "primary session prompt stays unchanged");
+		assert.equal(main.prompt(), "base\n\nWorker background:true allowed: planner, reviewer. Synchronous only: executor.");
 	});
 }
 

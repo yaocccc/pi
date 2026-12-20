@@ -42,7 +42,9 @@ worker({ batchId: "<returned batchId>" })
 - Only a start accepts the batch-level boolean `background`. The default (`false`) waits for all tasks. Use it when the next step depends on the result. For independent work, `true` immediately returns `{batchId, status:"running"}`. The main Agent may continue or end its turn, but must not write within a running Executor's scope. Path locks do not block the main Agent.
 - On completion the host queues a hidden notification while busy or wakes the idle Agent. Call `worker({batchId})` once on notification or when needed, whichever comes first. It waits for the whole batch without starting tasks or reloading routes. Do not poll. Waiting or cancelling suppresses any pending notification.
 - The final response contains `batchId`, `status` (completed/partial) and compressed `result: {status,results:[…]}` in input order. A failed/blocked task does not cancel siblings. Only one caller receives the background result; subsequent calls return `already_collected`. Synchronous results remain replayable (up to 64 batches per session).
-- Cancel aborts queued/running work and waits for cleanup/lock release; finished cancellation is harmless. Aborting an active start/continue also cancels the batch; a pre-aborted start admits nothing, a pre-aborted continuation cancels existing work. Aborting after return has no effect; aborting a cancel call does not interrupt cleanup. In particular, interrupting the main turn after dispatch does not cancel detached work. Closing or switching sessions cleans it up; there is no cross-session recovery.
+- Cancel stops queued and running tasks and waits for cleanup; locks stay held until cleanup finishes. Cancelling finished work is harmless. Aborting an active start or continuation cancels the batch. A pre-aborted start admits nothing; a pre-aborted continuation cancels existing work. Aborting a cancel call cannot interrupt cleanup. Closing or switching sessions cleans up work without cross-session recovery.
+- Ending the main turn normally leaves background work and hidden completion notifications active. Manually aborting an active main run cancels even detached running and queued work and suppresses pending completion wakes.
+- While idle, host abort emits no active-run SDK event. Use `/worker_stop` in pi-ui to cancel the active background batch and wait for cleanup. This is a user command, not a new tool or RPC.
 - Missing information/decision/authorization returns blocked. Children never communicate with users; the main Agent resolves blockers and reviews evidence/full diffs before delivery. No automatic retries. Scope changes require cancel, cleanup and a new complete contract.
 
 ## Isolation, paths and lifecycle
@@ -72,6 +74,8 @@ The former `fast` preset is removed: a task with `preset: "fast"` is rejected. L
 
 In the native `/worker_settings` UI, choose “模式覆盖” → a mode → “停用” (disable) or “启用” (enable), then save. Alternatively set `overrides.<mode>.enabled` in `worker-settings.json` (boolean, defaults to `true`). For example, when planner quota runs out, add `"enabled": false` to your existing `planner` object to keep its models and Thinking settings. This applies to both presets. A new batch containing a disabled mode is rejected in full; already admitted batches are unaffected.
 
+To control background starts separately, choose the role under “模式覆盖” in native `/worker_settings`, change its background permission and save, or set the boolean `overrides.<mode>.allowBackground` in JSON. It defaults to `false` for executor and `true` for planner and reviewer. It does not change `enabled`. If any role disallows background work, the entire background start is rejected, never silently switched to synchronous execution. For enabled roles, omit `background` or set it to `false` instead. Collection and cancellation of existing batches remain available.
+
 Optional `overrides` replace a route per `mode × preset`, for example a different model for `reviewer + deep`; combinations without an override use that preset's route, with no field-level inheritance. Each role can use a different model and Thinking level for each preset.
 
 The file is strict JSON; comments below are illustrative only and not allowed in the real file:
@@ -90,7 +94,8 @@ The file is strict JSON; comments below are illustrative only and not allowed in
   "preset": { "normal": "opus", "deep": "astra-high" },
   // Optional per mode × preset; enabled defaults to true
   "overrides": {
-    "reviewer": { "normal": "astra-medium", "deep": "astra-high" },
+    "executor": { "allowBackground": true },
+    "reviewer": { "allowBackground": false, "normal": "astra-medium", "deep": "astra-high" },
     "planner": { "enabled": true, "normal": "fable-medium", "deep": "fable-high" }
   },
   "maxConcurrentWorkers": 3,
@@ -103,7 +108,7 @@ Each alias names a fixed model and Thinking level. Reference it by name only: us
 
 Direct routes and alias definitions accept `provider/model:thinking`. Only a final suffix of off/minimal/low/medium/high/xhigh/max denotes Thinking, so `provider/model:free:high` keeps `:free` in the model ID. The object form `{ "model": "provider/model:high", "thinking": "medium" }` uses the ID verbatim.
 
-**Role migration:** For each field in `overrides` (`enabled`, `normal`, `deep`), the first defined value wins: `planner` > `advisor` > `scout`, and `reviewer` > `review`. Legacy role keys and `maxDepth` are discarded.
+**Role migration:** For each field in `overrides` (`enabled`, `allowBackground`, `normal`, `deep`), the first defined value wins: `planner` > `advisor` > `scout`, and `reviewer` > `review`. Legacy role keys and `maxDepth` are discarded.
 
 Legacy forms still load: `version: 2`, top-level `normal`/`deep`, and model/thinking objects. Defining a preset both at top level and under `preset` is an error. Settings saves write the structure above without `version`, keeping alias references.
 Saving checks the structure of all overrides, but only checks enabled overrides for model availability and thinking support exactly like the two preset routes, reporting fields such as `overrides.reviewer.deep`; malformed overrides are rejected, never ignored. The native TUI "模式覆盖" menu adds, edits and clears overrides.
@@ -116,11 +121,11 @@ Summaries of execution exceptions are sanitized and length-limited just like suc
 
 Model-facing task results omit empty-array fields. Completed `execution` keeps only non-empty `warnings`, otherwise it is omitted; blocked/failed keep the full `execution`. Executors always include `changed_files`. Read-only tasks list files only when Git observed changes. The host adds no `recommended_next_action` placeholder; failure guidance lives only in `failure.next_action`. UI details keep the full result (model, thinking, usage, file lists).
 
-`worker:v1` (discovered via this module's `capabilities.ts`/`api.ts`) exposes `getSettings/getModels/saveSettings/getSession/readTranscript`. Detached session `lookup/history` snapshots and `subscribe` events (`changed/history/batch/closed`) belong only to that session; unsubscribe on close/replacement. Discover at use time; observers cannot block cleanup or own execution.
+`worker:v1` (discovered via this module's `capabilities.ts`/`api.ts`) exposes `getSettings/getModels/saveSettings/getSession/stopBackground/readTranscript`. Detached session `lookup/history` snapshots and `subscribe` events (`changed/history/batch/closed`) belong only to that session; unsubscribe on close/replacement. Discover at use time; observers cannot block cleanup or own execution.
 
 ## Third-party UI
 
-Discover extension-source `worker_settings` and `pi-ui-rpc` before sending them; missing commands/capabilities disable their entries. Do not send unknown slash commands (they may become model input). There are **no worker.start, worker.cancel, worker.settings.get or worker.settings.save RPC methods**. Worker is an Agent tool, not /worker; Pi abort is not a per-batch API.
+Discover extension-source `worker_settings`, `worker_stop` and `pi-ui-rpc` before sending them; missing commands/capabilities disable their entries. Do not send unknown slash commands (they may become model input). There are **no worker.start, worker.cancel, worker.settings.get or worker.settings.save RPC methods**. Worker is an Agent tool, not /worker; Pi abort is not a per-batch API.
 
 Initial and progress `onUpdate` calls (`tool_execution_update.partialResult.details`) carry a lightweight `worker-ui` card. `objective` is always `""`; `task.result`, `payload` and `controlErrors` are absent. The card keeps titles, status (including finished tasks), phase, timing, model and preset metadata, usage and `transcript` references. Each task's `activities` is empty or contains only its last activity. Its `label` and `detail` are sanitized before taking the first line, capped at 384 UTF-8 bytes each. Example:
 ~~~json

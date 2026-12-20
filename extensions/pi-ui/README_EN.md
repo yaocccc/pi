@@ -16,18 +16,18 @@ Optional adapter for native tool rendering, questionnaires, settings menus, noti
 | --- | --- |
 | `ask-question:v1` | [api.ts](../ask-question/api.ts): ask/pending; capability owns FIFO, cancellation, validation |
 | `ask-question.interaction:v1` | Same API: UI implements supports/ask, receives questions/cancellation, returns untrusted answers |
-| `worker:v1` | [api.ts](../worker/api.ts): session snapshots/history/subscriptions, settings/models/save, bounded recording reads |
+| `worker:v1` | [api.ts](../worker/api.ts): session snapshots/history/subscriptions, settings/models/save, background stop, bounded recording reads |
 | `codex-fast` | [api.ts](../codex-fast/api.ts): supported tiers/get/save; codex-fast:changed reports successful persistence |
 
 Without an interaction adapter, questionnaires return unavailable and unanswered questions—not fabricated cancellation or consent. Questionnaire UI owns editor occupancy/closing; Worker supplies detached snapshots while UI owns refresh timers. On session close/replacement, unsubscribe and clear timers/pending requests; never deliver an old owner's result to a new page.
 
-`/worker_settings` and `/codex-fast` are UI commands, not capability entries. Other hosts may consume in-process services without imitating menus. Authoritative validation and private storage must remain in the backend. Worker settings shape validation, error types, and recording DTOs belong to api.ts. UI may precheck shape, but saveSettings still authoritatively verifies models/thinking and persists; UI must not import config.ts/settings.ts storage implementations.
+`/worker_settings`, `/worker_stop` and `/codex-fast` are UI commands, not capability entries. Other hosts may consume in-process services without imitating menus. Authoritative validation and private storage must remain in the backend. Worker settings shape validation, error types, and recording DTOs belong to api.ts. UI may precheck shape, but saveSettings still authoritatively verifies models/thinking and persists; UI must not import config.ts/settings.ts storage implementations.
 
 ## Third-party UI: discovery and transport
 
 With the relevant adapter loaded, ctx.mode=rpc enables structured UI by default. PI_UI_PROTOCOL / PI_GOUI_PROTOCOL are no longer switches and need not be set. Only questionnaires retain the legacy non-TUI PI_GOUI_ASK_QUESTION=1 path. Historical `pi-goui:*:v1` names do not require a Go client.
 
-1. Call get_commands on the relevant Pi backend. Use pi-ui-rpc, worker_settings, or codex-fast only if discovered with source=extension. Tools/capabilities are not listed; absence here does not prove they are missing.
+1. Call get_commands on the relevant Pi backend. Use pi-ui-rpc, worker_settings, worker_stop, or codex-fast only if discovered with source=extension. Tools/capabilities are not listed; absence here does not prove they are missing.
 2. Unknown slash commands may become model input: **never send one as a probe**. Without the bridge, disable specialized controls while preserving native Pi/codemode/generic tool views.
 3. Correlate IDs per backend, session, and request. Ignore late responses and clear waiters on page close, backend replacement, cancellation, or timeout. The bridge does not set client timeouts.
 
@@ -43,6 +43,10 @@ Only these methods are exposed. Capabilities validate business parameters; the b
 | worker.transcript | {descriptor:{version:1,id:UUID},cursor?} |
 
 There are no worker.start/cancel/settings.get/settings.save, plan.get/set, sol-pi.compact, or observation.read remote methods. Pi abort is not a control API for a specific Worker batch.
+
+A normal main-turn end preserves background work and hidden completion notifications. Manually aborting an active main run cancels detached running and queued tasks and suppresses pending completion wakes. While idle, host abort emits no active-run SDK event. Use `/worker_stop` to cancel the active background batch and wait for cleanup. Locks remain held through cleanup. This is a pi-ui command, not a tool or RPC.
+
+Native `/worker_settings` → “模式覆盖” and JSON expose `overrides.<mode>.allowBackground` (boolean, independent of `enabled`; default `false` for executor, `true` for planner/reviewer). One disallowed role rejects the whole background start without fallback. Use synchronous execution for enabled roles instead. Collection and cancellation remain available.
 
 Complete read-only request (the UUID is illustrative; use the actual task descriptor):
 ```json

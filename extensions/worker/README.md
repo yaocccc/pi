@@ -42,7 +42,9 @@ worker({ batchId: "<returned batchId>" })
 - 只有启动时可传批次级布尔参数 `background`。下一步依赖结果时用默认值 `false`，同步等待整批完成。独立工作可设为 `true`，立即返回 `{batchId, status:"running"}`。主 Agent 可继续工作或结束本轮，但不得写入后台 Executor 的工作范围，路径锁不会拦截主 Agent。
 - 后台完成后由宿主发隐藏通知，主 Agent 忙时排队、空闲时唤醒。收到通知或需要结果时（以先到者为准）调用一次 `worker({batchId})`，等待整批完成，不创建任务或重载路由，不轮询。主动等待或取消会抑制尚未发送的通知。
 - 最终响应含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}。结果按输入顺序，一项失败/阻塞不取消其他任务。后台结果只交付一次，重复领取返回 `already_collected`。同步结果仍可重复查询（每会话最多保留 64 批次）。
-- 取消中止排队/运行任务并等待清理释放锁；取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。返回后中止无效；中止取消调用不会打断清理。因此，后台派发返回后中断主轮不会取消后台批次。关闭或切换会话会清理任务，不跨会话恢复。
+- 取消会中止排队和运行中的任务并等待清理，清理完成后才释放锁。取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。中止取消调用不会打断清理。关闭或切换会话会清理任务，不跨会话恢复。
+- 主轮自然结束后，后台任务继续执行，完成时仍会发隐藏通知。主 Agent 运行期间手动中止主轮，会取消后台运行和排队中的任务（即使派发已返回），并抑制待发送的完成唤醒。
+- 主 Agent 空闲时，宿主的中止操作不会触发 SDK 的活动运行事件。此时可在 pi-ui 输入 `/worker_stop`，取消当前后台批次并等待清理完成。这是用户命令，不是新工具或 RPC。
 - 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
 ## 会话、路径与生命周期
@@ -72,6 +74,8 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 在原生 `/worker_settings` → “模式覆盖” → 选择类型 → “停用”或“启用”，然后保存。也可以在 `worker-settings.json` 设置 `overrides.<mode>.enabled`（布尔值，默认 `true`）。例如规划模型额度用完时，给现有的 `planner` 对象加上 `"enabled": false`，保留原有模型和 Thinking。停用同时作用于 normal 和 deep；包含停用类型的新批次整批不启动，已接收的批次不受影响。
 
+如需单独控制后台启动，在原生 `/worker_settings` → “模式覆盖” 中选择角色，调整后台权限并保存，或在 JSON 设置布尔值 `overrides.<mode>.allowBackground`。executor 默认 `false`，planner 和 reviewer 默认 `true`，与 `enabled` 相互独立。只要有一个角色不允许后台执行，整批后台启动就会被拒绝，不会静默改为同步。对于已启用的角色，可省略 `background` 或设为 `false`，改用同步执行。已有批次的领取和取消不受限制。
+
 可选 `overrides` 按 `mode × preset` 覆盖路由，例如让 `reviewer + deep` 使用另一模型；未覆盖的组合沿用该 preset 的路由，不做字段级继承。每个角色可为两档分别指定模型和 Thinking。
 
 配置文件是严格 JSON，下例注释仅作说明，实际文件不能带注释：
@@ -90,7 +94,8 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
   "preset": { "normal": "opus", "deep": "astra-high" },
   // 可选：按 mode × preset 覆盖；enabled 默认 true
   "overrides": {
-    "reviewer": { "normal": "astra-medium", "deep": "astra-high" },
+    "executor": { "allowBackground": true },
+    "reviewer": { "allowBackground": false, "normal": "astra-medium", "deep": "astra-high" },
     "planner": { "enabled": true, "normal": "fable-medium", "deep": "fable-high" }
   },
   "maxConcurrentWorkers": 3,
@@ -103,7 +108,7 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 直接指定路由和定义别名都可写 `provider/model:thinking`。只有最后一个冒号后的 off/minimal/low/medium/high/xhigh/max 才表示强度，例如 `provider/model:free:high` 中的 `:free` 属于模型 ID。也可以写成对象 `{ "model": "provider/model:high", "thinking": "medium" }`，原样保留模型 ID。
 
-**角色迁移**：旧配置的 `overrides` 按字段（`enabled`、`normal`、`deep`）分别取首个已设置的值，优先级为 `planner` > `advisor` > `scout`、`reviewer` > `review`。旧角色键和 `maxDepth` 均丢弃。
+**角色迁移**：旧配置的 `overrides` 按字段（`enabled`、`allowBackground`、`normal`、`deep`）分别取首个已设置的值，优先级为 `planner` > `advisor` > `scout`、`reviewer` > `review`。旧角色键和 `maxDepth` 均丢弃。
 
 兼容旧写法：`version: 2`、顶层 `normal`/`deep` 和 model/thinking 对象仍可加载；同一档位同时出现在顶层和 `preset` 中时报错。设置保存时写入上述新结构、不写 `version`，引用别名的路由保留别名。
 保存时停用类型的覆盖项只校验格式，启用时与两档路由同样校验模型可用性和 Thinking 支持，错误字段形如 `overrides.reviewer.deep`；格式错误的覆盖项报错而不被忽略。原生 TUI 的“模式覆盖”菜单可新增、修改、清除覆盖。
@@ -116,11 +121,11 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 模型可见的任务结果省略空数组字段：completed 的 execution 仅保留非空 warnings，否则省略；blocked/failed 保留完整 execution。executor 始终含 changed_files；只读任务仅在 Git 观测到改动时列出文件。宿主不填充 recommended_next_action 占位，失败指引只在 failure.next_action。界面 details 保留完整结果（模型、thinking、用量、文件列表）。
 
-通过本模块 capabilities.ts/api.ts 按需发现 worker:v1，提供 getSettings/getModels/saveSettings/getSession/readTranscript。会话 lookup/history 返回脱离运行时的快照，subscribe 事件为 changed/history/batch/closed；关闭/替换时取消订阅，不跨会话保留所有权。观察者不能阻止清理或接管执行。
+通过本模块 capabilities.ts/api.ts 按需发现 worker:v1，提供 getSettings/getModels/saveSettings/getSession/stopBackground/readTranscript。会话 lookup/history 返回脱离运行时的快照，subscribe 事件为 changed/history/batch/closed；关闭/替换时取消订阅，不跨会话保留所有权。观察者不能阻止清理或接管执行。
 
 ## 第三方 UI
 
-先发现 source=extension 的 worker_settings 与 pi-ui-rpc，再发送命令；缺失能力/命令则禁用入口。不发送未知斜杠命令（可能成为模型输入）。**没有 worker.start、worker.cancel、worker.settings.get、worker.settings.save RPC**。Worker 是 Agent 工具，不是 /worker 命令；Pi abort 不是指定批次控制 API。
+先发现 source=extension 的 worker_settings、worker_stop 与 pi-ui-rpc，再发送命令；缺失能力/命令则禁用入口。不发送未知斜杠命令（可能成为模型输入）。**没有 worker.start、worker.cancel、worker.settings.get、worker.settings.save RPC**。Worker 是 Agent 工具，不是 /worker 命令；Pi abort 不是指定批次控制 API。
 
 初始和进度 `onUpdate`（`tool_execution_update.partialResult.details`）只推送轻量 `worker-ui` 卡片。`objective` 固定为 `""`，不含 `task.result`、`payload` 或 `controlErrors`。保留标题、状态（含已完成任务）、阶段、时间、模型与预设、用量及 `transcript` 引用。每个任务的 `activities` 为空或仅含最后一条；`label` 和 `detail` 先净化，再取首行，各最多 384 UTF-8 字节。示例：
 ~~~json

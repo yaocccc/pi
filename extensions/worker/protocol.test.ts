@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import test, { type TestContext } from "node:test";
 import { getCapability } from "./capabilities.ts";
 import { WORKER_CAPABILITY, type WorkerCapability, type WorkerStateChange } from "./api.ts";
@@ -57,9 +57,11 @@ function harness(execute: typeof executeTask, maxConcurrentWorkers = DEFAULT_OPT
 		if (oldMode === undefined) delete process.env.PI_WORKER_MODE; else process.env.PI_WORKER_MODE = oldMode;
 	}
 	const tool = tools.get("worker");
+	const capability = getCapability<WorkerCapability>({ events }, WORKER_CAPABILITY)!;
 	return {
 		tools, agent, messages, snapshots, loads: () => loads,
-		session: getCapability<WorkerCapability>({ events }, WORKER_CAPABILITY)!.getSession(),
+		capability, session: capability.getSession(),
+		startRun: (signal: AbortSignal) => handlers.get("agent_start")({}, { ...ctx, signal }),
 		emit: (name: string, event = {}) => handlers.get(name)(event, ctx),
 		beforeTurn: () => handlers.get("before_agent_start")({ systemPrompt: "original" }),
 		call: (input: any, signal?: AbortSignal, onUpdate?: (update: any) => void) => tool.execute("fixture-call", input, signal, onUpdate, ctx),
@@ -159,16 +161,50 @@ test("disabled modes block a whole batch before execution and refresh on the nex
 	t.after(h.close);
 	assert.match(h.beforeTurn().systemPrompt, /^original.*Disabled Worker modes: reviewer\./s);
 	const reviewer = { ...task, mode: "reviewer", preset: "deep" };
+	assert.match(h.beforeTurn().systemPrompt, /background:true allowed: planner\./);
 	const blocked = payload(await h.call({ tasks: [task, reviewer] }));
+	assert.match(payload(await h.call({ tasks: [reviewer], background: true })).summary[0], /Disabled Worker modes: reviewer/);
 	assert.equal(blocked.status, "blocked");
 	assert.match(blocked.summary[0], /Disabled Worker modes: reviewer\./);
 	assert.deepEqual(starts, []);
 	await h.call({ tasks: [task] });
 	assert.deepEqual(starts, ["planner"]);
 	overrides.reviewer.enabled = true;
-	assert.equal(h.beforeTurn(), undefined);
+	assert.doesNotMatch(h.beforeTurn().systemPrompt, /Disabled Worker modes/);
+	assert.match(h.beforeTurn().systemPrompt, /background:true allowed: planner, reviewer/);
 	await h.call({ tasks: [reviewer] });
 	assert.deepEqual(starts, ["planner", "reviewer"]);
+});
+
+test("background policy blocks the whole start, never downgrades, and does not govern collection", async (t) => {
+	const overrides: RouteOverrides = {};
+	const starts: string[] = [];
+	const h = harness(async (input) => { starts.push(input.mode); return complete; }, 2, overrides);
+	t.after(h.close);
+	const write = writeTask("fixture.ts");
+	const review = { ...task, mode: "reviewer" };
+	const mixed = { tasks: [task, write, review], background: true };
+	const blocked = payload(await h.call(mixed));
+	assert.equal(blocked.status, "blocked");
+	assert.match(blocked.summary[0], /Background.*not allowed.*executor.*Retry.*synchronously.*background:true/);
+	assert.deepEqual(h.snapshots, []);
+	assert.deepEqual(starts, []);
+	assert.equal(payload(await h.call({ ...mixed, background: false })).status, "completed");
+	assert.deepEqual(starts, ["planner", "executor", "reviewer"]);
+	const readers = payload(await h.call({ tasks: [task, review], background: true }));
+	assert.equal(readers.status, "running");
+	overrides.planner = overrides.reviewer = { allowBackground: false };
+	assert.match(h.beforeTurn().systemPrompt, /background:true allowed: none\./);
+	const loads = h.loads();
+	assert.equal(payload(await h.call({ batchId: readers.batchId })).status, "completed");
+	assert.equal(h.loads(), loads);
+	overrides.executor = { allowBackground: true };
+	assert.match(h.beforeTurn().systemPrompt, /background:true allowed: executor\. Synchronous only: planner, reviewer\./);
+	assert.match(payload(await h.call(mixed)).summary[0], /not allowed.*planner, reviewer\./);
+	assert.equal(starts.length, 5);
+	const { batchId } = payload(await h.call({ tasks: [write], background: true }));
+	overrides.executor.allowBackground = false;
+	assert.ok(isFinishedPayload(payload(await h.call({ batchId, cancel: true }))));
 });
 
 test("field clipping is visible, keeps explicit failures, and survives further byte compression", async (t) => {
@@ -471,6 +507,8 @@ test("background dispatch detaches, crosses turns and wakes an idle agent exactl
 		progress!({ phase: "final" });
 		return { status: "completed", summary: [signal!.aborted ? "cancelled" : "private result"] };
 	});
+	const run = new AbortController();
+	h.startRun(run.signal);
 	const turn = new AbortController();
 	const start = await h.call({ tasks: [task], background: true }, turn.signal, update => updates.push(update));
 	const { batchId } = start.details;
@@ -482,9 +520,11 @@ test("background dispatch detaches, crosses turns and wakes an idle agent exactl
 		assert.equal(details.originToolCallId, "fixture-call");
 		assert.ok(details.revision > 0);
 	}
-	turn.abort();
+	turn.abort(); // The returned tool invocation no longer owns the batch.
 	h.agent.idle = true;
-	h.emit("agent_settled", { aborted: true });
+	h.emit("agent_settled", { aborted: false });
+	assert.equal(getEventListeners(run.signal, "abort").length, 0);
+	run.abort();
 	assert.equal(payload(await h.call({ tasks: [task] })).activeBatchId, batchId);
 	assert.equal(h.messages.length, 0);
 	finish.resolve();
@@ -502,6 +542,113 @@ test("background dispatch detaches, crosses turns and wakes an idle agent exactl
 	assert.ok(result.details.revision > start.details.revision);
 	assert.equal(updates.length, 1); // No post-return tool callbacks.
 	assert.deepEqual(payload(await h.call({ batchId })), { batchId, status: "already_collected" });
+});
+
+for (const when of ["same run", "later run", "settled fallback"]) {
+	test(`main abort (${when}) stops detached and queued work, retaining locks and one collection`, async () => {
+		const cleanup = deferred();
+		const signals: AbortSignal[] = [];
+		const h = harness(async (_, _config, _warnings, _ctx, signal) => {
+			signals.push(signal!);
+			await cleanup.promise;
+			return complete;
+		}, 1);
+		try {
+			const run = new AbortController();
+			if (when === "same run") h.startRun(run.signal);
+			if (when === "later run") h.startRun(new AbortController().signal);
+			const { batchId } = payload(await h.call({ tasks: [task, task], background: true }));
+			if (when === "later run") {
+				h.emit("agent_settled", { aborted: false });
+				h.startRun(run.signal);
+			}
+			h.agent.idle = true;
+			if (when === "settled fallback") h.emit("agent_settled", { aborted: true });
+			else run.abort();
+			assert.equal(signals[0].aborted, true, "must cancel immediately, before settlement");
+			assert.deepEqual(h.session.lookup(batchId)!.tasks.map(t => t.phaseCode), ["running", "cancelled"]);
+			assert.equal(payload(await h.call({ tasks: [task] })).activeBatchId, batchId);
+			cleanup.resolve();
+			await new Promise<void>(resolve => setImmediate(resolve));
+			h.emit("agent_settled", { aborted: false });
+			assert.equal(h.messages.length, 0);
+			assert.equal(signals.length, 1);
+			const report = payload(await h.call({ batchId }));
+			assert.ok(report.result.results.every((item: any) => item.execution.cancelled));
+			assert.equal(payload(await h.call({ batchId })).status, "already_collected");
+		} finally { cleanup.resolve(); await h.close(); }
+	});
+}
+
+test("abort suppresses both ready and just-finished wakes without silencing future batches", async (t) => {
+	const h = completingHarness(t, async () => complete);
+	const run = new AbortController();
+	h.startRun(run.signal);
+	const dispatch = async () => payload(await h.call({ tasks: [task], background: true })).batchId;
+	const ready = await dispatch();
+	await new Promise<void>(resolve => setImmediate(resolve));
+	const unsubscribe = h.session.subscribe(change => {
+		if (change.type === "batch" && h.session.lookup(change.batchId)?.finishedAt) {
+			unsubscribe();
+			run.abort(); // Final snapshot precedes the detached wait callback.
+		}
+	});
+	const late = await dispatch();
+	await new Promise<void>(resolve => setImmediate(resolve));
+	assert.equal(run.signal.aborted, true);
+	h.agent.idle = true;
+	h.emit("agent_settled", { aborted: false });
+	assert.equal(h.messages.length, 0);
+	const next = await dispatch();
+	await until(() => h.messages.length === 1);
+	assert.ok(h.messages[0].message.content.includes(next));
+	for (const batchId of [ready, late]) {
+		assert.ok(!h.messages[0].message.content.includes(batchId));
+		assert.equal(payload(await h.call({ batchId })).status, "completed");
+		assert.equal(payload(await h.call({ batchId })).status, "already_collected");
+	}
+});
+
+test("run listeners follow replacement runs and sessions, including an already aborted signal", async (t) => {
+	const cleanup = deferred();
+	let signal!: AbortSignal;
+	const h = harness(async (_, _config, _warnings, _ctx, active) => {
+		signal = active!;
+		await cleanup.promise;
+		return complete;
+	});
+	t.after(async () => { cleanup.resolve(); await h.close(); });
+	const old = new AbortController(), replaced = new AbortController();
+	h.startRun(old.signal);
+	await h.emit("session_tree");
+	assert.equal(getEventListeners(old.signal, "abort").length, 0);
+	h.startRun(replaced.signal);
+	const current = new AbortController();
+	h.startRun(current.signal);
+	assert.equal(getEventListeners(replaced.signal, "abort").length, 0);
+	const { batchId } = payload(await h.call({ tasks: [task], background: true }));
+	old.abort();
+	replaced.abort();
+	assert.equal(signal.aborted, false);
+	const wait = h.call({ batchId });
+	h.startRun(AbortSignal.abort());
+	assert.equal(signal.aborted, true);
+	cleanup.resolve();
+	assert.equal(payload(await wait).result.results[0].execution.cancelled, true);
+	assert.equal(payload(await h.call({ batchId })).status, "already_collected");
+	assert.equal((await h.call({ tasks: [task], background: true })).details.status, "failed");
+	assert.equal(h.messages.length, 0);
+});
+
+test("stopBackground ignores a foreground invocation", async () => {
+	const finish = deferred();
+	const h = harness(async () => { await finish.promise; return complete; });
+	try {
+		const result = h.call({ tasks: [task] });
+		assert.equal(await h.capability.stopBackground(), false);
+		finish.resolve();
+		assert.equal(payload(await result).status, "completed");
+	} finally { finish.resolve(); await h.close(); }
 });
 
 test("an early wait takes over notification and never polls or redispatches", async (t) => {
@@ -901,7 +1048,7 @@ test("model-facing results drop completed execution and empty lists", () => {
 
 test("background dispatch returns only a running receipt, then the final report", async () => {
 	const gate = deferred();
-	const h = harness(async () => { await gate.promise; return complete; });
+	const h = harness(async () => { await gate.promise; return complete; }, 1, { executor: { allowBackground: true } });
 	try {
 		const receipt = await h.call({ tasks: [writeTask("envelope.ts")], background: true });
 		const { batchId } = receipt.details;

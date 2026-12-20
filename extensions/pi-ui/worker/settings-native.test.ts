@@ -95,6 +95,18 @@ test("settings UI adds a mode override only after an explicit edit and can clear
 	const disabled = await run(disable, saved);
 	assert.deepEqual(disabled?.overrides?.reviewer, { deep: saved?.overrides?.reviewer?.deep, enabled: false });
 	assertDisk(file, disabled);
+	const background = ctx(["模式覆盖", "executor · 继承预设 · 禁止后台", "允许后台运行", "返回", "reviewer · 已停用", "禁止后台运行", "返回", "返回", "保存并退出"]);
+	const toggled = await run(background, disabled);
+	assert.deepEqual(toggled?.overrides, {
+		executor: { allowBackground: true },
+		reviewer: { ...disabled?.overrides?.reviewer, allowBackground: false },
+	});
+	assertDisk(file, toggled);
+	const reset = ctx(["后台覆盖：executor、reviewer", "executor", "禁止后台运行", "返回", "reviewer", "允许后台运行", "返回", "返回", "保存并退出"]);
+	assert.deepEqual(await run(reset, toggled), disabled);
+	const resetLast = ctx(["后台覆盖：executor", "executor", "禁止后台运行", "返回", "返回", "保存并退出"]);
+	assert.deepEqual(await run(resetLast, { ...current, overrides: { executor: { allowBackground: true } } }), current);
+
 	const enable = ctx(["已停用：reviewer", "reviewer · 已停用", "启用 reviewer", "返回", "返回", "保存并退出"]);
 	assert.deepEqual(await run(enable, disabled), saved);
 	const clearDisabled = ctx(["已停用：reviewer", "reviewer · 已停用", "Deep · fixture/fast", "清除覆盖", "返回", "返回", "保存并退出"]);

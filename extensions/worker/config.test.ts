@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
 import { DEFAULT_OPTIONS, loadRoutingConfig, normalizeConfig, resolveRoute, serializeSettings, validateTask } from "./config.ts";
-import { PRESETS, THINKING_LEVELS, parseSettings } from "./api.ts";
+import { PRESETS, THINKING_LEVELS, backgroundAllowed, parseSettings } from "./api.ts";
 import type { RoutingConfig, WorkerTask } from "./types.ts";
 import { context, settings, settingsFile } from "./test-helpers.ts";
 
@@ -411,6 +411,30 @@ test("preset is required and explicit routes never infer a tier", (t) => {
 	}
 });
 
+test("background defaults are independent of enabled and legacy overrides migrate field by field", (t) => {
+	const base = settings();
+	assert.equal(backgroundAllowed(base, "executor"), false);
+	assert.equal(backgroundAllowed(base, "planner"), true);
+	assert.equal(backgroundAllowed(base, "reviewer"), true);
+	assert.equal(backgroundAllowed({ overrides: { planner: { enabled: false } } }, "planner"), true);
+	const file = settingsFile(t);
+	const legacy = { ...base, overrides: {
+		executor: { enabled: false, allowBackground: true },
+		planner: { enabled: false }, advisor: { allowBackground: false }, scout: { allowBackground: true },
+		reviewer: { allowBackground: true }, review: { allowBackground: false },
+	} };
+	fs.writeFileSync(file, JSON.stringify(legacy));
+	const config = loadRoutingConfig().config;
+	assert.deepEqual(config, parseSettings(legacy));
+	assert.equal(backgroundAllowed(config, "executor"), true);
+	assert.equal(backgroundAllowed(config, "planner"), false);
+	assert.equal(backgroundAllowed(config, "reviewer"), true);
+	assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).overrides, {
+		executor: legacy.overrides.executor, planner: { enabled: false, allowBackground: false }, reviewer: legacy.overrides.reviewer,
+	});
+	assert.deepEqual(loadRoutingConfig().config, config);
+});
+
 test("a mode switch applies to inherited and overridden presets without losing routes", (t) => {
 	const file = settingsFile(t);
 	const planner = { enabled: false, deep: { model: "fixture/fast", thinking: "low" as const } };
@@ -449,6 +473,8 @@ test("mode overrides replace only the matching mode/preset route and fall back t
 	assert.deepEqual(loadRoutingConfig().config, config);
 	assert.equal(fs.readFileSync(file, "utf8"), text);
 	for (const [overrides, field] of [
+		[{ executor: { allowBackground: "false" } }, "overrides.executor.allowBackground"],
+		[{ planner: { allowBackground: true }, advisor: { allowBackground: null } }, "overrides.advisor.allowBackground"],
 		[{ planner: { enabled: "false" } }, "overrides.planner.enabled"],
 		[{ reviewer: { enabled: false, deep: {} } }, "overrides.reviewer.deep"],
 		[[], "overrides"], [{ audit: {} }, "overrides.audit"], [{ fix: {} }, "overrides.fix"], [{ test: {} }, "overrides.test"], [{ implement: {} }, "overrides.implement"], [{ reviewer: { max: { model: "fixture/fast", thinking: "low" } } }, "overrides.reviewer.max"],

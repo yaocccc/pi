@@ -16,18 +16,18 @@
 | --- | --- |
 | `ask-question:v1` | [api.ts](../ask-question/api.ts)：ask/pending，能力拥有 FIFO、取消和校验 |
 | `ask-question.interaction:v1` | 同上：UI 实现 supports/ask，接收问题和取消信号，返回未可信答案 |
-| `worker:v1` | [api.ts](../worker/api.ts)：会话快照/历史/订阅、设置/模型/保存、限量读取记录 |
+| `worker:v1` | [api.ts](../worker/api.ts)：会话快照/历史/订阅、设置/模型/保存、停止后台批次、限量读取记录 |
 | `codex-fast` | [api.ts](../codex-fast/api.ts)：支持档位/读取/保存；codex-fast:changed 为成功保存事实 |
 
 无交互适配器时问卷返回 unavailable 与未回答问题，不伪造取消或同意。问卷 UI 管编辑器占用/关闭；Worker 只给 detached snapshots，UI 持有刷新计时器。关闭或替换会话须取消订阅、清理计时器与待处理请求，不能把旧所有者结果交给新页面。
 
-`/worker_settings`、`/codex-fast` 是 UI 命令，不是能力入口。第三方宿主可直接消费进程内服务，不必模拟菜单。后端权威校验与私有存储不能移到前端。Worker 的设置结构校验、错误类型和记录 DTO 归 api.ts；UI 可做结构预检，但模型有效性、思考档位和落盘仍由 saveSettings 最终复核，不导入 config.ts/settings.ts 的存储实现。
+`/worker_settings`、`/worker_stop`、`/codex-fast` 是 UI 命令，不是能力入口。第三方宿主可直接消费进程内服务，不必模拟菜单。后端权威校验与私有存储不能移到前端。Worker 的设置结构校验、错误类型和记录 DTO 归 api.ts；UI 可做结构预检，但模型有效性、思考档位和落盘仍由 saveSettings 最终复核，不导入 config.ts/settings.ts 的存储实现。
 
 ## 第三方 UI：发现与传输
 
 加载对应适配器后，按 ctx.mode=rpc 默认启用结构化 UI，PI_UI_PROTOCOL / PI_GOUI_PROTOCOL 不再是开关，无需设置。仅问卷仍保留非 TUI 下 PI_GOUI_ASK_QUESTION=1 的旧兼容路径。历史 `pi-goui:*:v1` wire 名称不要求客户端是 Go。
 
-1. 在对应 Pi 后端调用 get_commands，仅使用已发现且 source=extension 的 pi-ui-rpc、worker_settings、codex-fast。工具/能力不在命令表中，不能由此推断它们不存在。
+1. 在对应 Pi 后端调用 get_commands，仅使用已发现且 source=extension 的 pi-ui-rpc、worker_settings、worker_stop、codex-fast。工具/能力不在命令表中，不能由此推断它们不存在。
 2. 未知斜杠命令可能落入模型输入，**不能为探测而发送**。无桥时禁用专项入口，保留 native Pi/codemode/通用工具显示。
 3. 每个后端、会话和请求独立关联 ID。忽略迟到响应；页面关闭、后端替换、取消或超时须清理等待者。桥不替客户端设置超时。
 
@@ -43,6 +43,10 @@
 | worker.transcript | {descriptor:{version:1,id:UUID},cursor?} |
 
 没有 worker.start/cancel/settings.get/settings.save、plan.get/set、sol-pi.compact 或 observation.read 远程方法。Pi abort 不是指定 Worker 批次的控制 API。
+
+主轮自然结束不影响后台任务和隐藏完成通知。主 Agent 运行期间手动中止主轮，会取消已派发的运行中和排队中的后台任务，并抑制待发送的完成唤醒。空闲时宿主的中止操作不会触发 SDK 的活动运行事件。可用 `/worker_stop` 取消当前后台批次并等待清理，清理完成后才释放锁。这是 pi-ui 命令，不是工具或 RPC。
+
+原生 `/worker_settings` → “模式覆盖” 或 JSON 可设置 `overrides.<mode>.allowBackground`（布尔值，独立于 `enabled`；executor 默认 `false`，planner/reviewer 默认 `true`）。任一角色不允许后台执行时，整批后台启动被拒绝，不会自动降级。已启用的角色可改用同步执行。已有批次仍可领取和取消。
 
 完整只读请求（UUID 仅作示例，实际必须来自任务 descriptor）：
 ```json

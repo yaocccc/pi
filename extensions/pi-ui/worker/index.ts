@@ -75,6 +75,15 @@ export function registerWorkerUI(pi: ExtensionAPI) {
 		return adapters.get(session) ?? attach(session);
 	});
 	pi.registerToolRenderer((name, next) => name === "worker" ? renderers : next());
+	pi.registerCommand("worker_stop", {
+		description: "停止后台 Worker 并等待清理完成",
+		handler: async (_args, ctx) => {
+			const stopped = await service()?.stopBackground();
+			const message = stopped ? "后台 Worker 已停止。" : "没有正在运行的后台 Worker。";
+			if (ctx.hasUI) ctx.ui.notify(message, "info");
+			else pi.sendMessage({ customType: "text", content: message, display: true });
+		},
+	});
 	pi.registerCommand("worker_settings", {
 		description: "交互式配置 Worker",
 		handler: async (_args, ctx) => {

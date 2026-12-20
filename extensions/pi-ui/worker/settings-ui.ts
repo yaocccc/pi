@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { MODES, PRESETS, SETTING_LIMITS, modeEnabled, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
+import { MODES, PRESETS, SETTING_LIMITS, backgroundAllowed, modeEnabled, syncRouteRef, type WorkerCapability, type SettingsErrorData } from "../../worker/api.ts";
 import type { ModelAliases, PresetConfig, WorkerMode, WorkerPreset, RoutingConfig } from "../../worker/types.ts";
 
 type GetModels = () => ReturnType<WorkerCapability["getModels"]>;
@@ -71,7 +71,7 @@ const configureRoute = async (ctx: ExtensionContext, title: string, setting: Pre
 const overrideCount = (config: RoutingConfig, mode: WorkerMode): number =>
 	PRESETS.filter((preset) => config.overrides?.[mode]?.[preset]).length;
 
-const clearOverride = (draft: RoutingConfig, mode: WorkerMode, key: WorkerPreset | "enabled") => {
+const clearOverride = (draft: RoutingConfig, mode: WorkerMode, key: WorkerPreset | "enabled" | "allowBackground") => {
 	const overrides = draft.overrides;
 	const entry = overrides?.[mode];
 	if (!overrides || !entry) return;
@@ -83,13 +83,14 @@ const clearOverride = (draft: RoutingConfig, mode: WorkerMode, key: WorkerPreset
 const overrideSummary = (config: RoutingConfig) => {
 	const count = MODES.reduce((sum, mode) => sum + overrideCount(config, mode), 0);
 	const disabled = MODES.filter((mode) => !modeEnabled(config, mode));
-	return [count && `${count} 条`, disabled.length && `已停用：${disabled.join("、")}`].filter(Boolean).join(" · ") || "无";
+	const background = MODES.filter((mode) => config.overrides?.[mode]?.allowBackground !== undefined);
+	return [count && `${count} 条`, disabled.length && `已停用：${disabled.join("、")}`, background.length && `后台覆盖：${background.join("、")}`].filter(Boolean).join(" · ") || "无";
 };
 const configureOverrides = async (ctx: ExtensionContext, draft: RoutingConfig, getModels: GetModels): Promise<void> => {
 	while (true) {
 		const modeLabels = MODES.map((mode) => {
 			const count = overrideCount(draft, mode);
-			return `${mode} · ${modeEnabled(draft, mode) ? "" : "已停用 · "}${count ? `${count} 条覆盖` : "继承预设"}`;
+			return `${mode} · ${modeEnabled(draft, mode) ? "" : "已停用 · "}${count ? `${count} 条覆盖` : "继承预设"} · ${backgroundAllowed(draft, mode) ? "允许后台" : "禁止后台"}`;
 		});
 		const selectedMode = await ctx.ui.select("模式覆盖", [...modeLabels, "返回"]);
 		const mode = MODES[modeLabels.indexOf(selectedMode ?? "")];
@@ -101,10 +102,17 @@ const configureOverrides = async (ctx: ExtensionContext, draft: RoutingConfig, g
 			});
 			const enabled = modeEnabled(draft, mode);
 			const toggle = enabled ? `停用 ${mode}` : `启用 ${mode}`;
-			const selectedPreset = await ctx.ui.select(`${mode} 覆盖 · ${enabled ? "已启用" : "已停用"}`, [toggle, ...presetLabels, "返回"]);
+			const allowed = backgroundAllowed(draft, mode);
+			const backgroundToggle = allowed ? "禁止后台运行" : "允许后台运行";
+			const selectedPreset = await ctx.ui.select(`${mode} 覆盖 · ${enabled ? "已启用" : "已停用"}`, [toggle, backgroundToggle, ...presetLabels, "返回"]);
 			if (selectedPreset === toggle) {
 				if (enabled) ((draft.overrides ??= {})[mode] ??= {}).enabled = false;
 				else clearOverride(draft, mode, "enabled");
+				continue;
+			}
+			if (selectedPreset === backgroundToggle) {
+				if (allowed === backgroundAllowed({}, mode)) ((draft.overrides ??= {})[mode] ??= {}).allowBackground = !allowed;
+				else clearOverride(draft, mode, "allowBackground");
 				continue;
 			}
 			const preset = PRESETS[presetLabels.indexOf(selectedPreset ?? "")];
