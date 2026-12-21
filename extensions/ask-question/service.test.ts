@@ -145,6 +145,6 @@ test('pre-aborted requests never enter a port or report pending', async () => {
 test('the capability has no renderer, terminal, native adapter or host UI dependency', () => {
     for (const name of readdirSync(new URL('.', import.meta.url)).filter(name => name.endsWith('.ts') && !name.endsWith('.test.ts'))) {
         const source = readFileSync(new URL(name, import.meta.url), 'utf8');
-        assert.doesNotMatch(source, /pi-tui|pi-ui\/|ctx\.ui|context\.ui|renderCall|renderResult|isGoUI|PI_GOUI/, name);
+        assert.doesNotMatch(source, /pi-tui|pi-ui\/|(?:ctx|context)\.(?:ui|hasUI|mode)\b|renderCall|renderResult/, name);
     }
 });

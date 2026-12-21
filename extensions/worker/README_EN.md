@@ -19,7 +19,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerUI from "./ui/worker/index.ts";
 export default function (pi: ExtensionAPI) { registerUI(pi); }
 ~~~
-UI is optional; execution/validation remains capability-owned. Unsupported interactions are unavailable, never implicit consent. Add `--mode rpc` for structured RPC UI; common discovery/transport rules are in [pi-ui](../pi-ui/README_EN.md).
+[pi-ui](../pi-ui/README_EN.md) is optional. The capability still owns execution and validation. Unsupported interactions are never consent.
 
 ## Dispatch contract
 
@@ -44,7 +44,7 @@ worker({ batchId: "<returned batchId>" })
 - The final response contains `batchId`, `status` (completed/partial) and compressed `result: {status,results:[…]}` in input order. A failed/blocked task does not cancel siblings. Only one caller receives the background result; subsequent calls return `already_collected`. Synchronous results remain replayable (up to 64 batches per session).
 - Cancel stops queued and running tasks and waits for cleanup; locks stay held until cleanup finishes. Cancelling finished work is harmless. Aborting an active start or continuation cancels the batch. A pre-aborted start admits nothing; a pre-aborted continuation cancels existing work. Aborting a cancel call cannot interrupt cleanup. Closing or switching sessions cleans up work without cross-session recovery.
 - Ending the main turn normally leaves background work and hidden completion notifications active. Manually aborting an active main run cancels even detached running and queued work and suppresses pending completion wakes.
-- While idle, host abort emits no active-run SDK event. Use `/worker_stop` in pi-ui to cancel the active background batch and wait for cleanup. This is a user command, not a new tool or RPC.
+- While idle, host abort emits no active-run SDK event. Use `/worker_stop` in pi-ui to cancel the active background batch and wait for cleanup. This is a user command, not a new tool.
 - Missing information/decision/authorization returns blocked. Children never communicate with users; the main Agent resolves blockers and reviews evidence/full diffs before delivery. No automatic retries. Scope changes require cancel, cleanup and a new complete contract.
 
 ## Isolation, paths and lifecycle
@@ -117,63 +117,17 @@ Every route runs in a Pi child process (`pi --mode json --print`); model is a `p
 
 When the configuration file is missing, settings opens an unsaved draft with empty model IDs and `off` thinking. Select available models and compatible thinking for both routes before saving; cancelling creates no file. Execution still requires complete routes. Existing malformed configuration is reported and preserved, never reset as a first installation.
 
-Summaries of execution exceptions are sanitized and length-limited just like successful results. Field limits produce `truncated: true` and `omitted` counts (`.bytes`/`.keys` indicate text-byte/object-key clipping). Explicit failures and high-severity findings take priority. Further byte compression retains a truncation notice; use the existing Worker transcript viewer for full output.
+Summaries of execution exceptions are sanitized and length-limited just like successful results. Field limits produce `truncated: true` and `omitted` counts (`.bytes`/`.keys` indicate text-byte/object-key clipping). Explicit failures and high-severity findings take priority. Further byte compression retains a truncation notice; use the in-process `readTranscript` to inspect recorded output.
 
 Model-facing task results omit empty-array fields. Completed `execution` keeps only non-empty `warnings`, otherwise it is omitted; blocked/failed keep the full `execution`. Executors always include `changed_files`. Read-only tasks list files only when Git observed changes. The host adds no `recommended_next_action` placeholder; failure guidance lives only in `failure.next_action`. UI details keep the full result (model, thinking, usage, file lists).
 
 `worker:v1` (discovered via this module's `capabilities.ts`/`api.ts`) exposes `getSettings/getModels/saveSettings/getSession/stopBackground/readTranscript`. Detached session `lookup/history` snapshots and `subscribe` events (`changed/history/batch/closed`) belong only to that session; unsubscribe on close/replacement. Discover at use time; observers cannot block cleanup or own execution.
 
-## Third-party UI
+## Settings menu and local recordings
 
-Discover extension-source `worker_settings`, `worker_stop` and `pi-ui-rpc` before sending them; missing commands/capabilities disable their entries. Do not send unknown slash commands (they may become model input). There are **no worker.start, worker.cancel, worker.settings.get or worker.settings.save RPC methods**. Worker is an Agent tool, not /worker; Pi abort is not a per-batch API.
+`/worker_settings` opens Pi’s standard settings menu. Concurrency ranges from 1 to 16, timeout from 1000 to 3600000 ms, and output from 8192 to 1048576 bytes. The capability validates model and thinking settings and saves them atomically. The UI never writes configuration directly.
 
-Initial and progress `onUpdate` calls (`tool_execution_update.partialResult.details`) carry a lightweight `worker-ui` card. `objective` is always `""`; `task.result`, `payload` and `controlErrors` are absent. The card keeps titles, status (including finished tasks), phase, timing, model and preset metadata, usage and `transcript` references. Each task's `activities` is empty or contains only its last activity. Its `label` and `detail` are sanitized before taking the first line, capped at 384 UTF-8 bytes each. Example:
-~~~json
-{"kind":"worker-ui","batchId":"batch-1","originToolCallId":"call-1","revision":3,"snapshotAt":1730000001000,"startedAt":1730000000000,"limit":2,"total":1,"completed":0,"tasks":[{"index":0,"mode":"planner","title":"Project overview","objective":"","status":"running","requestedPreset":"normal","sessionMode":"fork","attempt":1,"phase":"Waiting for a slot","phaseCode":"waiting_slot","activities":[],"toolCalls":0,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":0,"turns":0},"transcript":{"version":1,"id":"11111111-1111-4111-8111-111111111111"}}]}
-~~~
-
-`tool_execution_end.result.details`, historical `toolResult.details`, `worker-snapshot-v1` entries and session `lookup` retain their usual sanitized snapshots, including objectives, bounded activity history and available results and control errors. Do not clear existing details with live placeholders.
-
-Use `kind=worker-ui`, batchId/originToolCallId/revision, never labels, to merge active-branch latest snapshots (`worker-snapshot-v1` custom entries carry them in data). Ignore stale revisions/abandoned branches. Task status is queued/running/completed/blocked/failed; use stable phaseCode (including cleanup, cancelling, timed_out), not translated phase text. `waiting_slot` means waiting for a child-process slot, not the scheduler queue; `slot_acquired` confirms the slot, not process startup. Unknown codes remain displayable; unknown details fall back to generic tools. Timestamps are epoch ms; freeze history at snapshotAt/finishedAt. Activities/usage are bounded summaries, not full transcripts. Original cards own progress/controlErrors; continue/cancel cards are empty, unknown-batch errors remain visible. Rendering failures cannot strand execution.
-
-### Settings transaction
-
-After discovery:
-~~~json
-{"id":"settings-open","type":"prompt","message":"/worker_settings"}
-~~~
-
-~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
-~~~
-
-Parse placeholder: config is draft, original is committed baseline, models lists exact IDs/thinking choices; error is optional. Example model IDs are placeholders, not defaults. Return the **whole config JSON string**, not a wrapper. config may carry `overrides`: a response omitting that key keeps the existing overrides, a response including it is authoritative:
-~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
-~~~
-
-~~~json
-{"type":"extension_ui_response","id":"settings-1","cancelled":true}
-~~~
-
-RPC config is expanded: version=2 and normal/deep are model/thinking objects; routes referencing an alias also carry `ref` (e.g. `"opus"`, `"astra-medium"`), and config may carry `aliases`. Round-tripping them keeps aliases on save; `ref` must match the expanded model/thinking. No other top-level fields are accepted beyond those shown and optional `overrides` and `aliases`. Integer ranges: concurrency 1–16, timeout 1000–3600000 ms, output 8192–1048576 bytes. Backend schema/model/thinking and atomic save remain authoritative; UI must not directly write settings. Invalid submissions reopen with a new id and error {code,field?,model?,thinking?,message?}; retain draft, replace request id. Codes: invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed. Changed successful saves notify `pi-goui:event:v1:` + {"name":"worker.settings-saved","data":{}}; unchanged saves do not. Command failure may notify worker.settings-error {message}; ordinary prompt response is command acknowledgment, not config.
-
-### Read-only transcript RPC
-
-Only use the host task's opaque `transcript:{version:1,id:UUID}`, never model-provided paths. Optional incomplete/error flags are size_limit/io_error/protocol_error.
-~~~json
-{"id":"rpc-1","type":"prompt","message":"/pi-ui-rpc {\"id\":\"read-1\",\"method\":\"worker.transcript\",\"params\":{\"descriptor\":{\"version\":1,\"id\":\"11111111-1111-4111-8111-111111111111\"}}}"}
-~~~
-
-Outer rpc-1 acknowledges the command. A separate extension_ui_request/method notify carries `pi-ui:rpc:v1:` plus:
-~~~json
-{"id":"read-1","result":{"cursor":"22222222-2222-4222-8222-222222222222","reset":true,"records":[{"type":"worker_transcript_header","version":1,"id":"11111111-1111-4111-8111-111111111111","cwd":"/project","entries":[]},{"type":"message_end","message":{"role":"user","content":"Inspect the project","timestamp":1730000000000}},{"type":"worker_transcript_end","status":"completed","complete":true}],"more":false,"partial":false}}
-~~~
-
-Correlate inner read-1, not notification id. Next params are `{descriptor:{version:1,id:"…"},cursor:"RETURNED_CURSOR"}`. Backend validates UUID/version/paths and cursor; never invent offsets/cursors or reuse one across recordings. Reads are capped at 4 MiB; cursor state expires after five idle minutes and may reset after reload/eviction.
-- reset:true discards prior replay state before applying ordered JSON-object records. Header carries version/id/cwd/entries; apply subsequent normal Pi events. New entries are empty; old inherited entries remain readable but hidden from this task's view.
-- more:true means bytes already remain: continue promptly; more:false is not completion. Poll with bounded delay only while needed. partial:true means the backend retained an incomplete LF-delimited line, not an event. Stop on terminal record, viewer closure or owner backend/session change.
-- Errors are {id,error:{code,message}}: unavailable/invalid-transcript/transcript-not-found/transcript-permission/transcript-read-failed/response-too-large. Preserve rendered messages and label gaps; fall back to task snapshots, **not local private-file reads**. Retry explicitly, not indefinitely. Closing/cancelling a viewer never cancels the worker.
+In-process `readTranscript` uses the task descriptor to read a local recording in pages of up to 4 MiB. Continue with the returned cursor; never reuse it across recordings. Cursors expire after five idle minutes. Discard prior replay state on `reset`. `more: false` does not mean the task finished, and closing a viewer does not cancel it.
 
 ## Recording privacy and retention
 

@@ -105,34 +105,38 @@ export default function(pi) {
 		try {
 			send({ id: "commands", type: "get_commands" });
 			const commands = (await wait(value => value.id === "commands" && value.type === "response")).data.commands;
-			const bridge = selected.some(name => name === "worker" || name === "codex-fast");
-			assert.equal(commands.filter((c: any) => c.name === "pi-ui-rpc" && c.source === "extension").length, bridge ? 1 : 0);
+			const registered = new Set(commands.filter((c: any) => c.source === "extension").map((c: any) => c.name));
+			for (const [name, command] of [["worker", "worker_settings"], ["worker", "worker_stop"], ["codex-fast", "codex-fast"]]) {
+				assert.equal(registered.has(command), selected.includes(name), command);
+			}
 			send({ id: "probe", type: "prompt", message: "/copy-probe" });
 			if (selected.includes("ask-question")) {
-				const dialog = await wait(value => value.type === "extension_ui_request" && value.title === "pi-goui:ask-question:v1");
-				send({ type: "extension_ui_response", id: dialog.id, value: JSON.stringify({ cancelled: false, answers: [{ question: "Choose", answers: ["A"], completed: true, customAnswers: [] }] }) });
+				const dialog = await wait(value => value.type === "extension_ui_request" && value.method === "select");
+				assert.equal(dialog.title, "Choose");
+				assert.ok(dialog.options.includes("A"));
+				send({ type: "extension_ui_response", id: dialog.id, value: "A" });
 				const answer = await wait(value => value.message?.startsWith("copy-answer:"));
-				assert.equal(JSON.parse(answer.message.slice("copy-answer:".length)).cancelled, false);
+				assert.deepEqual(JSON.parse(answer.message.slice("copy-answer:".length)).answers[0].answers, ["A"]);
 			}
 			const probe = JSON.parse((await wait(value => value.message?.startsWith("copy-probe:"))).message.slice("copy-probe:".length));
 			for (const [name, key] of [["ask-question", "ask-question:v1"], ["worker", "worker:v1"], ["codex-fast", "codex-fast"]]) assert.equal(probe.services.includes(key), selected.includes(name));
 			for (const [name, tool] of [["ask-question", "ask_question"], ["worker", "worker"], ["sol-pi", "update_plan"]]) assert.equal(probe.tools.includes(tool), selected.includes(name));
-			for (const [name, event] of [["autoname", "autoname.renamed"], ["filter-output", "filter.redacted"], ["sol-pi", "context.ready"], ["worker", "worker.settings-saved"]]) {
-				assert.equal(lines.filter(value => value.message?.startsWith("pi-goui:event:v1:") && JSON.parse(value.message.slice("pi-goui:event:v1:".length)).name === event).length, selected.includes(name) ? 1 : 0);
+			for (const [name, message] of [
+				["autoname", "会话已自动命名：Copied"],
+				["filter-output", "Redacted contents of sensitive file: .env"],
+				["sol-pi", "上下文摘要已就绪"],
+				["worker", "Worker 设置已保存"],
+			]) {
+				const notices = lines.filter(value => value.method === "notify" && value.message?.startsWith(message));
+				assert.equal(notices.length, selected.includes(name) ? 1 : 0, name);
 			}
 			await wait(value => value.type === "response" && value.id === "probe");
-			for (const [name, method, params] of [
-				["codex-fast", "codex-fast.get", {}],
-				["codex-fast", "session.activity", {}],
-				["worker", "worker.transcript", {}],
-			] as const) {
-				if (!selected.includes(name)) continue;
-				send({ id: method, type: "prompt", message: "/pi-ui-rpc " + JSON.stringify({ id: method, method, params }) });
-				const response = JSON.parse((await wait(value => value.message?.startsWith("pi-ui:rpc:v1:") && JSON.parse(value.message.slice("pi-ui:rpc:v1:".length)).id === method)).message.slice("pi-ui:rpc:v1:".length));
-				if (method === "session.activity") assert.deepEqual(response.result, { version: 1, idle: true, reasons: [] });
-				else if (name === "codex-fast") assert.equal(response.result.level, "normal");
-				else assert.equal(response.error.code, "invalid-transcript");
-				await wait(value => value.type === "response" && value.id === method);
+			if (selected.includes("worker")) {
+				send({ id: "settings", type: "prompt", message: "/worker_settings" });
+				const menu = await wait(value => value.method === "select" && value.title === "Worker 设置");
+				assert.ok(menu.options.includes("取消"));
+				send({ type: "extension_ui_response", id: menu.id, value: "取消" });
+				assert.equal((await wait(value => value.type === "response" && value.id === "settings")).data.disposition, "handled");
 			}
 			assert.ok(!lines.some(value => value.type === "agent_start"), "copy integration must not start an LLM turn");
 			assert.doesNotMatch(stderr, /Error loading extension|Failed to load extension|Cannot find module|ERR_MODULE_NOT_FOUND/i);

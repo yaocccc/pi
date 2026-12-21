@@ -91,7 +91,7 @@ export class WorkerTranscriptReader {
 				records.push(record);
 				start = end + 1;
 			}
-			// Leave room for the standard RPC envelope below its 64 MiB JSONL cap.
+			// Bound the encoded size of a single batch of records.
 			if (Buffer.byteLength(JSON.stringify(records), "utf8") > (64 << 20) - 1024) throw invalid("Worker transcript response exceeds transport limit");
 			position.tail = start ? Buffer.from(pending.subarray(start)) : pending;
 			const cursor = randomUUID();

@@ -216,7 +216,7 @@ test("compact aliases, preset and suffix Thinking expand to runtime routes witho
 	assert.deepEqual(loadRoutingConfig().config, expected);
 	assert.equal(fs.readFileSync(file, "utf8"), text, "a valid compact file must not be rewritten");
 	assert.deepEqual(parseSettings(raw), expected);
-	assert.deepEqual(parseSettings(expected), expected, "expanded RPC settings with refs round-trip");
+	assert.deepEqual(parseSettings(expected), expected, "expanded settings with refs round-trip");
 	assert.deepEqual(parseSettings(serializeSettings(expected as RoutingConfig)), expected);
 	const task = (mode: WorkerTask["mode"], preset: WorkerTask["preset"]): WorkerTask => ({ mode, objective: "work", preset, sessionMode: "new" });
 	const config = loadRoutingConfig().config;

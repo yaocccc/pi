@@ -172,10 +172,7 @@ test("applied notification measures the committed boundary, includes the reminde
   assert.equal(h.manager().getBranch().filter(e => e.customType === ONLINE_METRICS_ENTRY).length, 1);
 });
 
-for (const hasUI of [false, true]) test(`committed metrics persist with hasUI=${hasUI} and match RPC notifications`, async t => {
-  const previous = process.env.PI_GOUI_PROTOCOL;
-  delete process.env.PI_GOUI_PROTOCOL;
-  t.after(() => { if (previous === undefined) delete process.env.PI_GOUI_PROTOCOL; else process.env.PI_GOUI_PROTOCOL = previous; });
+for (const hasUI of [false, true]) test(`committed metrics persist with hasUI=${hasUI} and match in-process facts`, async () => {
   const h = harness();
   h.ctx.hasUI = hasUI;
   h.ctx.mode = hasUI ? "rpc" : "json";

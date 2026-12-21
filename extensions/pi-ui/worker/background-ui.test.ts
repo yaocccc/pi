@@ -47,6 +47,12 @@ function harness(execute: typeof executeTask, adapterFirst = false) {
 	return { tools, handlers, commands, usage, ctx, branch, eventHandlers };
 }
 
+test("the Worker adapter only registers local commands and does not forward tool results", () => {
+	const { commands, handlers } = harness(async () => complete);
+	assert.deepEqual([...commands.keys()].sort(), ["worker_settings", "worker_stop"]);
+	assert.equal(handlers.has("tool_execution_end"), false);
+});
+
 test("/worker_stop works while idle and reports success only after cleanup", async () => {
 	let release!: () => void;
 	const cleanup = new Promise<void>(resolve => { release = resolve; });
@@ -96,82 +102,6 @@ test("adapter can load before Worker and freezes final cleanup state rather than
 		assert.equal(getWorkerRenderSnapshot(context.state)?.tasks[0].status, result.details.tasks[0].status);
 		assert.equal(result.details.tasks[0].status, "failed");
 	} finally { await h.handlers.get("session_shutdown")({}); }
-});
-
-test("RPC follows the original background card without rendering, coalesces updates and sends one final snapshot", async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	let release!: () => void;
-	const hold = new Promise<void>((resolve) => { release = resolve; });
-	let progress!: NonNullable<Parameters<typeof executeTask>[5]>;
-	const h = harness(async (_, _config, _warnings, _ctx, _signal, update) => {
-		progress = update!;
-		await hold;
-		return complete;
-	}, true);
-	const notices: string[] = [];
-	const ctx = { ...h.ctx, mode: "rpc", isIdle: () => false, ui: { notify: (message: string) => notices.push(message) } };
-	await h.handlers.get("session_start")({}, ctx);
-	try {
-		const tool = h.tools.get("worker");
-		const args = { background: true, tasks: [{ mode: "planner", preset: "normal", sessionMode: "new", objective: "inspect" }] };
-		const result = await tool.execute("origin", args, undefined, undefined, ctx);
-		const { batchId } = result.details;
-		const end = h.handlers.get("tool_execution_end");
-		const event = { toolName: "worker", toolCallId: "origin", result };
-		await end(event, ctx);
-		await end({ ...event, toolCallId: "continuation" }, ctx);
-		t.mock.timers.tick(200);
-		assert.equal(notices.length, 0, "initial result already carries the first revision");
-		const transcript = { version: 1 as const, id: "recording" };
-		const usage = { input: 15, output: 6, cacheRead: 0, cacheWrite: 0, contextTokens: 21, turns: 1 };
-		progress({ phase: "first" });
-		progress({ phase: secret("api_key"), transcript, usage });
-		t.mock.timers.tick(200);
-		assert.equal(notices.length, 1);
-		assert.match(notices[0], /^pi-goui:event:v1:/);
-		assert.doesNotMatch(notices[0], /fixture-hidden/);
-		const { name, data } = JSON.parse(notices[0].slice("pi-goui:event:v1:".length));
-		assert.equal(name, "tool.snapshot");
-		assert.equal(data.toolCallId, "origin");
-		assert.equal(data.toolName, "worker");
-		assert.equal(data.details.batchId, batchId);
-		assert.deepEqual(data.details.tasks[0].transcript, transcript);
-		assert.deepEqual(data.details.tasks[0].usage, usage);
-		release();
-		await new Promise<void>((resolve) => setImmediate(resolve)); // Finish with no tool invocation waiting.
-		t.mock.timers.tick(200);
-		assert.equal(notices.length, 2);
-		const final = JSON.parse(notices[1].slice("pi-goui:event:v1:".length)).data.details;
-		assert.ok(final.finishedAt && final.revision > data.details.revision);
-		assert.equal(final.tasks[0].result.status, "completed");
-		// A very fast batch may finish before Pi emits the initial tool_execution_end.
-		const next = await tool.execute("next", args, undefined, undefined, ctx);
-		await new Promise<void>((resolve) => setImmediate(resolve));
-		t.mock.timers.tick(200);
-		assert.equal(notices.length, 2);
-		await end({ ...event, toolCallId: "next", result: next }, ctx);
-		t.mock.timers.tick(200);
-		assert.equal(notices.length, 3);
-		const caughtUp = JSON.parse(notices[2].slice("pi-goui:event:v1:".length)).data;
-		assert.equal(caughtUp.toolCallId, "next");
-		assert.ok(caughtUp.details.finishedAt);
-	} finally { release(); await h.handlers.get("session_shutdown")({}); }
-});
-
-for (const lifecycle of ["session_tree", "session_shutdown"]) test(`RPC drops pending background snapshots on ${lifecycle}`, async (t) => {
-	t.mock.timers.enable({ apis: ["setTimeout"] });
-	const h = harness(async (_, _config, _warnings, _ctx, signal) => {
-		await new Promise<void>((resolve) => signal!.addEventListener("abort", () => resolve(), { once: true }));
-		return complete;
-	});
-	const notices: string[] = [];
-	const ctx = { ...h.ctx, mode: "rpc", isIdle: () => false, ui: { notify: (message: string) => notices.push(message) } };
-	await h.handlers.get("session_start")({}, ctx);
-	const result = await h.tools.get("worker").execute("origin", { background: true, tasks: [task("src.ts")] }, undefined, undefined, ctx);
-	await h.handlers.get("tool_execution_end")({ toolName: "worker", toolCallId: "origin", result }, ctx);
-	await h.handlers.get(lifecycle)({}, ctx);
-	t.mock.timers.tick(200);
-	assert.deepEqual(notices, []);
 });
 
 test("worker discovers its bundled orchestration skill", async () => {

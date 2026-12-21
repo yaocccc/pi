@@ -1,18 +1,6 @@
 // Bundled support from pi-ui/shared/portable.ts; update via npm run sync:portable.
 // Self-contained at runtime: consumers do not need the source template.
-import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-
-/** RPC uses structured UI by default; historical wire names remain compatible. */
-export const supportsStructuredUI = (ctx: ExtensionContext): boolean =>
-	ctx.mode === "rpc";
-
-// Portable: structured events
-export function emitStructuredEvent(ctx: ExtensionContext, name: string, data: Record<string, unknown>): void {
-	if (ctx.hasUI && supportsStructuredUI(ctx)) ctx.ui.notify(`pi-goui:event:v1:${JSON.stringify({ name, data })}`, "info");
-}
-
-// Portable: fact subscriptions
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getCapability, registerCapability } from "../../autoname/capabilities.ts";
 
 type Fact = { name: string; data: Record<string, unknown> };
@@ -28,11 +16,8 @@ export function registerFactUI<E extends Fact>(pi: ExtensionAPI, names: readonly
 		pi.events.on("pi:frontend-event:v1", (data) => {
 			const { context: ctx, event } = data as { context: ExtensionContext; event: E };
 			if (event.name !== name || !ctx.hasUI) return;
-			if (supportsStructuredUI(ctx)) emitStructuredEvent(ctx, event.name, event.data);
-			else if (ctx.mode === "tui") {
-				const notice = format(event);
-				ctx.ui.notify(notice.message, notice.level);
-			}
+			const notice = format(event);
+			ctx.ui.notify(notice.message, notice.level);
 		});
 	}
 }

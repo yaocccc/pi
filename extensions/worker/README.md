@@ -19,7 +19,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import registerUI from "./ui/worker/index.ts";
 export default function (pi: ExtensionAPI) { registerUI(pi); }
 ~~~
-UI 可选，执行与校验仍归能力层；不支持的交互必须不可用，不能视为同意。增加 `--mode rpc` 使用结构化 UI；通用发现/传输规则见 [pi-ui](../pi-ui/README.md)。
+[pi-ui](../pi-ui/README.md) 可选。执行与校验仍归能力层；不支持的交互不能视为同意。
 
 ## 调度契约
 
@@ -44,7 +44,7 @@ worker({ batchId: "<returned batchId>" })
 - 最终响应含 batchId、status（completed/partial）及压缩的 result:{status,results:[…]}。结果按输入顺序，一项失败/阻塞不取消其他任务。后台结果只交付一次，重复领取返回 `already_collected`。同步结果仍可重复查询（每会话最多保留 64 批次）。
 - 取消会中止排队和运行中的任务并等待清理，清理完成后才释放锁。取消已完成批次无害。中止活动的启动/继续调用也取消批次；预先中止的启动不接收任务，预先中止的继续取消已有任务。中止取消调用不会打断清理。关闭或切换会话会清理任务，不跨会话恢复。
 - 主轮自然结束后，后台任务继续执行，完成时仍会发隐藏通知。主 Agent 运行期间手动中止主轮，会取消后台运行和排队中的任务（即使派发已返回），并抑制待发送的完成唤醒。
-- 主 Agent 空闲时，宿主的中止操作不会触发 SDK 的活动运行事件。此时可在 pi-ui 输入 `/worker_stop`，取消当前后台批次并等待清理完成。这是用户命令，不是新工具或 RPC。
+- 主 Agent 空闲时，宿主的中止操作不会触发 SDK 的活动运行事件。此时可在 pi-ui 输入 `/worker_stop`，取消当前后台批次并等待清理完成。这是用户命令，不是新工具。
 - 缺信息、决策或授权即返回 blocked。子 Worker 不与用户沟通；主 Agent 处理阻塞并审核证据、完整 diff 后交付。失败不自动重试。范围变化须取消、清理并派发新完整契约。
 
 ## 会话、路径与生命周期
@@ -117,63 +117,17 @@ new 使用 --no-session。fork 在批次接收时复制父会话活动分支，�
 
 首次没有配置文件时，设置界面提供模型为空、Thinking 为 off 的未保存草稿。分别为 normal/deep 选择可用模型和兼容 Thinking，再保存；取消不创建文件。执行任务仍要求完整配置；已有损坏配置报错并保留原文件，不会作为首次安装重置。
 
-执行抛出异常时，摘要与成功结果一样经过净化并限制长度。结果字段达到数量上限时带 `truncated: true` 和 `omitted` 省略计数（`.bytes`/`.keys` 表示文本字节/对象字段裁剪）；明确失败及高严重度项优先保留。后续字节压缩保留截断提示，完整输出可通过现有 Worker transcript 入口查看。
+执行抛出异常时，摘要与成功结果一样经过净化并限制长度。结果字段达到数量上限时带 `truncated: true` 和 `omitted` 省略计数（`.bytes`/`.keys` 表示文本字节/对象字段裁剪）；明确失败及高严重度项优先保留。后续字节压缩保留截断提示，可通过进程内 `readTranscript` 查看已录制的输出。
 
 模型可见的任务结果省略空数组字段：completed 的 execution 仅保留非空 warnings，否则省略；blocked/failed 保留完整 execution。executor 始终含 changed_files；只读任务仅在 Git 观测到改动时列出文件。宿主不填充 recommended_next_action 占位，失败指引只在 failure.next_action。界面 details 保留完整结果（模型、thinking、用量、文件列表）。
 
 通过本模块 capabilities.ts/api.ts 按需发现 worker:v1，提供 getSettings/getModels/saveSettings/getSession/stopBackground/readTranscript。会话 lookup/history 返回脱离运行时的快照，subscribe 事件为 changed/history/batch/closed；关闭/替换时取消订阅，不跨会话保留所有权。观察者不能阻止清理或接管执行。
 
-## 第三方 UI
+## 设置菜单与本地记录
 
-先发现 source=extension 的 worker_settings、worker_stop 与 pi-ui-rpc，再发送命令；缺失能力/命令则禁用入口。不发送未知斜杠命令（可能成为模型输入）。**没有 worker.start、worker.cancel、worker.settings.get、worker.settings.save RPC**。Worker 是 Agent 工具，不是 /worker 命令；Pi abort 不是指定批次控制 API。
+`/worker_settings` 打开 Pi 标准设置菜单。并发范围 1–16，超时 1000–3600000 ms，输出 8192–1048576 字节。由能力层校验模型与 Thinking 并原子保存，界面不直接写配置。
 
-初始和进度 `onUpdate`（`tool_execution_update.partialResult.details`）只推送轻量 `worker-ui` 卡片。`objective` 固定为 `""`，不含 `task.result`、`payload` 或 `controlErrors`。保留标题、状态（含已完成任务）、阶段、时间、模型与预设、用量及 `transcript` 引用。每个任务的 `activities` 为空或仅含最后一条；`label` 和 `detail` 先净化，再取首行，各最多 384 UTF-8 字节。示例：
-~~~json
-{"kind":"worker-ui","batchId":"batch-1","originToolCallId":"call-1","revision":3,"snapshotAt":1730000001000,"startedAt":1730000000000,"limit":2,"total":1,"completed":0,"tasks":[{"index":0,"mode":"planner","title":"Project overview","objective":"","status":"running","requestedPreset":"normal","sessionMode":"fork","attempt":1,"phase":"Waiting for a slot","phaseCode":"waiting_slot","activities":[],"toolCalls":0,"usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"contextTokens":0,"turns":0},"transcript":{"version":1,"id":"11111111-1111-4111-8111-111111111111"}}]}
-~~~
-
-`tool_execution_end.result.details`、历史 `toolResult.details`、`worker-snapshot-v1` 条目和会话 `lookup` 仍提供原有的净化快照（含任务正文、有界活动历史及可用的结果与控制错误）。不要用实时占位符清空已有详情。
-
-按 kind=worker-ui、batchId/originToolCallId/revision 合并活动分支最新快照（worker-snapshot-v1 自定义条目的 data 同形），忽略过期 revision/废弃分支，不猜标签。任务 status 为 queued/running/completed/blocked/failed；逻辑使用稳定 phaseCode（如 cleanup、cancelling、timed_out），不解析翻译文案。`waiting_slot` 表示等待子进程槽，不是调度排队；`slot_acquired` 表示已获槽，不代表子进程已启动。未知码仍可显示，未知 details 回退通用工具。时间戳为 epoch ms，历史计时冻结于 snapshotAt/finishedAt；activities/usage 是有界摘要而非全文记录。原卡片显示进度与 controlErrors，继续/取消卡片不重复显示，未知批次错误单独保留；渲染失败不能悬挂执行。
-
-### 设置事务
-
-发现后打开：
-~~~json
-{"id":"settings-open","type":"prompt","message":"/worker_settings"}
-~~~
-
-~~~json
-{"type":"extension_ui_request","id":"settings-1","method":"input","title":"pi-goui:worker-settings:v1","placeholder":"{\"config\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"original\":{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536},\"models\":[{\"id\":\"provider/model\",\"thinking\":[\"off\",\"low\",\"medium\",\"high\"]}]}"}
-~~~
-
-解析 placeholder：config 为草稿，original 为已提交基线，models 给出精确 ID/Thinking 选项，error 可选。示例模型只是占位符，不是默认值。返回**整个配置的 JSON 字符串**，不加包装；config 可能带 `overrides`，响应省略该键时保留已有覆盖，带该键时以响应为准：
-~~~json
-{"type":"extension_ui_response","id":"settings-1","value":"{\"version\":2,\"normal\":{\"model\":\"provider/model\",\"thinking\":\"medium\"},\"deep\":{\"model\":\"provider/model\",\"thinking\":\"high\"},\"maxConcurrentWorkers\":2,\"defaultTimeoutMs\":300000,\"maxOutputBytes\":65536}"}
-~~~
-
-~~~json
-{"type":"extension_ui_response","id":"settings-1","cancelled":true}
-~~~
-
-RPC config 为展开后的格式：version=2，normal/deep 为 model/thinking 对象；引用别名的路由另带 `ref`（如 `"opus"`、`"astra-medium"`），config 另可带 `aliases`。响应保留它们即可在保存时保留别名，`ref` 须与展开后的 model/thinking 一致。除可选的 `overrides`、`aliases` 外，不接受示例以外的顶层字段。整数范围：并发 1–16、超时 1000–3600000 ms、输出 8192–1048576 字节。后端 schema、模型/Thinking 校验及原子保存具有权威性，UI 不直接写文件。无效提交以新 id 重开，保留草稿并替换请求 id；error 为 {code,field?,model?,thinking?,message?}，码为 invalid-config/invalid-number/model-unavailable/thinking-unsupported/save-failed。变更成功保存才通知 pi-goui:event:v1: + {"name":"worker.settings-saved","data":{}}，无变化不发；命令失败可通知 worker.settings-error {message}。普通 prompt 响应仅确认命令，不返回配置。
-
-### 只读记录 RPC
-
-只使用宿主任务的 transcript:{version:1,id:UUID}，绝不使用模型返回的路径；可选 incomplete/error 标识 size_limit/io_error/protocol_error。
-~~~json
-{"id":"rpc-1","type":"prompt","message":"/pi-ui-rpc {\"id\":\"read-1\",\"method\":\"worker.transcript\",\"params\":{\"descriptor\":{\"version\":1,\"id\":\"11111111-1111-4111-8111-111111111111\"}}}"}
-~~~
-
-外层 rpc-1 仅确认命令；另一条 extension_ui_request/method notify 的 message 为 pi-ui:rpc:v1: 加：
-~~~json
-{"id":"read-1","result":{"cursor":"22222222-2222-4222-8222-222222222222","reset":true,"records":[{"type":"worker_transcript_header","version":1,"id":"11111111-1111-4111-8111-111111111111","cwd":"/project","entries":[]},{"type":"message_end","message":{"role":"user","content":"Inspect the project","timestamp":1730000000000}},{"type":"worker_transcript_end","status":"completed","complete":true}],"more":false,"partial":false}}
-~~~
-
-关联内层 read-1，忽略通知 id。下次 params 为 `{descriptor:{version:1,id:"…"},cursor:"RETURNED_CURSOR"}`。后端校验 UUID/版本/路径及游标；不得制造偏移/游标或跨记录复用。单次最多读 4 MiB，游标闲置五分钟过期，重载/淘汰可 reset。
-- reset:true 先丢弃旧回放再应用有序 JSON 对象 records。头包含 version/id/cwd/entries，随后为正常 Pi 事件；新 entries 为空，旧继承条目可读但不作为本任务内容显示。
-- more:true 表示已有未读字节，应继续；more:false 不代表任务完成。需要时有界间隔轮询。partial:true 表示后端保留不完整 LF 行，不是完整事件；终止记录、关闭查看器或所有者后端/会话变化时停止。
-- 错误为 {id,error:{code,message}}，含 unavailable/invalid-transcript/transcript-not-found/transcript-permission/transcript-read-failed/response-too-large。保留已显示消息并标注缺失，回退任务快照，**不自行读取私有文件**；显式重试，不无限循环。关闭/取消查看器不会取消 Worker。
+进程内 `readTranscript` 使用任务提供的描述符分页读取本地记录。每次最多读取 4 MiB；续读使用返回的游标，不跨记录复用。游标闲置五分钟过期，收到 `reset` 时先丢弃旧回放。`more: false` 不代表任务完成，关闭查看器也不会取消任务。
 
 ## 记录隐私与保留
 

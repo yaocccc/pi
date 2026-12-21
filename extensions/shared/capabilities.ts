@@ -3,7 +3,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 /** In-process discovery over the session's event bus, never a module-global registry.
  * Providers expose data/methods; callers decide when to use them. Discovery is
  * synchronous, so it is independent of extension load order once loading finishes.
- * Remote frontends should bridge these methods rather than share configuration files.
  */
 const CHANNEL = "pi:capability:discover:v1";
 type Host = Pick<ExtensionAPI, "events">;

@@ -17,8 +17,8 @@ test("capability sources do not depend on host UI implementations or frontend id
 	for (const path of await sources(new URL("../", import.meta.url))) {
 		const source = await readFile(path, "utf8");
 		assert.doesNotMatch(source, /from\s+["'][^"']*(?:pi-ui|pi-tui)[^"']*["']/, path.pathname);
-		assert.doesNotMatch(source, /\b(?:ctx|context)\??\.(?:ui|hasUI)\b|\["ui"\]|\['ui'\]/, path.pathname);
-		assert.doesNotMatch(source, /\b(?:renderCall|renderResult|renderShell|registerToolRenderer|registerMessageRenderer|isGoUI|supportsStructuredUI|PI_GOUI_PROTOCOL|PI_UI_PROTOCOL)\b/, path.pathname);
+		assert.doesNotMatch(source, /\b(?:ctx|context)\??\.(?:ui|hasUI|mode)\b|\["ui"\]|\['ui'\]/, path.pathname);
+		assert.doesNotMatch(source, /\b(?:renderCall|renderResult|renderShell|registerToolRenderer|registerMessageRenderer)\b/, path.pathname);
 	}
 });
 

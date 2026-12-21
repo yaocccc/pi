@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { registerCodexFastUI } from './index.ts';
-import { registerExtensionRpc, EXTENSION_RPC_PREFIX } from '../rpc.ts';
 import { getCapability } from '../../shared/capabilities.ts';
 import { CODEX_FAST_CAPABILITY, type CodexFastService } from '../../codex-fast/api.ts';
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -103,9 +102,9 @@ test('running extension ignores externally saved mode for requests and menu', as
     assert.equal(fixture.tier(), undefined, 'bad external write cannot change the live mode');
 });
 
-test('standalone adapter registers codex-fast and its RPC bridge', async (t) => {
+test('standalone adapter registers only the two settings commands', async (t) => {
     const fixture = await setup(t, { level: 'normal' });
-    assert.deepEqual([...fixture.commands.keys()], ['pi-ui-rpc', 'codex-fast', 'codex_settings']);
+    assert.deepEqual([...fixture.commands.keys()], ['codex-fast', 'codex_settings']);
 });
 
 for (const level of levels) {
@@ -243,101 +242,36 @@ test('new level precedence, strict legacy booleans, malformed values, and missin
 });
 
 for (const answer of [undefined, 'fast', 'invalid']) {
-    test(`RPC settings without protocol flags: ${answer ?? 'cancel'}`, async (t) => {
-        const fixture = await setup(t, { level: 'normal' });
-        const previous = { PI_UI_PROTOCOL: process.env.PI_UI_PROTOCOL, PI_GOUI_PROTOCOL: process.env.PI_GOUI_PROTOCOL };
-        for (const name of Object.keys(previous)) delete process.env[name];
-        t.after(() => { for (const [name, value] of Object.entries(previous)) { if (value === undefined) delete process.env[name]; else process.env[name] = value; } });
-        const events: any[] = [];
-        const counts = trackSaves(t, fixture.file);
-        await fixture.commands.get('codex-fast').handler('', {
-            mode: 'rpc', hasUI: true,
-            sessionManager: { getSessionId: () => 'session' },
+    test(`standard RPC menu selects by displayed label: ${answer}`, async (t) => {
+        const h = await setup(t, { level: 'normal' });
+        const notices: string[] = [];
+        await h.commands.get('codex_settings').handler('', {
+            mode: 'rpc', hasUI: true, sessionManager: { getSessionId: () => 'session' },
             ui: {
-                select: () => assert.fail('Go owns the settings menu'),
-                input: async (title: string, payload: string) => {
-                    assert.equal(title, 'pi-goui:codex-fast:v1');
-                    assert.deepEqual(JSON.parse(payload), { level: 'normal' });
-                    assert.deepEqual(counts, { writes: 0, renames: 0 });
+                select: async (_title: string, options: string[]) => {
+                    assert.deepEqual(options, labels({ level: 'normal' }));
                     return answer;
                 },
-                notify: (message: string) => {
-                    assert.ok(message.startsWith('pi-goui:event:v1:'));
-                    events.push(JSON.parse(message.slice('pi-goui:event:v1:'.length)));
-                },
+                notify: (message: string) => notices.push(message),
             },
         });
-        assert.deepEqual(fixture.saved(), { level: answer === 'fast' ? 'fast' : 'normal' });
-        assert.deepEqual(counts, answer === 'fast' ? { writes: 1, renames: 1 } : { writes: 0, renames: 0 });
-        assert.deepEqual(events, answer === undefined ? [] : answer === 'fast'
-            ? [{ name: 'codex.settings-saved', data: { level: 'fast' } }]
-            : [{ name: 'codex.settings-error', data: { code: 'invalid-level', message: 'invalid' } }]);
+        assert.equal(h.saved().level, answer === 'fast' ? 'fast' : 'normal');
+        assert.deepEqual(notices, answer === 'fast' ? ['Codex 档位已设为 fast'] : []);
     });
 }
 
-test('native mode does not select Go protocol even with capability environment', async (t) => {
-    const fixture = await setup(t, { level: 'normal' });
-    const previous = process.env.PI_GOUI_PROTOCOL;
-    process.env.PI_GOUI_PROTOCOL = '1';
-    t.after(() => { if (previous === undefined) delete process.env.PI_GOUI_PROTOCOL; else process.env.PI_GOUI_PROTOCOL = previous; });
-    await fixture.commands.get('codex-fast').handler('', {
-        mode: 'tui', hasUI: true,
-        sessionManager: { getSessionId: () => 'session' },
-        ui: { select: async (_title: string, options: string[]) => options[1], input: () => assert.fail('native must not use Go protocol'), notify: () => {} },
-    });
-    assert.deepEqual(fixture.saved(), { level: 'fast' });
-});
-
-test('Go save failure emits data error and retains persisted configuration', async (t) => {
-    const fixture = await setup(t, { level: 'normal' });
-    const previous = process.env.PI_GOUI_PROTOCOL;
-    process.env.PI_GOUI_PROTOCOL = '1';
-    t.after(() => { if (previous === undefined) delete process.env.PI_GOUI_PROTOCOL; else process.env.PI_GOUI_PROTOCOL = previous; });
-    mkdirSync(`${fixture.file}.${process.pid}.tmp`);
-    const events: any[] = [];
-    await fixture.commands.get('codex-fast').handler('', {
-        mode: 'rpc', hasUI: true,
-        sessionManager: { getSessionId: () => 'session' },
-        ui: { input: async () => 'fast', notify: (message: string) => events.push(JSON.parse(message.slice('pi-goui:event:v1:'.length))) },
-    });
-    assert.deepEqual(fixture.saved(), { level: 'normal' });
-    assert.equal(events.length, 1);
-    assert.equal(events[0].name, 'codex.settings-error');
-    assert.match(events[0].data.message, /EISDIR/);
-});
-
-
-test('direct capability saves and RPC saves share committed facts', async (t) => {
-    const previous = process.env.PI_GOUI_PROTOCOL;
-    process.env.PI_GOUI_PROTOCOL = '1';
-    t.after(() => { if (previous === undefined) delete process.env.PI_GOUI_PROTOCOL; else process.env.PI_GOUI_PROTOCOL = previous; });
+test('direct capability saves notify the current UI only after commit', async (t) => {
     const h = await setup(t, { level: 'normal' });
     const messages: string[] = [];
     const ctx = { mode: 'rpc', hasUI: true, sessionManager: { getSessionId: () => 'session' }, ui: { notify: (message: string) => messages.push(message) } };
     h.handlers.get('session_start')({}, ctx);
     const service = getCapability<CodexFastService>(h.pi, CODEX_FAST_CAPABILITY)!;
     service.setLevel('fast');
-    assert.equal(messages.filter(message => message.includes('codex.settings-saved')).length, 1);
-    registerExtensionRpc(h.pi);
-    const invoke = async (id: string, method: string, params?: unknown) => {
-        await h.commands.get('pi-ui-rpc').handler(JSON.stringify({ id, method, params }), ctx);
-        return JSON.parse(messages.filter(message => message.startsWith(EXTENSION_RPC_PREFIX)).at(-1)!.slice(EXTENSION_RPC_PREFIX.length));
-    };
-    assert.deepEqual(await invoke('read', 'codex-fast.get'), { id: 'read', result: { level: 'fast', levels } });
-    assert.deepEqual(await invoke('save', 'codex-fast.set', { level: 'ultrafast' }), { id: 'save', result: { level: 'ultrafast', levels } });
-    assert.equal(h.saved().level, 'ultrafast');
-    assert.equal(messages.filter(message => message.includes('codex.settings-saved')).length, 2);
-    assert.deepEqual(await invoke('restore', 'codex-fast.apply', { level: 'normal' }), { id: 'restore', result: { level: 'normal', levels } });
-    assert.equal(service.getConfig().level, 'normal');
-    assert.equal(h.saved().level, 'ultrafast');
-    assert.equal((await invoke('bad-restore', 'codex-fast.apply', { level: 'invalid' })).error.code, 'invalid-level');
-    assert.equal((await invoke('bad', 'codex-fast.set', { level: 'invalid' })).error.code, 'invalid-level');
-    assert.equal(messages.filter(message => message.includes('codex.settings-saved')).length, 2);
+    assert.deepEqual(messages, ['Codex 档位已设为 fast']);
     mkdirSync(h.file + '.' + process.pid + '.tmp');
-    assert.equal((await invoke('failed', 'codex-fast.set', { level: 'normal' })).error.code, 'EISDIR');
-    assert.equal(h.saved().level, 'ultrafast');
-    assert.equal(messages.filter(message => message.includes('codex.settings-saved')).length, 2);
-    h.handlers.get('session_shutdown')({});
+    assert.throws(() => service.setLevel('normal'), { code: 'EISDIR' });
+    assert.equal(h.saved().level, 'fast');
+    assert.deepEqual(messages, ['Codex 档位已设为 fast']);
 });
 
 test('Codex dialog lifecycle is isolated between adapter instances', async (t) => {
@@ -353,12 +287,12 @@ test('Codex dialog lifecycle is isolated between adapter instances', async (t) =
     const answer = deferred<string | undefined>();
     const ctx = {
         mode: 'rpc', hasUI: true, sessionManager: { getSessionId: () => 'same-id' },
-        ui: { input: () => answer.promise, notify: (message: string) => oldNotices.push(message) },
+        ui: { select: () => answer.promise, notify: (message: string) => oldNotices.push(message) },
     };
     const pending = old.commands.get('codex-fast').handler('', ctx);
     old.handlers.get('session_shutdown')({});
     await current.commands.get('codex-fast').handler('', {
-        ...ctx, ui: { input: async () => 'fast', notify: (message: string) => currentNotices.push(message) },
+        ...ctx, ui: { select: async () => 'fast', notify: (message: string) => currentNotices.push(message) },
     });
     answer.resolve('fast');
     await pending;
@@ -367,32 +301,6 @@ test('Codex dialog lifecycle is isolated between adapter instances', async (t) =
     assert.deepEqual(current.saved(), { level: 'fast' });
     assert.equal(currentNotices.length, 1);
 });
-
-for (const method of ['codex-fast.get', 'codex-fast.set']) {
-    test(`${method} cannot leave a stale menu able to overwrite the current owner`, async (t) => {
-        const h = await setup(t, { level: 'normal' });
-        const counts = trackSaves(t, h.file);
-        const answer = deferred<string | undefined>();
-        const oldNotices: string[] = [];
-        const notices: string[] = [];
-        const ctx = {
-            mode: 'rpc', hasUI: true, sessionManager: { getSessionId: () => 'origin' },
-            ui: { input: () => answer.promise, notify: (message: string) => oldNotices.push(message) },
-        };
-        const pending = h.commands.get('codex-fast').handler('', ctx);
-        await h.commands.get('pi-ui-rpc').handler(JSON.stringify({ id: 'read', method, params: { level: 'normal' } }), {
-            ...ctx,
-            sessionManager: { getSessionId: () => method.endsWith('.get') ? 'replacement' : 'origin' },
-            ui: { notify: (message: string) => notices.push(message) },
-        });
-        answer.resolve('fast');
-        await pending;
-        assert.deepEqual(h.saved(), { level: 'normal' });
-        assert.deepEqual(oldNotices, []);
-        assert.deepEqual(counts, method.endsWith('.set') ? { writes: 1, renames: 1 } : { writes: 0, renames: 0 });
-        assert.equal(notices.filter(message => message.includes('codex.settings-saved')).length, method.endsWith('.set') ? 1 : 0);
-    });
-}
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -414,7 +322,7 @@ for (const mode of ['rpc', 'tui'] as const) {
                     mode, hasUI: true,
                     sessionManager: { getSessionId: () => sessionId },
                     ui: {
-                        input: () => answer.promise, select: () => answer.promise,
+                        select: () => answer.promise,
                         notify: (message: string) => notices.push(message),
                     },
                 };
@@ -447,11 +355,11 @@ for (const mode of ['rpc', 'tui'] as const) {
         let answer = old;
         const ctx = {
             mode, hasUI: true, sessionManager: { getSessionId: () => 'origin' },
-            ui: { input: () => answer.promise, select: () => answer.promise, notify: (message: string) => notices.push(message) },
+            ui: { select: () => answer.promise, notify: (message: string) => notices.push(message) },
         };
         const pending = h.commands.get('codex-fast').handler('', ctx);
         answer = deferred<string | undefined>();
-        answer.resolve(mode === 'rpc' ? 'normal' : 'normal · 当前');
+        answer.resolve('normal · 当前');
         await h.commands.get('codex-fast').handler('', ctx);
         old.resolve('fast');
         await pending;

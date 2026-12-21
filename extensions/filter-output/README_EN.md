@@ -40,17 +40,8 @@ Filtering is UI-independent; only notices require the adapter. There is no confi
 
 [index.ts](index.ts) is authoritative. Frontends must not rerun masking or try to restore text.
 
-## Third-party UI: consume processed results only
+## Filter notifications
 
-Render results from standard Pi tool events/messages; no extension-specific call is needed. Missing adapters or notices do not mean filtering is disabled.
-
-With the corresponding UI loaded, hiding a sensitive-file read result emits the following; other text masking does not:
-~~~json
-{"type":"extension_ui_request","id":"notice-filter-1","method":"notify","notifyType":"warning","message":"pi-goui:event:v1:{\"name\":\"filter.redacted\",\"data\":{\"path\":\".env\"}}"}
-~~~
-
-Strip only the exact pi-goui:event:v1: prefix and parse JSON. data.path identifies the hidden file; consider path privacy when displaying it. Facts omit file contents and recovery handles. Do not send extension_ui_response; ignore unknown/malformed events and do not replay historical notices as new warnings.
-
-In-process hosts may subscribe to pi:frontend-event:v1, filtering {context,event} by event.name="filter.redacted". Use context for ownership and unsubscribe on unload. Observer failures do not affect filtering. There is no UI protocol for toggles, rule management, raw export, or show-original.
+[pi-ui](../pi-ui/README_EN.md) uses a standard Pi notification when a file result is hidden. In-process extensions can observe `filter.redacted` on `pi:frontend-event:v1`. Treat `data.path` as potentially private; the event carries neither file contents nor a recovery handle.
 
 See [pi-ui](../pi-ui/README_EN.md) for common boundaries. This event only reports a hidden sensitive-file result, not proof that all results are completely redacted.

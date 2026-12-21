@@ -3,7 +3,7 @@ import test from "node:test";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createEventBus } from "@earendil-works/pi-coding-agent";
-import { getCapability } from "../shared/capabilities.ts";
+import { getCapability, sessionActivities } from "../shared/capabilities.ts";
 import { ASK_QUESTION_SERVICE, ASK_QUESTION_INTERACTION } from "../ask-question/api.ts";
 import { WORKER_CAPABILITY } from "../worker/api.ts";
 import { CODEX_FAST_CAPABILITY } from "../codex-fast/api.ts";
@@ -28,6 +28,7 @@ for (const order of ["absent", "first", "last"]) test(`real loader: pi-ui ${orde
 		for (const name of [ASK_QUESTION_SERVICE, WORKER_CAPABILITY, CODEX_FAST_CAPABILITY]) {
 			assert.ok(getCapability({ events }, name), `${name} must be discoverable`);
 		}
+		assert.deepEqual(sessionActivities({ events }).map(({ name }) => name).sort(), ["Online compaction", "Worker"]);
 		assert.equal(Boolean(getCapability({ events }, ASK_QUESTION_INTERACTION)), order !== "absent");
 		const ui = result.extensions.find((extension: any) => extension.path === adapter);
 		for (const extension of result.extensions) {
@@ -40,9 +41,7 @@ for (const order of ["absent", "first", "last"]) test(`real loader: pi-ui ${orde
 		}
 		if (ui) {
 			assert.equal(ui.tools.size, 0, "the adapter never replaces capability tools");
-			assert.ok(ui.commands.has("worker_settings"));
-			assert.ok(ui.commands.has("worker_stop"));
-			assert.ok(ui.commands.has("codex-fast"));
+			assert.deepEqual([...ui.commands.keys()].sort(), ["codex-fast", "codex_settings", "worker_settings", "worker_stop"]);
 			for (const name of ["worker", "ask_question", "obs_recall", "update_plan"]) {
 				assert.ok(ui.toolRenderers.some((resolve: any) => resolve(name, () => undefined)), `${name} renderer`);
 			}

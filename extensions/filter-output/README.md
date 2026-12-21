@@ -40,17 +40,8 @@ export default function (pi: ExtensionAPI) {
 
 权威实现见 [index.ts](index.ts)；前端不重复执行脱敏，也不尝试还原文本。
 
-## 第三方 UI：只消费处理后结果
+## 过滤通知
 
-使用标准 Pi 工具事件/消息中的结果作为显示源，无需调用过滤扩展。无适配器或通知缺失不代表过滤关闭。
-
-加载对应 UI 后，敏感文件 read 被整体隐藏时会收到（其他文本掩码没有该事件）：
-~~~json
-{"type":"extension_ui_request","id":"notice-filter-1","method":"notify","notifyType":"warning","message":"pi-goui:event:v1:{\"name\":\"filter.redacted\",\"data\":{\"path\":\".env\"}}"}
-~~~
-
-只剥离精确 pi-goui:event:v1: 前缀并解析 JSON。data.path 是被隐藏的文件路径，展示时应考虑路径隐私；事实不包含文件内容或恢复句柄。无需 extension_ui_response，未知/畸形事件忽略，不将历史通知重放为新警告。
-
-同进程宿主可订阅 pi:frontend-event:v1 并按 event.name="filter.redacted" 过滤 {context,event}；context 用于来源归属，卸载时取消订阅。观察者异常不影响过滤结果。不提供启停、规则管理、导出原文或 show-original 的 UI 协议。
+[pi-ui](../pi-ui/README.md) 通过 Pi 标准通知提示文件结果已隐藏。同进程扩展可在 `pi:frontend-event:v1` 中订阅 `filter.redacted` 事实。`data.path` 可能涉及隐私；事件不包含文件内容或恢复句柄。
 
 通用边界见 [pi-ui](../pi-ui/README.md)。此事件只表示隐藏了某个敏感文件结果，不能作为所有结果均已完整脱敏的证明。

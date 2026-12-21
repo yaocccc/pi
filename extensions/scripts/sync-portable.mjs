@@ -13,16 +13,15 @@ const stopCapabilitiesBefore = {
   "filter-output": "activity queries",
   "codex-fast": "activity providers",
 };
-const stopUIBefore = { "ask-question": "structured events", "codex-fast": "fact subscriptions" };
 const copies = [];
 for (const name of modules) {
   copies.push(["shared/capabilities.ts", `${name}/capabilities.ts`, [], stopCapabilitiesBefore[name]]);
-  const imports = stopUIBefore[name] ? [] : [["../../shared/capabilities.ts", `../../${name}/capabilities.ts`]];
-  copies.push(["pi-ui/shared/portable.ts", `pi-ui/${name}/support.ts`, imports, stopUIBefore[name]]);
 }
-for (const name of ["worker", "codex-fast"]) copies.push(["pi-ui/rpc.ts", `pi-ui/${name}/bridge.ts`, [["../shared/capabilities.ts", `../../${name}/capabilities.ts`]]]);
 copies.push(["shared/session-policy.ts", "autoname/session-policy.ts"]);
-for (const name of ["autoname", "filter-output", "sol-pi", "worker"]) copies.push(["shared/frontend.ts", `${name}/frontend.ts`]);
+for (const name of ["autoname", "filter-output", "sol-pi", "worker"]) {
+  copies.push(["shared/frontend.ts", `${name}/frontend.ts`]);
+  copies.push(["pi-ui/shared/portable.ts", `pi-ui/${name}/support.ts`, [["../../shared/capabilities.ts", `../../${name}/capabilities.ts`]]]);
+}
 copies.push(["shared/token-estimate.ts", "worker/token-estimate.ts"]);
 copies.push(["pi-ui/shared/frame.ts", "pi-ui/ask-question/frame.ts"]);
 copies.push(["pi-ui/shared/tool-tokens.ts", "pi-ui/worker/tool-tokens.ts", [["../../shared/token-estimate.ts", "../../worker/token-estimate.ts"]]]);

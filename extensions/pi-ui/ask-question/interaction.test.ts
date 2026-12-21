@@ -1,19 +1,11 @@
 import assert from "node:assert/strict";
-import test, { after } from "node:test";
+import test from "node:test";
 import { EventEmitter } from "node:events";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Container } from "@earendil-works/pi-tui";
 import askQuestion from "../../ask-question/index.ts";
 import { registerAskQuestionUI } from "./index.ts";
-
-// Keep native/basic UI tests independent of the legacy question override.
-const goQuestion = process.env.PI_GOUI_ASK_QUESTION;
-delete process.env.PI_GOUI_ASK_QUESTION;
-after(() => {
-	if (goQuestion === undefined) delete process.env.PI_GOUI_ASK_QUESTION;
-	else process.env.PI_GOUI_ASK_QUESTION = goQuestion;
-});
 
 // Use installed Pi's real editor-replacing custom lifecycle, not concurrent UI mocks.
 const piRoot = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
@@ -116,10 +108,11 @@ function basicUIHarness(responses: { select?: Array<string | undefined>; input?:
 	askQuestion(pi as any);
 	registerAskQuestionUI(pi as any);
 	const ctx = {
-		cwd: process.cwd(), hasUI: true, mode: "print", sessionManager: { getBranch: () => [] },
+		cwd: process.cwd(), hasUI: true, mode: "rpc", sessionManager: { getBranch: () => [] },
 		ui: {
 			select: async (...args: any[]) => { calls.push({ method: "select", args }); return responses.select?.shift(); },
 			input: async (...args: any[]) => { calls.push({ method: "input", args }); return responses.input?.shift(); },
+			confirm: async (...args: any[]) => { calls.push({ method: "confirm", args }); return true; },
 			notify: (...args: any[]) => calls.push({ method: "notify", args }),
 		},
 	};
@@ -160,7 +153,7 @@ test("Basic UI questionnaire asks each labeled question and cancellation discard
 		{ label: "Second", question: "Two?", options: ["C", "D"] },
 	] });
 	assert.deepEqual(result.details.questions.map((question: any) => question.answer), ["A", "D"]);
-	assert.deepEqual(completed.calls.filter(({ method }) => method === "select").map(({ args }) => args[0]), ["First", "Second"]);
+	assert.deepEqual(completed.calls.filter(({ method }) => method === "select").map(({ args }) => args[0]), ["First · One?", "Second · Two?"]);
 
 	const cancelled = basicUIHarness({ select: ["A", undefined] });
 	const cancelledResult = await cancelled.call(multi);

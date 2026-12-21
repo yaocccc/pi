@@ -6,11 +6,11 @@ Personal [Pi Coding Agent](https://pi.dev) configuration and optional extensions
 
 ## Getting started
 
-- **UI frontend**: this repository no longer ships a frontend; the UI is now the independently maintained [Mogu](https://github.com/yaocccc/mogu). See its repository for installation, usage, and verification.
+- **UI**: Use Pi’s built-in interface. [Mogu](https://github.com/yaocccc/mogu) is a separate, optional frontend.
 - **Optional capabilities**: follow the [extension guide](extensions/README_EN.md) for the whole package, or a module README to copy its capability/UI directory pair. Do not register code that Pi already discovers automatically.
 - **Keep your own settings**: do not copy this repository's settings, models, or authentication configuration. Extensions have local machine privileges; review their source before running them.
 
-Native Pi's `/reload` reloads extensions; when using an RPC frontend, extension changes require restarting the backend.
+Use `/reload` in Pi’s TUI after changing extensions.
 
 With [persistent-reasoning](extensions/persistent-reasoning/README_EN.md) loaded, `max` on GPT-6.3 Astra (`gpt-6.3-astra`) via `openai` or `openai-codex` uses Persistent Reasoning (up to 24 hours) instead of fixed effort. `openai` uses the official hosted protocol; `openai-codex` uses client-side injection and needs a valid Codex model cache, otherwise it keeps native `max`.
 
@@ -19,8 +19,8 @@ With [persistent-reasoning](extensions/persistent-reasoning/README_EN.md) loaded
 | Need | Guide |
 | --- | --- |
 | Install, select, or maintain extensions | [Extension overview and module index](extensions/README_EN.md) |
-| Use questionnaires, Worker, Codex Fast, or SoL-Pi | Each module README linked from the overview owns its configuration, protocol, and safety limits |
-| Build a third-party UI | [Capability boundaries and RPC bridge](extensions/pi-ui/README_EN.md), plus module protocols |
+| Use questionnaires, Worker, Codex Fast, or SoL-Pi | Each module README linked from the overview owns its configuration, interfaces, and safety limits |
+| Extend the built-in UI | [In-process adapters and capability boundaries](extensions/pi-ui/README_EN.md) |
 | Regress the whole repository | [Complete extension tests](extensions/README_EN.md#update-uninstall-and-maintain); start with isolated environments and fake backends |
 | Use or modify the UI frontend | [Mogu](https://github.com/yaocccc/mogu) (separate project) |
 | Understand Agent working rules | [Engineering rules](AGENTS.md), [Worker orchestration skill](extensions/worker/SKILL.md) |

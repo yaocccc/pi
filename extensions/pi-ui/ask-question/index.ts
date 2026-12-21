@@ -6,7 +6,7 @@ import { askQuestions } from './rpc.ts';
 
 export default registerAskQuestionUI;
 
-/** Optional native/RPC compatibility adapter. Loading this never replaces the tool
+/** Optional Pi UI adapter. Loading this never replaces the tool
  * or its authority to validate answers and own cancellation/queue state.
  */
 export function registerAskQuestionUI(pi: ExtensionAPI): void {

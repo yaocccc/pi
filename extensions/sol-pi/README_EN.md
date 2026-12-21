@@ -27,7 +27,7 @@ export default function (pi: ExtensionAPI) {
 
 Then load the capability entry and my-ui.ts, **not also the UI entry or whole-package adapter**. Do not explicitly reload an auto-discovered capability either. UI does not register/replace capabilities; execution and validation remain capability-owned without it. Unsupported interactions never imply consent.
 
-Add `--mode rpc` for RPC; structured UI is the default, without protocol environment variables. The installation baseline is Node 22.19+ / Pi 1.5.2, which supplies SDK, pi-tui and typebox; repository node_modules is unnecessary. Supply your own models, authentication and settings. **Installability does not establish OCC compatibility with that SDK**; see below.
+The installation baseline is Node 22.19+ / Pi 1.5.2, which supplies SDK, pi-tui and typebox; repository node_modules is unnecessary. Supply your own models, authentication and settings. **Installability does not establish OCC compatibility with that SDK**; see below.
 
 ## Tools and data
 
@@ -82,48 +82,11 @@ An eligible turn_end freezes a snapshot. If OCC cannot serialize the branch or c
 
 Implementation: [OCC entry](extensions/online-context-compact/extension.ts), [ObservationPack](extensions/observation-pack/index.ts), [runtime paths](runtime-paths.ts).
 
-## Third-party UI: observe, do not control compaction
+## Compaction notifications and tool results
 
-See [pi-ui](../pi-ui/README_EN.md) for common transport. Historical `pi-goui:*` names require no specific frontend. There are no `sol-pi.compact`, `plan.get/set` or `observation.read` remote methods; standard Pi compact is a separate host operation. `get_commands` lists neither tools nor services and cannot detect presence. Do not send /update_plan, /obs_recall or a model prompt to probe availability. Keep the ordinary view until recognized state arrives.
+[pi-ui](../pi-ui/README_EN.md) displays ordinary notifications for the in-process events `context.ready` (summary generated), `context.applied` (applied), and `context.failed` (failure). Notifications are not durable state. Estimated metrics for applied summaries are stored in `sol-pi-online-context-metrics-v1` entries on the active branch.
 
-For successful `tool_execution_end` with toolName=update_plan, read result.details (details on historical successful toolResult):
-```json
-{"boundary":true,"completed_step_ids":["inspect"],"progress_recorded":true,"task_status":"active","plan":[{"id":"inspect","goal":"Inspect inputs","status":"completed"},{"id":"apply","goal":"Apply change","status":"in_progress"}]}
-```
-
-plan is a full replacement. Do not reorder it or replace committed state with erroneous call arguments. boundary and related fields describe transitions; task_status=active **does not mean closing the session when all steps finish**.
-
-Query initial/resumed history (minimal response; real entries contain other internal fields):
-```json
-{"id":"history-1","type":"get_entries"}
-```
-```json
-{"type":"response","id":"history-1","command":"get_entries","success":true,"data":{"leafId":"entry-plan","entries":[{"id":"entry-plan","parentId":null,"type":"custom","customType":"sol-pi-online-context-state-v1","data":{"version":1,"plan":[{"id":"inspect","goal":"Inspect inputs","status":"completed"},{"id":"apply","goal":"Apply change","status":"in_progress"}]}}]}}
-```
-
-Follow parentId from leafId and project the latest version=1 state on the active branch, not the newest timestamp in the whole tree; never write it back. entry_appended may carry the same state. Rebuild on session replacement/fork/tree navigation. Unknown versions or missing/invalid data retain generic fallback, never fabricated plans; ignore other internal fields.
-
-With RPC UI loaded, notifications look like:
-```json
-{"type":"extension_ui_request","id":"notice-1","method":"notify","notifyType":"info","message":"pi-goui:event:v1:{\"name\":\"context.applied\",\"data\":{\"beforeTokens\":12000,\"afterTokens\":7000,\"generationMs\":2400,\"durationMs\":8000}}"}
-```
-
-Strip the exact `pi-goui:event:v1:` prefix and parse {name,data}:
-- context.ready: {generationMs}, generated but not applied;
-- context.applied: {beforeTokens,afterTokens,generationMs,durationMs}, estimates may grow or shrink; generation and total elapsed milliseconds differ;
-- context.failed: {durationMs,reason}, preserve context/plan and optionally warn.
-
-Facts require no extension_ui_response, are not durable acknowledgments and have no universal severity. Ignore extra fields and unknown/malformed payloads. Missing notifications do not prove failure. Persisted metrics are active-branch `sol-pi-online-context-metrics-v1` custom entries with estimated:true and applied metrics; do not replay history as new toasts.
-
-Example obs_recall tool arguments and result details (raw text is in content):
-```json
-{"id":"obs_0123456789abcdef01234567","offset":0}
-```
-```json
-{"id":"obs_0123456789abcdef01234567","offset":0,"bytes":4096,"lines":80,"nextOffset":4096,"eof":false}
-```
-
-Details use nextOffset/eof; the text header uses next_offset/eof. Stop at eof=true. There is no dedicated RPC click-to-recall endpoint: do not implicitly prompt a model or read arbitrary host paths from UI. Missing IDs, changed sessions, invalid offsets and failed archive reconstruction are ordinary tool errors. Streaming and unknown future tools fall back to generic rendering; internal details are not authorization.
+A successful `update_plan` returns the complete plan; do not replace it with arguments from a failed call. `obs_recall` reads archives by byte offset. Continue at `details.nextOffset` and stop when `details.eof` is true. Tool results do not grant permission.
 
 ## Compatibility and validation
 

@@ -3,7 +3,7 @@ import type { ModelAliases, PresetConfig, RoutingConfig, Thinking, WorkerMode, W
 
 export const WORKER_CAPABILITY = "worker:v1";
 
-// Pure settings and wire contracts; no persistence, model registry, or UI implementation.
+// Pure settings and capability contracts; no persistence, model registry, or UI implementation.
 export const PRESETS = ["normal", "deep"] as const;
 export const MODES = ["planner", "executor", "reviewer"] as const;
 export const SESSION_MODES = ["new", "fork"] as const;
@@ -178,15 +178,6 @@ export function routeEntries(config: RoutingConfig, { enabledOnly = false } = {}
 
 /** Unlike legacy config loading, interactive saves reject rather than clamp/coerce input. */
 export function parseSettings(input: unknown): RoutingConfig {
-	return parseSettingsValue(input, true) as RoutingConfig;
-}
-
-/** Expand a retry draft without discarding invalid numeric edits. Not for saving. */
-export function parseSettingsDraft(input: unknown): Record<string, unknown> {
-	return parseSettingsValue(input, false);
-}
-
-function parseSettingsValue(input: unknown, validateNumbers: boolean): Record<string, unknown> {
 	const value: Record<string, unknown> = { version: 2, ...expandSettings(input) };
 	const override = invalidOverride(value.overrides);
 	if (override) fail({ code: "invalid-config", field: override });
@@ -195,16 +186,14 @@ function parseSettingsValue(input: unknown, validateNumbers: boolean): Record<st
 	if (fields.some((field) => !Object.hasOwn(value, field)) || Object.keys(value).some((key) => key !== "overrides" && key !== "aliases" && !fields.includes(key)) || value.version !== 2) {
 		return fail({ code: "invalid-config" });
 	}
-	if (validateNumbers) {
-		for (const [field, [min, max]] of Object.entries(SETTING_LIMITS)) {
-			const number = value[field];
-			if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) fail({ code: "invalid-number", field });
-		}
+	for (const [field, [min, max]] of Object.entries(SETTING_LIMITS)) {
+		const number = value[field];
+		if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) fail({ code: "invalid-number", field });
 	}
 	for (const preset of PRESETS) {
 		if (!validRoute(value[preset])) fail({ code: "invalid-config", field: preset });
 	}
-	return value;
+	return value as RoutingConfig;
 }
 
 export interface TranscriptReadRequest {
@@ -257,20 +246,4 @@ export function syncRouteRef(route: PresetConfig, aliases: ModelAliases = {}): v
 	});
 	if (matches.length === 1) route.ref = matches[0];
 	else delete route.ref;
-}
-
-/** A frontend that round-trips only expanded routes must not drop aliases or unchanged refs. */
-export function restoreAliasRefs(next: Record<string, unknown>, previous: RoutingConfig): void {
-	const restore = (route: unknown, old: PresetConfig | undefined) => {
-		if (!object(route) || !old?.ref || Object.hasOwn(route, "ref") || route.model !== old.model || !validRoute(route)) return;
-		route.ref = old.ref;
-		if (route.thinking !== old.thinking) syncRouteRef(route, previous.aliases);
-	};
-	for (const preset of PRESETS) restore(next[preset], previous[preset]);
-	if (!object(next.overrides)) return;
-	for (const [mode, entry] of Object.entries(next.overrides)) {
-		if (!object(entry)) continue;
-		const currentMode = Object.hasOwn(LEGACY_MODES, mode) ? LEGACY_MODES[mode as keyof typeof LEGACY_MODES] : mode as WorkerMode;
-		for (const preset of PRESETS) restore(entry[preset], previous.overrides?.[currentMode]?.[preset]);
-	}
 }

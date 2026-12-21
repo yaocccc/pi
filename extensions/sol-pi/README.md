@@ -27,7 +27,7 @@ export default function (pi: ExtensionAPI) {
 
 此时加载能力入口和 my-ui.ts，**不要再加载 UI 入口或整包适配器**。自动发现能力时也不要重复加载能力。UI 不注册/替换能力；缺少 UI 时执行与校验仍归能力，不支持的交互不能视为同意。
 
-RPC 在上述命令添加 `--mode rpc`，默认使用结构化 UI，无需协议环境变量。安装基线为 Node 22.19+ / Pi 1.5.2，SDK、pi-tui、typebox 由 Pi 提供；无需仓库 node_modules。模型、认证与配置仍由用户提供；**安装可用不代表 OCC 已通过该 SDK 的兼容验证**，见下文。
+安装基线为 Node 22.19+ / Pi 1.5.2，SDK、pi-tui、typebox 由 Pi 提供；无需仓库 node_modules。模型、认证与配置仍由用户提供；**安装可用不代表 OCC 已通过该 SDK 的兼容验证**，见下文。
 
 ## 工具与数据
 
@@ -82,48 +82,11 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 
 实现入口：[extension.ts](extensions/online-context-compact/extension.ts)、[观测打包](extensions/observation-pack/index.ts)、[运行路径](runtime-paths.ts)。
 
-## 第三方 UI：只观察，不控制压缩
+## 压缩通知与工具结果
 
-通用传输见 [pi-ui](../pi-ui/README.md)。历史 `pi-goui:*` 名称不要求特定前端。没有 `sol-pi.compact`、`plan.get/set`、`observation.read` 远程方法；标准 Pi compact 是独立宿主操作。`get_commands` 不列工具/服务，不能用于探测存在；不要发送 /update_plan、/obs_recall 或为探测而发模型提示。未看到识别的状态前维持普通视图。
+[pi-ui](../pi-ui/README.md) 订阅进程内的 `context.ready`（摘要生成）、`context.applied`（已应用）和 `context.failed`（失败）事件，显示普通通知。通知不代表持久化状态。已应用的估算指标保存在活动分支的 `sol-pi-online-context-metrics-v1` 条目中。
 
-成功 `tool_execution_end` 的 toolName=update_plan 时读取 result.details（历史成功 toolResult 读取 details）：
-```json
-{"boundary":true,"completed_step_ids":["inspect"],"progress_recorded":true,"task_status":"active","plan":[{"id":"inspect","goal":"Inspect inputs","status":"completed"},{"id":"apply","goal":"Apply change","status":"in_progress"}]}
-```
-
-plan 为完整替换，勿排序或以错误调用参数覆盖已提交计划。boundary 等是转换事实；task_status=active **不表示全部完成时关闭会话**。
-
-初始化/恢复查询历史（响应为最小示例，真实状态还有内部字段）：
-```json
-{"id":"history-1","type":"get_entries"}
-```
-```json
-{"type":"response","id":"history-1","command":"get_entries","success":true,"data":{"leafId":"entry-plan","entries":[{"id":"entry-plan","parentId":null,"type":"custom","customType":"sol-pi-online-context-state-v1","data":{"version":1,"plan":[{"id":"inspect","goal":"Inspect inputs","status":"completed"},{"id":"apply","goal":"Apply change","status":"in_progress"}]}}]}}
-```
-
-从 leafId 沿 parentId 找活动分支，只投影其最新 version=1 状态，不按全树时间戳挑选、不写回。entry_appended 可带同类状态；替换会话/fork/树导航须重建。未知版本、缺失/非法数据降级通用视图，不编造计划，忽略其他内部字段。
-
-RPC UI 加载后通知示例：
-```json
-{"type":"extension_ui_request","id":"notice-1","method":"notify","notifyType":"info","message":"pi-goui:event:v1:{\"name\":\"context.applied\",\"data\":{\"beforeTokens\":12000,\"afterTokens\":7000,\"generationMs\":2400,\"durationMs\":8000}}"}
-```
-
-去掉精确前缀 `pi-goui:event:v1:` 后解析 {name,data}：
-- context.ready: {generationMs}，仅生成完成；
-- context.applied: {beforeTokens,afterTokens,generationMs,durationMs}，估计可增可减，毫秒生成耗时与总耗时不同；
-- context.failed: {durationMs,reason}，保留上下文/计划，可显示警告。
-
-这些事实不需 extension_ui_response，不是持久确认，也无统一严重度；忽略多余字段、未知/畸形消息。缺少通知不证明失败。持久指标在活动分支 `sol-pi-online-context-metrics-v1` custom entry，含 estimated:true 及 applied 指标；不要将历史指标重放为新 toast。
-
-obs_recall 的工具参数及返回 details 示例（原文在 content）：
-```json
-{"id":"obs_0123456789abcdef01234567","offset":0}
-```
-```json
-{"id":"obs_0123456789abcdef01234567","offset":0,"bytes":4096,"lines":80,"nextOffset":4096,"eof":false}
-```
-
-details 使用 nextOffset/eof；文本头为 next_offset/eof，eof=true 时停止。无专用 RPC 点击取片段接口，不要隐式发模型提示或用 UI 任意读宿主路径；ID 未找到、会话改变、偏移非法或归档重建失败显示普通工具错误。渲染中和未来新增工具先按普通工具回退，勿把内部 details 当授权来源。
+`update_plan` 成功后返回完整计划，不能用失败调用的参数覆盖它。`obs_recall` 按字节偏移读取归档，下一段从 `details.nextOffset` 开始，`details.eof` 为真时停止。工具结果不是授权。
 
 ## 兼容性与验证
 

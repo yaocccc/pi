@@ -24,7 +24,7 @@ export type ModeOverride = Partial<Record<WorkerPreset, PresetConfig>> & { enabl
 export type RouteOverrides = Partial<Record<WorkerMode, ModeOverride>>;
 
 export type RoutingConfig = Record<WorkerPreset, PresetConfig> & Record<keyof typeof SETTING_LIMITS, number> & {
-	/** Version of the expanded settings RPC, not the on-disk format. */
+	/** Version of the expanded settings object, not the on-disk format. */
 	version: number;
 	aliases?: ModelAliases;
 	overrides?: RouteOverrides;

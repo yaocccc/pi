@@ -14,80 +14,59 @@ test('the adapter registers only presentation and leaves unrelated renderer reso
     assert.equal(resolver('ask_question', () => { throw new Error('should resolve locally'); }), nativeRenderers);
 });
 
-for (const capability of [undefined, 'PI_UI_PROTOCOL', 'PI_GOUI_ASK_QUESTION', 'PI_GOUI_PROTOCOL']) {
-test(`${capability}: structured questionnaire RPC sends all questions and returns confirmed answers`, async () => {
-    const previous = { PI_UI_PROTOCOL: process.env.PI_UI_PROTOCOL, PI_GOUI_ASK_QUESTION: process.env.PI_GOUI_ASK_QUESTION, PI_GOUI_PROTOCOL: process.env.PI_GOUI_PROTOCOL };
-    for (const name of Object.keys(previous)) delete process.env[name];
-    if (capability) process.env[capability] = '1';
-    try {
+for (const confirmed of [true, false]) {
+    test(`standard RPC questionnaire reviews all answers (confirmed: ${confirmed})`, async () => {
         let tool: any;
         const pi = { events: new EventEmitter(), registerTool: (value: any) => { tool = value; }, registerToolRenderer() {}, on() {} };
         askQuestion(pi as any);
         registerAskQuestionUI(pi as any);
         const questions = [
-            { question: '语言', options: ['Go', 'TS'], multiSelect: true },
+            { question: '使用哪些语言？', label: '语言', options: ['Go', 'TS'], multiSelect: true },
             { question: '模式', options: ['快', '慢'] },
         ];
-        let calls = 0;
-        const controller = new AbortController();
+        const choices = ['[ ] Go', '自己输入…', '完成（已选 2 项）', '快'];
         const ctx = { hasUI: true, mode: 'rpc', ui: {
-            input: async (title: string, placeholder: string, options?: { signal?: AbortSignal }) => {
-                assert.ok(options?.signal instanceof AbortSignal);
-                assert.equal(options?.signal.aborted, false);
-                calls++;
-                assert.equal(title, 'pi-goui:ask-question:v1');
-                const payload = JSON.parse(placeholder);
-                assert.equal(payload.questions.length, 2);
-                assert.equal(payload.questions[0].multiSelect, true);
-                assert.equal(payload.review, true);
-                return JSON.stringify({ answers: [
-                    { answers: ['Go', 'TS'], completed: true, wasCustom: false },
-                    { answers: ['快'], completed: true, wasCustom: false },
-                ], cancelled: false });
+            select: async (title: string, options: string[], { signal }: { signal: AbortSignal }) => {
+                assert.equal(signal.aborted, false);
+                assert.equal(title, choices.length > 1 ? '语言 · 使用哪些语言？' : '模式');
+                const choice = choices.shift()!;
+                assert.ok(options.includes(choice));
+                return choice;
+            },
+            input: async () => ' Rust ',
+            confirm: async (_title: string, summary: string, { signal }: { signal: AbortSignal }) => {
+                assert.equal(signal.aborted, false);
+                assert.equal(summary, '使用哪些语言？：Go、Rust\n模式：快');
+                return confirmed;
             },
         } };
-        const result = await tool.execute('rpc-test', { questions }, controller.signal, undefined, ctx);
-        assert.equal(calls, 1);
-        assert.deepEqual(result.details.questions[0].answer, ['Go', 'TS']);
-        assert.equal(result.details.questions[1].answer, '快');
-        ctx.ui.input = async () => undefined as any;
-        const cancelled = await tool.execute('rpc-cancel', { questions }, undefined, undefined, ctx);
-        assert.equal(cancelled.details.cancelled, true);
-        ctx.ui.input = async () => JSON.stringify({ cancelled: true, answers: [{ answers: ['draft'] }] });
-        const partial = await tool.execute('rpc-partial-cancel', { questions }, undefined, undefined, ctx);
-        assert.equal(partial.details.cancelled, true);
-        assert.deepEqual(partial.details.questions.map((question: any) => question.answer), [null, null]);
-        for (const invalid of ['null', '{"cancelled":false,"answers":[]}']) {
-            ctx.ui.input = async () => invalid;
-            await assert.rejects(tool.execute('rpc-invalid', { questions }, undefined, undefined, ctx), /Invalid questionnaire/);
-        }
-    } finally {
-        for (const [key, value] of Object.entries(previous)) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
-    }
-});
+        const result = await tool.execute('rpc-test', { questions }, new AbortController().signal, undefined, ctx);
+        assert.equal(choices.length, 0);
+        assert.equal(result.details.cancelled, !confirmed);
+        assert.deepEqual(result.details.questions.map((q: any) => q.answer), confirmed ? [['Go', 'Rust'], '快'] : [null, null]);
+    });
 }
 
+test('cancelling a multi-select discards earlier selections without retrying', async () => {
+    const choices = ['[ ] Go', '自己输入…'];
+    const ctx = { mode: 'rpc', ui: {
+        select: async () => choices.shift() ?? assert.fail('unexpected retry'),
+        input: async () => undefined,
+    } } as any;
+    const result = await askQuestions([{ question: '语言', multiSelect: true, options: ['Go', 'TS'] }], false, ctx);
+    assert.deepEqual(result, { answers: [], cancelled: true });
+});
+
 test('basic UI keeps business choices distinct from the custom-input action', async (t) => {
-    const previous = { PI_UI_PROTOCOL: process.env.PI_UI_PROTOCOL, PI_GOUI_ASK_QUESTION: process.env.PI_GOUI_ASK_QUESTION, PI_GOUI_PROTOCOL: process.env.PI_GOUI_PROTOCOL };
-    for (const name of Object.keys(previous)) delete process.env[name];
-    t.after(() => {
-        for (const [key, value] of Object.entries(previous)) {
-            if (value === undefined) delete process.env[key];
-            else process.env[key] = value;
-        }
-    });
     const controller = new AbortController();
     for (const options of [['A', 'B'], ['自己输入…', '普通项'], ['自己输入…', '自己输入…（2）', '自己输入…（3）']]) {
         await t.test(JSON.stringify(options), async () => {
             let selectedIndex: number | undefined = 0;
             let inputResult: string | undefined = '  自定义答案  ';
             let inputCalls = 0;
-            const ctx = { mode: 'print', ui: {
+            const ctx = { mode: 'rpc', ui: {
                 select: async (title: string, choices: string[], dialog?: { signal?: AbortSignal }) => {
-                    assert.equal(title, '选择');
+                    assert.equal(title, '选择 · 问题');
                     assert.equal(dialog?.signal, controller.signal);
                     assert.deepEqual(choices.slice(0, -1), options);
                     assert.equal(new Set(choices).size, choices.length);

@@ -6,11 +6,11 @@
 
 ## 开始使用
 
-- **UI 前端**：本仓库不再包含前端；UI 改用独立维护的 [Mogu](https://github.com/yaocccc/mogu)，安装、运行与验证见其仓库。
+- **UI**：可直接使用 Pi 自带界面。[Mogu](https://github.com/yaocccc/mogu) 是独立维护的可选前端。
 - **安装可选能力**：按[扩展指南](extensions/README.md)安装整包，或按模块 README 复制能力与对应 UI 两个目录。已被 Pi 自动发现的源码不要再次登记。
 - **保留自己的设置**：不要复制本仓库的 settings、models 或认证配置；扩展拥有本机权限，运行前审查源码。
 
-原生 Pi 的 `/reload` 重载扩展；通过 RPC 前端使用时，扩展变更需重启后端。
+修改扩展后，在 Pi 终端界面运行 `/reload`。
 
 加载 [persistent-reasoning](extensions/persistent-reasoning/README.md) 后，`openai` 与 `openai-codex` 上 GPT-6.3 Astra（`gpt-6.3-astra`）的 `max` 使用 Persistent Reasoning（最长 24 小时），不再是固定推理强度。`openai` 用官方托管协议；`openai-codex` 由客户端注入，需可用的 Codex 模型缓存，否则保留原生 `max`。
 
@@ -19,8 +19,8 @@
 | 需要 | 文档 |
 | --- | --- |
 | 安装、选择或维护扩展 | [扩展总览与模块索引](extensions/README.md) |
-| 问卷、Worker、Codex Fast、SoL-Pi 等具体用法 | 扩展总览中的各模块 README；配置、协议和安全限制由对应模块说明 |
-| 开发第三方 UI | [能力边界与 RPC 桥](extensions/pi-ui/README.md)及各模块协议 |
+| 问卷、Worker、Codex Fast、SoL-Pi 等具体用法 | 扩展总览中的各模块 README；配置、接口和安全限制由对应模块说明 |
+| 扩展 Pi 界面 | [进程内适配器与能力边界](extensions/pi-ui/README.md) |
 | 回归整个仓库 | [扩展完整测试](extensions/README.md#更新卸载与维护)；均先使用隔离环境与假后端 |
 | 使用或修改 UI 前端 | [Mogu](https://github.com/yaocccc/mogu)（独立项目） |
 | 了解 Agent 工作规则 | [工程约束](AGENTS.md)、[Worker 编排技能](extensions/worker/SKILL.md) |

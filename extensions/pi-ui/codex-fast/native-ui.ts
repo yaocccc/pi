@@ -1,6 +1,5 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
 
-/** Native Pi and generic SDK RPC fallback; Go owns its own menu and labels. */
 export async function selectNativeLevel(ctx: ExtensionContext, current: string, levels: readonly string[]): Promise<string | undefined> {
     const items = levels.map((level) => ({
         level,

@@ -61,6 +61,18 @@ test('headless service exposes levels, validates and atomically saves without a 
     assert.equal(service.getConfig().level, 'ultrafast');
 });
 
+test('applying a level in-process does not save it or publish a change', async (t) => {
+    const { service, bus, start } = await setup(t, { level: 'fast' });
+    const changes: unknown[] = [];
+    bus.on(CODEX_FAST_CHANGED, (state) => changes.push(state));
+    assert.ok(service.applyLevel);
+    assert.deepEqual(service.applyLevel('normal'), { level: 'normal' });
+    assert.throws(() => service.applyLevel!('invalid'), InvalidFastLevelError);
+    assert.equal(service.getConfig().level, 'normal');
+    assert.equal(start().service.getConfig().level, 'fast');
+    assert.deepEqual(changes, []);
+});
+
 test('headless service preserves legacy migration and provider-specific tiers', async (t) => {
     const { service, handlers, file } = await setup(t, { fast: true, ultrafast: true });
     assert.equal(service.getConfig().level, 'ultrafast');
@@ -137,6 +149,6 @@ test('committed facts are immutable across observers without freezing returned s
 test('capability source has no UI imports, identity checks or drawing hooks', () => {
     for (const name of ['index.ts', 'api.ts']) {
         const source = readFileSync(new URL(name, import.meta.url), 'utf8');
-        assert.doesNotMatch(source, /(?:ctx\.ui|isGoUI|pi-tui|pi-ui\/|renderCall|renderResult|registerCommand)/);
+        assert.doesNotMatch(source, /(?:ctx\.(?:ui|mode|hasUI)\b|pi-tui|pi-ui\/|renderCall|renderResult|registerCommand)/);
     }
 });

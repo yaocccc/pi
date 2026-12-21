@@ -10,7 +10,7 @@ import test from "node:test";
 const root = fileURLToPath(new URL("./", import.meta.url));
 const cli = join(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"))), "cli.js");
 
-test("local package installs and exposes RPC from an unrelated user directory; vanilla Pi remains usable", { timeout: 45_000 }, async () => {
+test("local package installs and opens a standard Pi menu from an unrelated user directory; vanilla Pi remains usable", { timeout: 45_000 }, async () => {
 	const home = mkdtempSync(join(tmpdir(), "pi-portable-"));
 	const pkg = join(home, "checkout", "extensions"), agent = join(home, "user", "agent"), cwd = join(home, "project");
 	mkdirSync(cwd, { recursive: true });
@@ -46,17 +46,17 @@ test("local package installs and exposes RPC from an unrelated user directory; v
 				child.stdin.write(JSON.stringify({ id: "commands", type: "get_commands" }) + "\n");
 				const commands = await wait(line => line.type === "response" && line.id === "commands");
 				assert.equal(commands.success, true);
-				assert.equal(commands.data.commands.some((command: any) => command.name === "pi-ui-rpc" && command.source === "extension"), enabled);
+				const registered = commands.data.commands.filter((command: any) => command.source === "extension").map((command: any) => command.name);
+				for (const name of ["codex-fast", "worker_settings", "worker_stop"]) assert.equal(registered.includes(name), enabled);
 				if (enabled) {
-					child.stdin.write(JSON.stringify({ id: "request", type: "prompt", message: '/pi-ui-rpc {"id":"portable","method":"codex-fast.get","params":{}}' }) + "\n");
-					const event = await wait(line => line.type === "extension_ui_request" && line.method === "notify" && line.message?.startsWith("pi-ui:rpc:v1:"));
-					const response = JSON.parse(event.message.slice("pi-ui:rpc:v1:".length));
-					assert.equal(response.id, "portable");
-					assert.equal(response.result.level, "normal");
-					assert.deepEqual(response.result.levels, ["normal", "fast", "ultrafast"]);
+					child.stdin.write(JSON.stringify({ id: "request", type: "prompt", message: "/codex-fast" }) + "\n");
+					const menu = await wait(line => line.type === "extension_ui_request" && line.method === "select");
+					assert.deepEqual(menu.options, ["normal · 当前", "fast", "ultrafast"]);
+					child.stdin.write(JSON.stringify({ type: "extension_ui_response", id: menu.id, value: "fast" }) + "\n");
+					await wait(line => line.method === "notify" && line.message === "Codex 档位已设为 fast");
 					const accepted = await wait(line => line.type === "response" && line.id === "request");
 					assert.equal(accepted.data.disposition, "handled");
-					assert.ok(!lines.some(line => line.type === "agent_start"), "extension RPC must never start an LLM turn");
+					assert.ok(!lines.some(line => line.type === "agent_start"), "opening settings must never start an LLM turn");
 				}
 			} finally {
 				reader.close(); child.kill("SIGTERM");

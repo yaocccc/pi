@@ -43,24 +43,9 @@ autoname.json in the current Pi agent directory accepts these fields. Missing or
 - Naming reads current-branch context, calls a model, and may incur extra charges. notify=false only hides notices; use enabled=false to stop naming requests.
 - Missing models/credentials or naming failures do not block normal conversation. The capability persists names and attempts without accessing terminals, toasts, or editors.
 
-## Third-party UI: names and facts
+## Name notifications
 
-The standard Pi RPC get_state response includes sessionName; use it when restoring a page rather than reconstructing names from notification logs:
-~~~json
-{"id":"state-1","type":"get_state"}
-~~~
-
-With the corresponding UI loaded, successful naming with notify=true emits:
-~~~json
-{"type":"extension_ui_request","id":"notice-name-1","method":"notify","notifyType":"info","message":"pi-goui:event:v1:{\"name\":\"autoname.renamed\",\"data\":{\"name\":\"审查任务调度\",\"contextTokens\":2048,\"durationMs\":820}}"}
-~~~
-
-Strip only the exact pi-goui:event:v1: prefix and parse JSON. name is the session name; contextTokens and durationMs describe this naming request, not total primary-session usage. Do not send extension_ui_response. Update only the owning backend/session, do not replay historical toasts, and ignore malformed/unknown events. A missing notice does not prove naming failed.
-
-Manual renaming uses standard Pi RPC set_session_name, not an invented /autoname command:
-~~~json
-{"id":"name-1","type":"set_session_name","name":"My explicit title"}
-~~~
+With `notify` enabled and the [pi-ui](../pi-ui/README_EN.md) adapter loaded, Pi displays a standard notification after the session name is saved.
 
 In-process hosts may subscribe to pi:frontend-event:v1, filtering {context,event} by event.name="autoname.renamed". Correlate ownership through context and unsubscribe on unload. Facts follow persistence; observer failures do not change naming outcomes. Without an adapter, retain standard session-name display. Do not read autoname.json from the frontend.
 
