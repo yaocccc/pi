@@ -60,7 +60,7 @@ OCC 要求持久化 `getSessionFile()` 和有效 compaction 配置。无会话�
 
 - 缺省均为 auto；model/thinking 分别继承主会话当时设置。显式 model 为 `provider/model-id`（ID 可含 /）；thinking 支持 `off|minimal|low|medium|high|xhigh|max`，仍受模型支持限制。无效配置警告并跳过优化；SDK 可注入 `resolveSummarySettings`。
 - service_tier 为 `auto|priority|fast|ultrafast`；auto 不附加字段，其余原样传给后台摘要，不检查/转换 provider 支持，不影响主会话或原生 /compact。不支持时可能失败。
-- 工厂 `cacheWriteReadRatio` 默认 **12.5**，允许非负数或 null（无经济价格估计），不是上述 JSON 设置。摘要初估 3,000 tokens，之后取当前分支最近至多五次本地 OCC 摘要长度的均值。结合预计剩余请求数、可移除前缀、累计债务和冷却期决定是否压缩；窗口保护可绕过冷却，沿用有效 reserve-token 设置。详见 [economics.ts](extensions/online-context-compact/economics.ts)。
+- 工厂 `cacheWriteReadRatio` 默认 **12.5**，允许非负数或 null（无经济价格估计），不是上述 JSON 设置。摘要初估 3,000 tokens，之后取当前分支最近至多五次本地 OCC 摘要长度的均值。结合预计剩余请求数、可移除前缀、累计债务和冷却期决定是否压缩；首次压缩不放大预计剩余请求数。经济压缩要求预计净节省（归档量减去摘要量）至少 30,000 tokens，且距上次压缩至少 32 次主代理请求。窗口保护沿用有效 reserve-token 设置，只要净节省为正即可绕过这两项限制。详见 [economics.ts](extensions/online-context-compact/economics.ts)。
 - 缺少请求投影时不按历史全文计算收益，跳过压缩。准备摘要和首次计价共用同一分支快照的投影与用量估算。提交前重新投影当前分支，按最新请求投影、实际摘要与隐藏提醒长度重算债务和节省量；预计净节省 token 不为正则不提交。价格可用时将摘要费用折算为主模型缓存读取等价 token，事前按输入输出估算，提交记账优先用 usage，不假定服务等级加价。
 - 每次选中边界增加 **1–2 次模型请求及配置重试**；摘要禁止缓存写入，压缩也使主提示缓存前缀失效。价格、节省和 UI token 差均为估计，不是计费、预算上限或保证。成功 checkpoint usage 不包含所有失败/取消/丢弃的收费工作。
 - requestCount/偿债按主 agent `turn_start` 计数（含继续轮次，派发前中止也可能计入），不按网络重试计数；摘要和缓存预热回放不计入。旧计数不追溯校正。同模型且唯一匹配的签名加密 reasoning 可获受 usage 限额约束的前缀信用；不按密文长度估 token，未知 usage 留作保留成本，这仍只是回放成本代理。

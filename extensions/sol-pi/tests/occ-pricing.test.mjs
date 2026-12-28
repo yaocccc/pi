@@ -114,7 +114,7 @@ test("usage-anchored pricing includes replayed reasoning once per assistant, not
   const economics = { writeTokens: p.writeTokens, archiveTokens: p.archiveTokens, memoTokens: 1000,
     contextTokens: p.writeTokens, completedBoundaryRequestCounts: [12, 21, 19], remainingBoundaries: 1,
     averageContextTokenIncrement: null, contextWindowTokens: 800000, priorCompactionCount: 1,
-    requestsSinceLastCompaction: 20, carriedDebtTokens: 0, cacheDebtRepaymentTokens: 0,
+    requestsSinceLastCompaction: 32, carriedDebtTokens: 0, cacheDebtRepaymentTokens: 0,
     cacheWriteReadRatio: 12.5, economics: DEFAULT_COMPACTION_ECONOMICS };
   assert.equal(decideCompaction({ ...economics, archiveTokens: p.visibleArchiveTokens }).compact, false);
   assert.equal(decideCompaction(economics).reason, "economic");

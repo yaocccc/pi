@@ -32,7 +32,9 @@ export default function (pi: ExtensionAPI) {
 
 此时加载能力入口与 `my-ui.ts`，不要再加载上述 UI 入口或整包适配器；若能力已自动发现，只补 UI 注册。能力缺少 UI 仍负责执行/校验，不支持的交互应返回不可用，不能默认同意。
 
-加载 [pi-ui](../pi-ui/README.md) 适配器后，使用 `/codex-fast` 或 `/codex_settings` 打开 Pi 标准选择菜单。选择档位即保存；取消不修改配置。
+加载 [pi-ui](../pi-ui/README.md) 适配器后，使用 `/fast [normal | fast | ultrafast]` 直接设置并保存档位。`/fast` 等同于 `/fast fast`。
+
+使用 `/codex-fast` 或 `/codex_settings` 打开 Pi 标准选择菜单。选择档位即保存；取消不修改配置。
 
 Pi 1.5.2 提供 SDK、`pi-tui`、`typebox`，这两个目录运行不需要复制本仓库的 `node_modules`。认证、模型与能力配置仍由使用者自行设置，复制源码不代表零配置。保持上述目录名和相对层级，改变布局须自行调整导入。
 

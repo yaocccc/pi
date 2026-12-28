@@ -41,7 +41,7 @@ for (const order of ["absent", "first", "last"]) test(`real loader: pi-ui ${orde
 		}
 		if (ui) {
 			assert.equal(ui.tools.size, 0, "the adapter never replaces capability tools");
-			assert.deepEqual([...ui.commands.keys()].sort(), ["codex-fast", "codex_settings", "worker_settings", "worker_stop"]);
+			assert.deepEqual([...ui.commands.keys()].sort(), ["codex-fast", "codex_settings", "fast", "worker_settings", "worker_stop"]);
 			for (const name of ["worker", "ask_question", "obs_recall", "update_plan"]) {
 				assert.ok(ui.toolRenderers.some((resolve: any) => resolve(name, () => undefined)), `${name} renderer`);
 			}

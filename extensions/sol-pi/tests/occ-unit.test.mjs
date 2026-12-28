@@ -46,7 +46,11 @@ function harness({ summaryResult = () => fauxAssistantMessage("Checkpoint"), ...
       return { result: async () => { started(); await release; return summaryResult(); } };
     } },
   };
-  createOnlineContextCompactExtension({ cacheWriteReadRatio: 0, resolveSettings: () => settings, ...options })(pi);
+  createOnlineContextCompactExtension({
+    // Keep small synthetic histories eligible for summary lifecycle tests.
+    economics: { minimumSavingTokens: 1, minimumRequestsSinceCompaction: 2 },
+    cacheWriteReadRatio: 0, resolveSettings: () => settings, ...options,
+  })(pi);
   const boundary = async ({ observe = true } = {}) => {
     await tools.get("update_plan").execute("open", { steps: steps.map(s => ({ ...s, status: "pending" })) }, parent.signal, undefined, ctx);
     handlers.get("turn_start")({}, ctx);
@@ -79,8 +83,15 @@ test("ordinary turns do not read history for diagnostic-only economic evaluation
   assert.equal(h.requests.length, 0);
 });
 
+test("default savings floor prevents launching a small summary even at zero cache cost", async () => {
+  const h = harness({ economics: undefined });
+  await h.boundary();
+  await tick();
+  assert.equal(h.requests.length, 0);
+});
+
 test("background decision prices verified replayed reasoning at an unchanged plan boundary", async () => {
-  const h = harness({ cacheWriteReadRatio: 12.5,
+  const h = harness({ economics: undefined, cacheWriteReadRatio: 12.5,
     resolveSummarySettings: () => ({ model: { id: "test", provider: "faux", api: "faux" }, thinking: "off" }) });
   Object.assign(h.ctx.model, { id: "same-model", provider: "openai-codex", api: "openai-codex-responses", contextWindow: 800000 });
   h.manager().appendMessage({ role: "user", content: "x".repeat(500000), timestamp: 100 });
@@ -92,7 +103,7 @@ test("background decision prices verified replayed reasoning at an unchanged pla
   h.manager().appendMessage(old);
   h.manager().appendMessage({ role: "user", content: "tail ".repeat(200), timestamp: 102 });
   h.manager().appendCustomEntry(ONLINE_STATE_ENTRY, { ...initialOnlineState(), nativeCompactionCount: 1,
-    requestCount: 20, lastCompactionRequestCount: 0, completedBoundaryRequestCounts: [50] });
+    requestCount: 32, lastCompactionRequestCount: 0, completedBoundaryRequestCounts: [50] });
   await h.boundary({ observe: true });
   await tick();
   assert.equal(h.requests.length, 1, "replayed reasoning savings make the registered boundary economic");
@@ -675,7 +686,7 @@ test("upstream plan/state semantics: transitions, horizon counts, debt repayment
 });
 
 test("economics keeps upstream saving, subsequent margin and carried debt gates", () => {
-  const input = { writeTokens: 10000, archiveTokens: 9000, memoTokens: 1000, contextTokens: 10000,
+  const input = { writeTokens: 40000, archiveTokens: 36000, memoTokens: 4000, contextTokens: 40000,
     completedBoundaryRequestCounts: [2], remainingBoundaries: 20, averageContextTokenIncrement: null,
     contextWindowTokens: 1000000, priorCompactionCount: 0, carriedDebtTokens: 0, cacheDebtRepaymentTokens: 0,
     cacheWriteReadRatio: 12.5, economics: DEFAULT_COMPACTION_ECONOMICS };

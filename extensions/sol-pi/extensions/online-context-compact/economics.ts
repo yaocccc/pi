@@ -7,10 +7,11 @@ const defaults = {
 	remainingRequestScale: 1,
 	remainingRequestStddevK: 0,
 	windowReserveTokens: 16_384,
-	firstCompactionRequestScale: 2,
+	firstCompactionRequestScale: 1.5,
 	subsequentCompactionMargin: 1.5,
 	/** Minimum main-agent requests since compaction before another economic compaction. */
-	minimumRequestsSinceCompaction: 2,
+	minimumRequestsSinceCompaction: 16,
+	minimumSavingTokens: 20_000,
 };
 
 export const DEFAULT_COMPACTION_ECONOMICS = Object.freeze(defaults);
@@ -19,6 +20,7 @@ export type CompactionEconomics = typeof DEFAULT_COMPACTION_ECONOMICS;
 export type CompactionReason =
 	| "economic"
 	| "window_protection"
+	| "deferred_insufficient_saving"
 	| "deferred_economic"
 	| "deferred_subsequent_margin"
 	| "deferred_carried_debt"
@@ -165,6 +167,8 @@ export function decideCompaction(input: CompactionMetrics & {
 		reason = "non_positive_saving";
 	} else if (contextWindowTokens !== null && contextTokens >= contextWindowTokens - economics.windowReserveTokens) {
 		reason = "window_protection";
+	} else if (savingTokens < economics.minimumSavingTokens) {
+		reason = "deferred_insufficient_saving";
 	} else if (effectiveHorizonRequests === null) {
 		reason = "horizon_unavailable";
 	} else if (breakevenRequests === null) {

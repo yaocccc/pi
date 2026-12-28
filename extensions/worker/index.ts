@@ -94,6 +94,7 @@ export function batchResponse(batch: Batch) {
 }
 
 export default function workerExtension(pi: ExtensionAPI, services = { executeTask, loadRoutingConfig }) {
+    return;
 	// Auto-discovery in a child must behave exactly like the explicit child entry.
 	if (process.env[WORKER_MODE_ENV]) return workerGuard(pi);
 	const forkCache = registerForkCache(pi, false);

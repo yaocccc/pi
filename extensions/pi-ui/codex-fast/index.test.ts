@@ -102,9 +102,30 @@ test('running extension ignores externally saved mode for requests and menu', as
     assert.equal(fixture.tier(), undefined, 'bad external write cannot change the live mode');
 });
 
-test('standalone adapter registers only the two settings commands', async (t) => {
+test('standalone adapter registers the settings menus and quick command', async (t) => {
     const fixture = await setup(t, { level: 'normal' });
-    assert.deepEqual([...fixture.commands.keys()], ['codex-fast', 'codex_settings']);
+    assert.deepEqual([...fixture.commands.keys()], ['codex-fast', 'codex_settings', 'fast']);
+});
+
+test('/fast saves directly, defaults to fast and rejects invalid arguments', async (t) => {
+    const fixture = await setup(t, { level: 'normal' });
+    const notices: string[] = [];
+    const run = (args: string) => fixture.commands.get('fast').handler(args, {
+        hasUI: true,
+        sessionManager: { getSessionId: () => 'session' },
+        ui: { notify: (message: string) => notices.push(message) },
+    });
+    for (const [args, level] of [['', 'fast'], ['normal', 'normal'], ['fast', 'fast'], [' ultrafast ', 'ultrafast']]) {
+        await run(args);
+        assert.deepEqual(fixture.saved(), { level });
+        assert.deepEqual(notices.splice(0), [`Codex 档位已设为 ${level}`]);
+    }
+    for (const args of ['invalid', 'fast normal']) {
+        await run(args);
+        assert.deepEqual(fixture.saved(), { level: 'ultrafast' });
+        assert.equal(fixture.tier(), 'ultrafast');
+        assert.deepEqual(notices.splice(0), ['用法：/fast [normal | fast | ultrafast]']);
+    }
 });
 
 for (const level of levels) {

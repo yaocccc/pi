@@ -32,7 +32,9 @@ export default function (pi: ExtensionAPI) {
 
 Load the capability and `my-ui.ts` instead of the UI entry above; do not load both registration paths or the whole-package adapter too. With automatic capability discovery, only add the UI registration. Without this UI, the capability still owns execution/validation; unsupported interactions must remain unavailable, never implicit consent.
 
-With the [pi-ui](../pi-ui/README_EN.md) adapter loaded, use `/codex-fast` or `/codex_settings` to open Pi’s standard selection menu. Selecting a level saves it; cancelling leaves the configuration unchanged.
+With the [pi-ui](../pi-ui/README_EN.md) adapter loaded, use `/fast [normal | fast | ultrafast]` to set and save a level directly. `/fast` is equivalent to `/fast fast`.
+
+Use `/codex-fast` or `/codex_settings` to open Pi’s standard selection menu. Selecting a level saves it; cancelling leaves the configuration unchanged.
 
 Pi 1.5.2 supplies the SDK, `pi-tui` and `typebox`; you do not need this repository's `node_modules` for these two directories. Use your own authentication, models and capability settings; copying source is not configuration. Keep directory names/layout as shown, or adjust imports yourself.
 

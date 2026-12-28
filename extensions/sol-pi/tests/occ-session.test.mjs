@@ -84,6 +84,8 @@ async function setup(t, options = {}) {
     pi.registerProvider(faux.provider);
     options.before?.(pi, manager);
     createOnlineContextCompactExtension({ cacheWriteReadRatio: options.ratio === "default" ? undefined : (options.ratio ?? 0),
+      // Short scripted sessions exercise repeated summaries with small prefixes.
+      economics: { minimumSavingTokens: 1, minimumRequestsSinceCompaction: 2 },
       resolveSettings: ctx => ({ compaction: settings.getCompactionSettings(ctx.model), retry: settings.getRetrySettings() }),
     })(pi);
     pi.on("before_provider_request", () => { counts.before++; });

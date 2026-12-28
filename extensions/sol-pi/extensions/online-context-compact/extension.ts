@@ -43,6 +43,7 @@ export const POST_COMPACTION_PLAN_REMINDER =
 
 export type OnlineContextCompactOptions = {
 	readonly cacheWriteReadRatio?: number | null;
+	readonly economics?: Pick<typeof DEFAULT_COMPACTION_ECONOMICS, "minimumSavingTokens" | "minimumRequestsSinceCompaction">;
 	/** SDK hosts must inject their effective SettingsManager here (including runtime overrides). */
 	readonly resolveSettings?: SettingsResolver;
 	readonly resolveSummarySettings?: typeof resolveSummarySettings;
@@ -387,7 +388,7 @@ export function createOnlineContextCompactExtension(options: OnlineContextCompac
 						requestsSinceLastCompaction: state.lastCompactionRequestCount === null
 							? null : state.requestCount - state.lastCompactionRequestCount,
 						cacheDebtRepaymentTokens: state.cacheDebtRepaymentTokens, cacheWriteReadRatio: ratio,
-						economics: { ...DEFAULT_COMPACTION_ECONOMICS, windowReserveTokens: settings.compaction.reserveTokens },
+						economics: { ...DEFAULT_COMPACTION_ECONOMICS, ...options.economics, windowReserveTokens: settings.compaction.reserveTokens },
 					});
 					if (!decision.compact) return;
 					const serviceTier = summarySettings.service_tier ?? "auto";

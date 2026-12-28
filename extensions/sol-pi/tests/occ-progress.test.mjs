@@ -143,26 +143,28 @@ test("completed-plan handoff resets task horizon, retains cumulative debt/cooldo
 });
 
 const economic = {
-  writeTokens: 10000, archiveTokens: 9000, memoTokens: 1000, contextTokens: 10000,
+  writeTokens: 40000, archiveTokens: 36000, memoTokens: 4000, contextTokens: 40000,
   completedBoundaryRequestCounts: [2], remainingBoundaries: 20, averageContextTokenIncrement: null,
   contextWindowTokens: 1000000, priorCompactionCount: 1, carriedDebtTokens: 0,
   cacheDebtRepaymentTokens: 0, cacheWriteReadRatio: 12.5, economics: DEFAULT_COMPACTION_ECONOMICS,
 };
 
-test("economic cooldown blocks requests 0/1, opens at 2, and defaults unknown legacy timestamps safely", () => {
-  for (const requestsSinceLastCompaction of [0, 1]) {
+test("economic cooldown blocks through request 31, opens at 32, and defaults unknown legacy timestamps safely", () => {
+  for (const requestsSinceLastCompaction of [0, 1, 31]) {
     const result = decideCompaction({ ...economic, requestsSinceLastCompaction });
     assert.equal(result.compact, false);
     assert.equal(result.reason, "deferred_post_compaction_cooldown");
     assert.equal(result.requestsSinceLastCompaction, requestsSinceLastCompaction);
   }
-  for (const requestsSinceLastCompaction of [2, 3, null, undefined]) {
+  for (const requestsSinceLastCompaction of [32, 33, null, undefined]) {
     const result = decideCompaction({ ...economic, requestsSinceLastCompaction });
     assert.equal(result.compact, true);
     assert.equal(result.reason, "economic");
   }
-  const window = decideCompaction({ ...economic, requestsSinceLastCompaction: 0, contextWindowTokens: 10001 });
+  const small = { ...economic, requestsSinceLastCompaction: 0, contextTokens: 10000, contextWindowTokens: 24000,
+    writeTokens: 10000, archiveTokens: 4001 };
+  const window = decideCompaction(small);
   assert.equal(window.compact, true);
   assert.equal(window.reason, "window_protection");
-  assert.equal(decideCompaction({ ...economic, requestsSinceLastCompaction: 0, archiveTokens: 1000 }).reason, "non_positive_saving");
+  assert.equal(decideCompaction({ ...small, archiveTokens: 4000 }).reason, "non_positive_saving");
 });

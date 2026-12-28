@@ -12,10 +12,8 @@
   "enableInstallTelemetry": true,
   "enableSkillCommands": false,
   "enabledModels": [
-    "gpt-6.3-astra",
-    "gpt-6.2-sol",
-    "claude-fable-5-2",
-    "claude-opus-5-5"
+    "openai-codex/gpt-6.3-astra",
+    "openai/gpt-6.3-astra"
   ],
   "extensionChangelogVersions": {
     "{\"source\":\"npm:pi-web-access\",\"scope\":\"user\"}": "0.49.0"
@@ -25,11 +23,11 @@
   "fullscreenExitOutput": "transcript",
   "fullscreenScrollbar": "auto",
   "fullscreenWheelScrollLines": "auto",
-  "hideThinkingBlock": true,
+  "hideThinkingBlock": false,
   "images": {
     "blockImages": false
   },
-  "lastChangelogVersion": "1.10.0",
+  "lastChangelogVersion": "1.12.0",
   "markdown": {
     "mermaid": "streaming"
   },
